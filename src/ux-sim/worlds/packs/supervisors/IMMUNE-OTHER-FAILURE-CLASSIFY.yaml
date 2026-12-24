@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: IMMUNE-CLASSIFICATION-LIFECYCLE
+    module: src/ux-sim/sim-world/supervisors/IMMUNE-OTHER-FAILURE-CLASSIFY.ts

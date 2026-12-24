@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: JUDGE-CAUSE-READS-OLD-LANDINGS, module: src/ux-sim/sim-world/supervisors/JUDGE-CAUSE-READS-OLD-LANDINGS.ts }

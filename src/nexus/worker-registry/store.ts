@@ -667,8 +667,10 @@ export class WorkerRegistryStore {
 
   /** Recent capsule receipts, scoped before limiting; never scan another worker's logs. */
   capsuleEvents(workerId: string, limit: number): WorkerWatchEvent[] {
-    return (this.db.query('SELECT * FROM worker_watch_history WHERE worker_id = ? ORDER BY seq DESC LIMIT ?')
-      .all(workerId, limit) as Record<string, unknown>[]).map((row) => this.toWatchEvent(row));
+    return (this.db.query(`SELECT * FROM worker_watch_history WHERE worker_id = ?
+      AND seq >= COALESCE((SELECT MAX(seq) FROM worker_watch_history WHERE worker_id = ? AND type = 'registered'), 0)
+      ORDER BY seq DESC LIMIT ?`)
+      .all(workerId, workerId, limit) as Record<string, unknown>[]).map((row) => this.toWatchEvent(row));
   }
 
   eventsSince(seq: number): WorkerWatchEvent[] {

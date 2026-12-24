@@ -13,6 +13,7 @@
 // edit is unsaved a frame click only selects (the canvas reads the stored board). Arrows are real `nextStepIds` edges.
 
 import { useEffect, useRef, useState } from 'react';
+import { useUnsavedEdit } from '@/lib/unsaved-edit';
 import type { DesignBoard, DesignFrame, DesignLayer } from '../../../../desktop/src/design/design-model';
 import {
   boardFlowLayout,
@@ -105,6 +106,7 @@ export function DesignBoardView({ board, onSave, onOpenFrame, locale = 'ko', now
   }, [board, session]);
 
   const { board: draft, selection, saving, saveError, unsaved } = state ?? session.getState();
+  useUnsavedEdit(unsaved || saving);
   const layout = boardFlowLayout(draft);
   const lit = linkedPair(draft, selection);
   const makeWireframe = (stepId: string) => { if (!locked) void session.makeWireframe(stepId); };
@@ -326,9 +328,23 @@ export function WireframeThumb({ frame }: { frame: DesignFrame }) {
     return card ? { 'data-screen-mismatch': target, title: card.detail,
       style: { outline: '2px solid #d97706', outlineOffset: '2px' } } : {};
   };
+  const drawn = new Set([...body, ...actions].map(item => item.id));
+  const containers: DesignLayer[] = [];
+  const hidden: DesignLayer[] = [];
+  const collect = (layers: readonly DesignLayer[]) => {
+    for (const layer of layers) {
+      if (layer.kind === 'container' && layer.children?.length) containers.push(layer);
+      else if (!drawn.has(layer.id)) hidden.push(layer);
+      if (layer.children?.length) collect(layer.children);
+    }
+  };
+  collect(frame.layers);
+  const markers = (layers: DesignLayer[]) => layers.filter(layer => layer.dataEl && frame.verification?.cards.some(card => card.dataEl === layer.dataEl))
+    .map(layer => <span key={layer.id} {...highlight(layer.id)} className="mx-1 text-[10px]">{layer.name}</span>);
   const px = (shape: keyof typeof WIREFRAME_SHAPE_PX) => ({ height: `${WIREFRAME_SHAPE_PX[shape]}px` });
   return (
     <span aria-hidden data-el="design.board.thumb" className="flex min-h-0 flex-1 flex-col" style={{ gap: `${WIREFRAME_GAP_PX}px` }}>
+      {markers(containers)}
       {body.map((item) => (
         <span
           key={item.id}
@@ -350,7 +366,7 @@ export function WireframeThumb({ frame }: { frame: DesignFrame }) {
           style={{ height: `${WIREFRAME_OMITTED_PX}px` }}
           className="shrink-0 text-[10px] leading-none text-muted-foreground"
         >
-          +{omitted}
+          +{omitted}{markers(hidden)}
         </span>
       )}
       {actions.map((item, i) => (

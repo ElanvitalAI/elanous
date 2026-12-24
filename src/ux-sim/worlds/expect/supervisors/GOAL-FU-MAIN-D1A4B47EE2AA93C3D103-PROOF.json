@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-D1A4B47EE2AA93C3D103-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The missing named recovery test is reinstated as a new independent test; it and the pinned retry and open PR harvest run through real conductor paths."
+    }
+  }
+}

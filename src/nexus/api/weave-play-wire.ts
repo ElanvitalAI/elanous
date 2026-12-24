@@ -2,6 +2,24 @@
 // Shared verbatim by the core PR (src/graph-v2/play/** ⊕ src/nexus/api/weave-play-api.ts) and the canvas PR
 // (apps/pwa/src/components/editor/WeavePlay*.tsx). Types ⊕ the route table only.
 import type { RunStep } from '../../self-implement/run-step-types';
+import type { SimKitAbVerdict } from '../../ux-sim/simkit/ab-verdict';
+
+export interface PlayAbReceipt {
+  readonly schema: 'simkit-ab@1';
+  readonly verdict: SimKitAbVerdict;
+  readonly axes: { readonly a: Readonly<Record<string, number>>; readonly b: Readonly<Record<string, number>>;
+    readonly input: Readonly<Record<string, number>>; readonly bNewFailures: readonly string[] };
+  readonly decision: { readonly choice: string | null; readonly rationale: string; readonly matchedRule: string | null; readonly inputHash: string };
+  readonly digest: string;
+}
+export interface PlayAbRequest {
+  readonly yaml: string;
+  readonly assumptions: PlayAssumptionsDoc;
+  readonly sets: readonly [string, string];
+  readonly seeds: readonly number[];
+  readonly edgeCount: number;
+}
+export type PlayAbResponse = { readonly ok: true; readonly receipt: PlayAbReceipt } | { readonly ok: false; readonly error: string };
 
 /** M0 plays only in the sim universe (fake boundary · network 0 · secrets 0 · tokens 0). test/live = M2. */
 export type PlayUniverse = 'sim';
@@ -70,6 +88,8 @@ export interface PlayOverride {
 export interface ChaosCard { readonly node: string; readonly monkey: string }
 
 export interface PlayRequest {
+  /** The kept screen draft whose recording is used for this Play. */
+  readonly weaveDraftId?: string;
   readonly chaosCards?: readonly ChaosCard[];
   /** A draft text to play (unsaved canvas). Absent = the stored active version of the graph id in the path. */
   readonly yaml?: string;
@@ -123,7 +143,7 @@ export interface PlayIntervention {
 
 export interface PlayResult {
   readonly chaos?: {
-    readonly cards: readonly (ChaosCard & { readonly drill: string; readonly verdict: 'PASS' | 'FAIL' })[];
+    readonly cards: readonly (ChaosCard & { readonly drill: string; readonly verdict: 'PASS' | 'FAIL'; readonly detectedBy: string | null; readonly healedBy: string | null; readonly mttrMin: number | null })[];
     readonly selfHealPct: number;
   };
   readonly playId: string;
@@ -198,6 +218,7 @@ export type PlayResponse =
  *  PUT  /v1/graphs/<id>/play/assumptions     body PlayAssumptionsDoc → { ok: true } (validated · stored beside the graph)
  *  GET  /v1/graphs/<id>/play/<playId>        → PlayResponse (a past Play — replay / partial-play source) */
 export const WEAVE_PLAY_ROUTES = {
+  compareAb: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play/compare-ab`,
   compareAv: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play/compare-av`,
   play: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play`,
   assumptions: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play/assumptions`,

@@ -72,6 +72,7 @@ wait_causes:
   review-unclear: { label: 리뷰는 끝났는데 판정에 안 실림, domain: 판정 }
   held:           { label: 사람이나 발행이 붙잡음, domain: 행정 }
   no-proof:       { label: 증명 장면이나 시험이 없음, domain: 배정 }
+  proof-not-accepted: { label: 장면이 main 에 있지만 인정되지 않음, domain: 리뷰 }
   proof-red:      { label: 증명 장면이 빨강, author: true }
   no-record:      { label: 기록이 없어 모름, unknown: true }
   other:          { label: 분류 안 됨, unknown: true }
@@ -139,9 +140,10 @@ organs:
     kpis: [{ kpi: pregate_throughput, dir: at_least, from_stage: pregate }]
   - domain: 착지            # TRAIN-MANAGER
     kpis:
+      # lands: system = 시스템이 스스로 병합한 것만(train.jsonl). 손 줄의 착지는 이 기관의 몫이 아니다(12-24: 시스템 16 + 손 59 = 75 를 «목표 50 달성» 으로 읽어 한 일 0)
       # 주 KPI = 열차 단계 처리량(적재된 차의 착지/h ≥ 착지 목표) · 자기 단계 = train(적재부터 TRAIN-MANAGER) — 앞 단계가 가장 앞 빨강이면
       # 억제(순서 핀·수리 레인·스택 재결합 헛당김 0) · 착지/h(liaison primary)는 보조
-      - { kpi: train_throughput, dir: at_least, from_stage: land, stage: train }
+      - { kpi: train_throughput, dir: at_least, from_stage: land, stage: train, lands: system }
   - domain: 공급            # BRD
     kpis: [{ kpi: claimable_supply, dir: at_least, from_stage: supply }]
 

@@ -7,6 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFi
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -54,7 +55,7 @@ function findMine(dir: string, id: string): { file: string; doc: Record<string, 
   for (const name of names) {
     if (name === 'recipes.yaml') continue;
     try {
-      const doc: unknown = parseYaml(readFileSync(join(dir, name), 'utf8'));
+      const doc: unknown = readGraphFile(join(dir, name));
       if (doc && typeof doc === 'object' && !Array.isArray(doc) && (doc as Record<string, unknown>).graph_id === id) {
         return { file: join(dir, name), doc: doc as Record<string, unknown> };
       }

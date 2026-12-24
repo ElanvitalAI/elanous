@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-KEEPS-HALF-ANSWER": {
+      "expect": "green",
+      "reason": "The real ACP server recovers one interrupted answer and completed tool, continues without repeating the command, reports unreadable snapshots, and lets an attached client stop a running turn.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

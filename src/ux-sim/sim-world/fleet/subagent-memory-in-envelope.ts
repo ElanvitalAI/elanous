@@ -66,7 +66,10 @@ export async function worktreeMemoryEnvelope(root: string) {
   const repo = join(root, 'repo'); mkdirSync(repo, { recursive: true });
   const git: ChildHarnessHost['git'] = (cwd, args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid',
     '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const origin = join(root, 'origin.git');
   git(repo, ['init', '-q', '-b', 'main']); writeFileSync(join(repo, 'note'), 'base'); git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'base']);
+  // The subagent now resolves remote main before opening a worktree: supply a local origin, not a network remote.
+  git(root, ['clone', '-q', '--bare', repo, origin]); git(repo, ['remote', 'add', 'origin', origin]);
   const provider: LLMProvider = { name: 'fake', defaultModel: 'fake', available: () => true,
     async *streamChat() { await Bun.sleep(60); yield { type: 'text', delta: 'read the note' } as LLMStreamEvent; }, async *chat() { /* unused */ } };
   const store = new WorkerRegistryStore(':memory:');
@@ -81,7 +84,8 @@ export async function worktreeMemoryEnvelope(root: string) {
       host: { hostname: 'synthetic', totalRamMb: 16384, freeRamMb: 16384, cpus: 8 },
       policy: { ...loadFleetBatchPolicy(), refuseLocalOnHq: false, pollMs: 1 }, sleep: () => Bun.sleep(1) });
     const m = batch.envelopes[0]?.measurement;
-    return { ok: m?.source === 'shared process' && Number.isFinite(m.rss_mb) && m.rss_mb! > 0, source: m?.source ?? null, measured: typeof m?.rss_mb === 'number' };
+    return { ok: m?.source === 'shared process' && Number.isFinite(m.rss_mb) && m.rss_mb! > 0, source: m?.source ?? null, measured: typeof m?.rss_mb === 'number',
+      state: batch.envelopes[0]?.state ?? null, summary: batch.envelopes[0]?.summary ?? null };
   } finally { store.close(); setTestStateRoot(previous ?? null); }
 }
 

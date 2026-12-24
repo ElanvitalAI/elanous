@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-0EF4CA043B51E315013E-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-0EF4CA043B51E315013E",
+      "reason": "The lost capsule regression passes and the conductor retries the failed goal and harvests its open PR."
+    }
+  }
+}

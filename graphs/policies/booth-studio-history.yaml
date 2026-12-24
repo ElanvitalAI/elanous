@@ -1,0 +1,2 @@
+# Maximum number of reversible booth edits retained in memory.
+max_entries: 50

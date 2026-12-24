@@ -45,6 +45,9 @@ supervisor:
 # space: derived — RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 08:3x «중복된 원장은 제거»): the space follows graphs/policies/liaison-map.yaml up (owners.ts upSpace) · write space: here only for an exception
 # v2 card fields that live only here — graphs/loop-agents/dsp/goal.yaml is GENERATED from this file (eln loop agent gen dsp)
 card:
+  simulation:
+    behavior: behavior.yaml
+    scenes: [DSP-READY.yaml]
   control_kpi: idle_hands_with_ready_cells
   name: DSP (배정자)
   role: &purpose 일꾼 종류와 상관없이(로컬 손 탭·원격 손·Claude 손·나중 TA 런) 누가·언제·어떤 칸을 맡을지 정하는 단일 주인 — 놀고 있는 일꾼과 주인 없는 준비 칸을 짝짓는다(pull 힌트 ⊕ 칸 성격·난이도로 일꾼 종류·모델 ⊕ 깨움 한 번) · 안 잡힌 힌트는 그 일꾼 대신 잡는다 · 회수·주차·다음 칸·결과 확인까지

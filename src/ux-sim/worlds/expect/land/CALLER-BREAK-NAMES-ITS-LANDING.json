@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CALLER-BREAK-NAMES-ITS-LANDING": {
+      "expect": "green",
+      "greenSince": "CALLER-BREAK-NAMES-ITS-LANDING",
+      "reason": "A type error in a file no landing touched opens a goal that names the landings which changed a file it imports; a landing that touched the file itself stays the one named, and an unreadable file guesses nobody."
+    }
+  }
+}

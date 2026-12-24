@@ -46,7 +46,7 @@ export function ScreenStartCard({ prompt, running, planning = false, onApprove, 
             {prompt.cells.added.length > 0 && <div className="mt-1">Highlighted cells are not in your message. Elanous added them.</div>}
           </div>
         )}
-        {prompt.sites && prompt.sites.length > 0 && <div>Sites: {prompt.sites.join(', ')}</div>}
+        {prompt.sites && prompt.sites.length > 0 && <div>Sites: {prompt.sites.map(site => site.startsWith('https://') ? new URL(site).host : site).join(', ')}</div>}
         {!prompt.cells?.file && <div>Save: {prompt.save ? 'Yes (Ctrl+S)' : 'No'}</div>}
         <div>{prompt.cells?.file ? 'This approval covers this one file, once.' : 'This approval covers this window, once. Elanous asks again if the window or the list changes.'}</div>
         {prompt.disclosure && (

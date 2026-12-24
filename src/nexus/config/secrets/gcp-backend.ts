@@ -1,3 +1,4 @@
+import { assertNotMyInfoId } from '../../../browser-shared/my-info-policy.js';
 // NEXUS · GCP Secret Manager backend (Phase N-3.5 PR υ)
 //
 // Wraps `@google-cloud/secret-manager`. Lazy-imported.
@@ -58,7 +59,7 @@ export function createGcpBackend(opts: GcpBackendOpts): SecretBackend {
       catch (err) { return { ok: false, reason: (err as Error).message }; }
       return { ok: true };
     },
-    async get(id) {
+    async get(id) { assertNotMyInfoId(id);
       const client = await getClient();
       try {
         const [res] = await client.accessSecretVersion({ name: secretVersionName(id) });
@@ -71,6 +72,7 @@ export function createGcpBackend(opts: GcpBackendOpts): SecretBackend {
       }
     },
     async set(id, value) {
+      assertNotMyInfoId(id);
       const client = await getClient();
       // Ensure secret exists, then add a new version.
       try {
@@ -88,6 +90,7 @@ export function createGcpBackend(opts: GcpBackendOpts): SecretBackend {
       });
     },
     async delete(id) {
+      assertNotMyInfoId(id);
       const client = await getClient();
       try {
         await client.deleteSecret({ name: secretName(id) });

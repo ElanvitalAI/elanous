@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { CapsuleView } from './capsule-workspace-view.js';
 import { openWorkspaceStore } from './capsule-workspace-store.js';
-import { securityResultRefusal } from './capsule-security-result.js';
+import { remoteFrom, securityResultRefusal } from './capsule-security-result.js';
 import { shipLocal, loadShipToHqPolicy, isShipMode } from './capsule-ship-to-hq.js';
 // FLEET-SUBAGENT-CAPSULE-PATH: one process owns the registry; each agent gets the capsule's own checkout and artifacts.
 // Observation: fleet lifecycle/result events. Decision: the body result plus the shared artifact check.
@@ -40,7 +40,7 @@ import { freshCapsuleMain } from './fleet-child-harness-worktree.js';
 import { relaySubagentPort } from './subagent-relay.js';
 import { askDoctorHere, onceBeforeBlocked } from './ask-doctor.js';
 import { GAVE_UP } from './open-rows.js';
-import { askBudget, blockedEvidence, FLEET_STEP, folderMark, judgeBlockedClaim, type BlockedVerdict } from './blocked-claim.js';
+import { askBudget, blockedEvidence, blockedInOwnWords, FLEET_STEP, folderMark, judgeBlockedClaim, type BlockedVerdict } from './blocked-claim.js';
 import { childHarnessEndLine, loadChildHarnessContinueSettings } from './child-harness-continue.js';
 import type { FleetDriver } from './fleet.js';
 import type { createResidenceHands, RunCapsuleBody } from './residence-hands.js';
@@ -150,23 +150,25 @@ export function createSubagentCapsuleFleetDriver(
   const claimJudge = (body: Claimed) => {
     const check = blockedEvidence({ goal: body.goal, artifactsDir: body.workdir.body!.artifactsDir, git: args => host.git(body.cwd, args) });
     const doctor = onceBeforeBlocked(isolation.askDoctor ?? (async () => null), body.goalId);
-    return async (text: string, continued: number, goesOn = true): Promise<BlockedVerdict | null> => {
-      if (childHarnessEndLine(text)?.state !== 'blocked') return null;
+    // `open` = its work is not delivered. Then the line «BLOCKED: …», which the runner teaches every subagent, says blocked too.
+    return async (text: string, continued: number, goesOn = true, open = true): Promise<BlockedVerdict | null> => {
+      if (childHarnessEndLine(text)?.state !== 'blocked' && !(open && blockedInOwnWords(text))) return null;
       const own = judgeBlockedClaim({ said: text, continued, check }), claim = goesOn ? await doctor(text, own) : own; // an ended session cannot use an answer
       debug.log('capsule.workspace', 'blocked-claim', { body: body.workdir.body!.id, accepted: claim.accept, ...(claim.accept ? { kind: claim.kind, evidence: claim.evidence.slice(0, 200) } : {}) });
       return claim;
     };
   };
-  /** The light bodies (L0, L1, L2a) end here. A body that still says blocked is never ok, and says which kind it was or that it gave up. */
+  /** The light bodies (L0, L1, L2a) end here. A body that still says blocked is never ok, and says which kind it was or that it gave up.
+   *  Their answer is the delivery, so «BLOCKED: …» about one side check in it is no blocked end. */
   const settled = async (id: string, first: Promise<{ ok: boolean; text: string }>, body: Claimed, mark: () => string) => {
     let result = await first;
     const limits = options.continueSettings ?? loadChildHarnessContinueSettings(join(policiesDir(), 'worker-fleet.yaml'));
     const judge = claimJudge(body), asks = askBudget(limits.maxContinues, mark, limits.maxTotal);
     const goesOn = () => result.ok && !body.signal.aborted && registry.canResume(id) && asks.left();
-    let claim = await judge(result.text, 0, goesOn());
+    let claim = await judge(result.text, 0, goesOn(), false);
     while (result.ok && claim && !claim.accept && !body.signal.aborted && registry.canResume(id) && asks.take()) {
       result = await ask(id, claim.next);
-      claim = await judge(result.text, asks.asked, goesOn());
+      claim = await judge(result.text, asks.asked, goesOn(), false);
     }
     return claim ? { ok: false, text: `${result.text}\n${claim.accept ? `blocked on ${claim.kind}: ${claim.evidence}` : 'gave up with work left'}` } : result;
   };
@@ -189,7 +191,7 @@ export function createSubagentCapsuleFleetDriver(
         const missing = await body.unfinished?.(text) ?? null;
         gaveUp = !!missing?.startsWith(GAVE_UP);
         // The work is there and only the push or the pull request is named: that is the fleet's own step, so the delivery takes over.
-        claim = body.unfinished && missing === null && FLEET_STEP.test(childHarnessEndLine(text)?.text ?? '') ? null : await judge(text, asks.asked, !body.signal.aborted && asks.left());
+        claim = body.unfinished && missing === null && FLEET_STEP.test(childHarnessEndLine(text)?.text ?? '') ? null : await judge(text, asks.asked, !body.signal.aborted && asks.left(), missing !== null || !body.unfinished);
         return missing ?? (claim ? 'the goal is open and your last turn said blocked' : null);
       },
       take: () => !gaveUp && !claim?.accept && !body.signal.aborted && asks.take(),
@@ -225,7 +227,8 @@ export function createSubagentCapsuleFleetDriver(
       const turns = 1 + asks.asked;
       const task = registry.get(live());
       const end = childHarnessEndLine(result.text);
-      const ok = result.ok && !gaveUp && end?.state !== 'blocked' && task?.state === 'done' && !body.signal.aborted
+      const fleetStep = checking && gap === null && end?.state === 'blocked' && FLEET_STEP.test(end.text);
+      const ok = result.ok && !gaveUp && (end?.state !== 'blocked' || fleetStep) && task?.state === 'done' && !body.signal.aborted
         && !result.text.includes('[subagent incomplete');
       const incomplete = result.text.match(/\[subagent incomplete\s*·\s*reason:\s*([^\]\n·]+)/)?.[1]?.trim();
       const cause = body.signal.aborted ? 'fleet stopped it' : task?.error || (!result.ok ? result.text : '') || incomplete;
@@ -272,6 +275,8 @@ export function createSubagentCapsuleFleetDriver(
       // L2b code needs git, tests and the pre-push type check on a checkout, so it keeps the worktree lifecycle below.
       if (workspace.level === 'L2a' && isolation.acquireSnapshot) {
         const repo = run.repo!; const baseSha = host.git(repo, ['rev-parse', run.base.sha ?? run.base.ref]).trim();
+        let mainUrl: string | undefined;
+        try { mainUrl = remoteFrom(repo, host.git(repo, ['remote', 'get-url', 'origin']).trim()); } catch { /* no main: count every change */ }
         const asked = Date.now(), snapshot = await isolation.acquireSnapshot(repo, baseSha, run.stateRoot), id = randomUUID(), snapshotMs = Date.now() - asked;
         const allowedPaths = Array.isArray(params.allowedPaths) ? params.allowedPaths.map(String) : undefined;
         const path = join(run.stateRoot, 'capsule-overlays', id);
@@ -302,7 +307,7 @@ export function createSubagentCapsuleFleetDriver(
             if (commit) {
               patchBytes = Buffer.byteLength(patch, 'utf8');
               writeFileSync(join(root, 'patch.diff'), patch);
-              const refusal = securityResultRefusal(repo, baseSha, commit, { commitOnly: true });
+              const refusal = securityResultRefusal(repo, baseSha, commit, { commitOnly: true, mainUrl, policyPath: options.security4PolicyPath });
               if (refusal) throw Error(`${refusal} (commit ${commit})`);
               const policy = options.shipToHqPolicy ?? loadShipToHqPolicy(join(policiesDir(), 'worker-fleet.yaml'));
               const end = { state: result.ok && !stopped ? 'done' as const : 'blocked' as const, turns: 1, sessionId: task.id, reply: result.text, reason: 'overlay handoff' };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-LOAD-P95-IS-ONE-NUMBER": {
+      "expect": "green",
+      "reason": "The real relay load scene rejects divergent run p95 values and accepts agreement.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,43 +1,43 @@
 # Command recipes for trigger-registry graphs (src/loops/trigger-registry.ts · SCHEDULER-TO-GRAPH-RUNNER).
 trigger-wake:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" wake'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts wake'
   timeout_ms: 60000 # One msg post (or one shadow receipt) — a stuck post must not hold the tick.
 trigger-outcome-incident:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" outcome-incident'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts outcome-incident'
   timeout_ms: 60000 # OUTCOME-CHECK-ONE: one kit/incident raise (ledger lock ≤ 3 s) ⊕ one ladder mail — a stuck store must not hold the tick.
 trigger-idle-probe:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" idle-probe'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts idle-probe'
   timeout_ms: 30000 # A few stat() calls and one ledger append.
 trigger-idle-wake:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" idle-wake'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts idle-wake'
   timeout_ms: 300000 # els ls ⊕ checklist ⊕ fed-state read, then ≤ max_wakes OP wakes (each ≤ 20 s els wake bound).
 trigger-pulse-measure:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" pulse-measure'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts pulse-measure'
   timeout_ms: 120000 # Hard kill. The soft budget (op-pulse.yaml measure.input.budget) ends the probe chain well before it: the verdict row first, then optional probes until total_ms.
 trigger-pulse-turn:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" pulse-turn'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts pulse-turn'
   timeout_ms: 30000 # One inbox file write (or one shadow receipt).
 trigger-retro-draft:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" retro-draft'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts retro-draft'
   timeout_ms: 600000 # Up to four measure commands (each ≤150 s) and one file append.
 trigger-bulletin-write:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" bulletin-write'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts bulletin-write'
   timeout_ms: 240000 # git rev-list · els ls · one ledger read, one file rewrite, ≤ 8 msg posts (each a short CLI spawn).
 trigger-watch-sweep:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" watch-sweep'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts watch-sweep'
   timeout_ms: 110000 # Waker files + local ledger probes; network probes (gh pr view) only for unexpired pr/review watches.
 trigger-fire-request:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" fire-request'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts fire-request'
   timeout_ms: 30000 # one registry row (requestFire) ⊕ one receipt line. tune-boost stays out (PR #41254 must-fix).
 trigger-decision-bus-sync:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" decision-bus-sync'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts decision-bus-sync'
   timeout_ms: 90000 # One ledger read, git log/show over a day of docs commits, ≤ max_per_tick bus appends, one msg write.
 # HQ-STANDBY-READINESS-GRAPH (src/hq/standby-readiness · was hq-survival-backup.sh ready · lag_alert · drill).
 hq-standby-ready:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" hq-standby-ready'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts hq-standby-ready'
   timeout_ms: 120000 # Two ssh probes to the standby (≤ 30 s + ≤ 60 s) · two small TSV reads · one incident write.
 hq-standby-drill:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" hq-standby-drill'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts hq-standby-drill'
   timeout_ms: 1200000 # The switch sim on the standby (~20 s measured · bounded 15 min) ⊕ the return leg (backup · rsync · release).
 # DR-GOLDEN-IMAGE (대표 12-13): daily HQ golden image bake (builder VM → install → sanitize → image → builder deleted).
 hq-golden-bake:
@@ -53,44 +53,44 @@ cred-vault-sync:
   timeout_ms: 900000 # seal ≤ 2 min · two GCS uploads · mirror ≤ 2 tries · age metrics (gcloud list) — the old launchd bound was 900 s.
 # RES burst pool (src/res-graphs/res-nodes.ts · RES-READY-POOL-RESERVATION). Machines only via $ELANOUS_RES_ACTUATOR.
 res-ready-pick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" ready-pick'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts ready-pick'
   timeout_ms: 30000 # Reads ready/lease files, writes one lease row.
 res-step-start:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" step:start'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts step:start'
   timeout_ms: 660000 # cloud-vm.sh start waits for the instance state.
 res-step-sanitize:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" step:sanitize'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts step:sanitize'
   timeout_ms: 360000 # ssh late boot ≤ 5 min + cleanup.
 res-step-catchup:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" step:catchup'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts step:catchup'
   timeout_ms: 1960000 # rail-catchup: ssh wait 5 min + rail ≤ 25 min.
 res-step-auth:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" step:auth'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts step:auth'
   timeout_ms: 360000 # One codex mirror push.
 res-step-smoke:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" step:smoke'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts step:smoke'
   timeout_ms: 2760000 # One light pregate.
 res-ready-mark:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" ready-mark'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts ready-mark'
   timeout_ms: 60000 # ready.json + board (+ optional image request).
 res-run-fail:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" run-fail'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts run-fail'
   timeout_ms: 660000 # Marks failed and stops the host it started.
 res-run-stop:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" run-stop'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts run-stop'
   timeout_ms: 660000 # cloud-vm.sh stop + receipt.
 # CLOUD-VM-ROSTER (0.4.2) — vm-roster graph steps (src/res-graphs/vm-roster.ts · policy graphs/policies/vm-roster.yaml).
 res-roster-collect:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" roster-collect'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts roster-collect'
   timeout_ms: 600000 # three cloud CLIs (≤ 240 s) + one ssh signal per live VM (≤ 30 s each).
 res-roster-judge:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" roster-judge'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts roster-judge'
   timeout_ms: 30000 # two JSON reads, two writes.
 res-roster-stop:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" roster-stop'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts roster-stop'
   timeout_ms: 1900000 # cloud-vm.sh stop waits for the instance state (≤ 600 s per host).
 res-roster-report:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" roster-report'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts roster-report'
   timeout_ms: 60000 # one samples read, two writes, ≤ 1 incident raise.
 # GUARDIAN-VM-AUTOSCALE-ONOFF (0.4.5) — guardian-vm-autoscale graph steps (src/res-graphs/vm-autoscale.ts · policy graphs/policies/guardian-vm-autoscale.yaml).
 res-autoscale-facts:
@@ -138,64 +138,64 @@ kpi-capacity-report:
   timeout_ms: 30000 # one ledger append ⊕ two JSON writes.
 # GUARDIAN-SPOT-WORKERS (0.4.5) — guardian-spot-workers ⊕ guardian-spot-watch steps (src/res-graphs/spot-workers.ts · policy graphs/policies/guardian-spot-workers.yaml).
 res-spot-warm-keeper:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" warm-keeper'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts warm-keeper'
   timeout_ms: 900000 # up to four host steps per returned spot: stop, save, build, clean
 res-spot-facts:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" facts'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts facts'
   timeout_ms: 2400000 # Includes a golden replacement when the readiness sweep reports a breach.
 res-spot-guard:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" guard'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts guard'
   timeout_ms: 180000 # judgement ⊕ fleet lock ⊕ two JSON writes. 30 s cut it under HQ load 60, after it had allowed a launch (12-23).
 res-spot-decide:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" decide'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts decide'
   timeout_ms: 60000 # one Jev call (site timeout 8 s) or none.
 res-spot-launch:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" launch'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts launch'
   timeout_ms: 1500000 # parallel price/quota probes ⊕ reservation and parallel launch waves (stock misses try alternatives).
 res-spot-join:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" join'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts join'
   timeout_ms: 960000 # parallel joins (ssh ⊕ tailnet ⊕ watcher) with serialized SSH config edits.
 res-spot-onboard:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" onboard'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts onboard'
   timeout_ms: 1800000 # parallel verification through the same onboarding door, one light pregate per host.
 res-spot-prepare:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" prepare'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts prepare'
   timeout_ms: 3600000 # every handed over machine on its own: join (≤ 16 min) ⊕ onboard (≤ 30 min) · takes new ones for onboard.takes_new_min.
 res-spot-retire:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" retire'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts retire'
   timeout_ms: 600000 # owner-only parallel terminations ⊕ at most one grouped incident.
 res-spot-report:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" report'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts report'
   timeout_ms: 180000 # tailnet names left behind ⊕ one JSON write.
 resource-ledger-compact:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/resource-ledger/compact.ts"'
   timeout_ms: 600000 # one read of the live ledger (132 MB measured 12-06) ⊕ two file writes · the lock only for the tail copy ⊕ rename.
 res-spot-status:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" status'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts status'
   timeout_ms: 90000 # file reads ⊕ two git logs ⊕ one msg post.
 res-spot-stepdown:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" stepdown'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts stepdown'
   timeout_ms: 900000 # ≤ 2 work signals (ssh) ⊕ ≤ 2 stops (cloud-vm.sh ≤ 300 s each) ⊕ git log.
 res-service-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" service-tick'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts service-tick'
   timeout_ms: 2700000 # same ceiling as the lease smoke step
 res-lease-route:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" lease-route'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts lease-route'
   timeout_ms: 30000 # Reads leases.json.
 res-lease-start:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" lease-start'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts lease-start'
   timeout_ms: 660000 # cloud-vm.sh start + permit.
 res-lease-register:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" lease-register'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts lease-register'
   timeout_ms: 30000 # burst-hosts.json row.
 res-lease-drain:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" lease-drain'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts lease-drain'
   timeout_ms: 90000 # Unregister + one inflight probe.
 res-reservation-sync:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" reservation-sync'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts reservation-sync'
   timeout_ms: 30000 # Reads release graph state, writes reservation.json.
 res-window-done:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" window-done'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts window-done'
   timeout_ms: 30000 # One goal ledger line.
 # BOARD-STEWARD (src/steward/board · steward:BOARD · OP-direct). One federation board: rank · cut list · health · cards.
 board-steward-tick:
@@ -214,13 +214,16 @@ graph-adoption:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/ops-work/adoption.ts" --tick || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 120000 # once a day: ≤ 20 ops graphs × (one step ledger + one run dir stat) + crontab/launchd/ps + registry read
 host-room:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/guardian/host-room.ts"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/guardian/host-room.ts'
   timeout_ms: 180000 # one bounded ssh (20 s) per working host, all at once
 host-room-list:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/guardian/host-room.ts" --list'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/guardian/host-room.ts --list'
   timeout_ms: 180000 # one slow list on one server (110 s at most)
+heal-servers:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/guardian/heal-servers.ts" host-room guardian-host-sanity "host-room-list?"'
+  timeout_ms: 440000 # the longest of the three limits, and the time to say so
 guardian-host-sanity:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/guardian/host-sanity.ts"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/guardian/host-sanity.ts'
   timeout_ms: 420000 # readiness wave, inventory, and bounded body probes
 guardian-pulse:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop guardian pulse --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
@@ -370,7 +373,7 @@ memory-steward-agent-tick:
 review-loop-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent review-loop tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 300000 # one v2 tick: observe (land ledger tail ⊕ slot ledger ⊕ review-mix decision · ≤1 Claude fuel probe per account) + ≤8 acts (detached review spawn · slot release · one mail).
-  main_thread: { budget_ms: 90000, sub_timeout_ms: 600000 } # MAIN-THREAD-BUDGET (내부 문서 `MAIN-THREAD-PROTECTION`): past budget_ms the tick becomes this node's sub-thread · the next tick adopts it · hard cap sub_timeout_ms.
+  main_thread: { budget_ms: 90000, sub_timeout_ms: 600000, start_next: true } # Consume a completed offloaded tick and start this wake's work in the same run.
 brd-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent brd tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe (situation.json ⊕ rights table) + ≤1 rights turn (2 context reads ≤ 60 s · one LLM call ≤ 120 s · ≤6 eln commands ≤ 60 s each) + own-inbox pass.
@@ -395,42 +398,42 @@ gh-mirror-refresh:
   timeout_ms: 720000 # ≤ refreshes_per_tick (2) × fetch_timeout_sec (300 s) + refresh_min_interval_sec (60 s) between them.
 # HAND-POOL-LEDGER-SCALE (src/kit/hand-pool-scale/node.ts · graphs/triggers/hand-pool.yaml). LLM 0 · prints its own outcome line.
 hand-pool-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/hand-pool-scale/node.ts"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/hand-pool-scale/node.ts'
   timeout_ms: 300000 # ledger read + hand pool view (els ls · checklist · git log) + ≤ step seat-door opens (each ≤ lanes.hands.timeout_sec) + ≤ step closes.
 # STAGE-SLOTS-BY-PRESSURE (src/kit/stage-slots/node.ts · graphs/triggers/stage-slots.yaml). LLM 0 · no ssh · prints its own outcome line.
 stage-slots-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/stage-slots/node.ts"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/stage-slots/node.ts'
   # 12-06: ~8 s of work on a quiet host, but 45–123 s on the HQ under load 76–84 / 18 cores (runs 02:46–03:21Z) — 120 s killed one tick
   # in four. 240 s stays inside the */5 window, so a slow tick ends before the next one starts (no overlap · the snapshot is one writer).
   timeout_ms: 240000 # three local ledger reads (signals · RES leases · gh-governor) + the registry facts + ≤ one incident write per lane host.
 op-ceo-tick-run:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/op-mandate/live.ts"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/op-mandate/live.ts'
   timeout_ms: 180000 # one `eln fed kpi` ⊕ a few file stats ⊕ one door call (60 s bound each).
 op-ceo-tick-verify:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/op-mandate/live.ts" verify'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/op-mandate/live.ts verify'
   timeout_ms: 30000 # one file read.
 # UPDATE-ALL-GRAPH (graphs/triggers/els-update-all.yaml · src/els/update-all-graph-node.ts <step>): each node prints its own
 # {"outcome": …} line from the wave ledger (<stateRoot>/els/update-all/wave.json) · no LLM.
 els-update-all-actor:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" actor'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/els/update-all-graph-node.ts actor'
   timeout_ms: 30000 # wave read + one rail ledger request row (or a refused row ⊕ one incident).
 els-update-all-install:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" install'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/els/update-all-graph-node.ts install'
   timeout_ms: 900000 # the guarded OP catch-up (download · verify · install) — ticks skip it.
 els-update-all-enumerate:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" enumerate'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/els/update-all-graph-node.ts enumerate'
   timeout_ms: 60000 # target identity + one federation listing (remote hosts ≤ 10 s each).
 els-update-all-remote:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" remote'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/els/update-all-graph-node.ts remote'
   timeout_ms: 1500000 # registered hosts in parallel — each host's SSH budget is remote_update_timeout_ms (8 min); the node dies at 25 min so migrate and report still run.
 els-update-all-migrate:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" migrate'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/els/update-all-graph-node.ts migrate'
   timeout_ms: 600000 # one 4 min turn-boundary slice + OP baton extension (≤ 2/3 slice); the rest is carried to the next tick.
 els-update-all-baton:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" baton'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/els/update-all-graph-node.ts baton'
   timeout_ms: 30000 # one baton status + one auto-return request to the els socket + one pty manifest read.
 els-update-all-report:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" report'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/els/update-all-graph-node.ts report'
   timeout_ms: 60000 # incident raise/resolve + one rail result row + the wave write.
 # REPAIR-THROUGHPUT ④ landing-repair (event entrance of the repair lane · src/land-graph/repair-run.ts).
 land-repair-run:
@@ -457,11 +460,11 @@ hq-maint-event-run:
   timeout_ms: 900000 # full A3 promote -> worktree/ref maint -> handback -> checklist receipt
 # HAND-MODEL-ENFORCE (graphs/triggers/hand-model-enforce.yaml · src/seat/hand-model-enforce-tick.ts): LLM 0 · prints its own outcome line.
 hand-model-enforce-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/seat/hand-model-enforce-tick.ts"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/seat/hand-model-enforce-tick.ts'
   timeout_ms: 60000 # federation listing + supply-plan sweep + atomic KPI snapshot write + deduped incident raise/resolve
 # HAND-SPAWN-CLI PR2 (graphs/triggers/hand-converge.yaml · src/kit/hand-spawn/converge-tick.ts): LLM 0 · prints its own outcome line.
 hand-converge-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/hand-spawn/converge-tick.ts"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/hand-spawn/converge-tick.ts'
   timeout_ms: 900000 # up to step_max spawns (probe · seat folder · els new · gate wait ≤ 120 s each) + turn-boundary stops + snapshot write
 # WORLD-GUIDE-VIA-NEXUS (graphs/triggers/world-guide-refresh.yaml · src/nexus/world/guide/refresh-tick.ts): LLM 0 · prints its own outcome line.
 world-guide-refresh-tick:
@@ -469,79 +472,82 @@ world-guide-refresh-tick:
   timeout_ms: 120000 # 5 source reads + sign + one sqlite write + held repost + board tick + snapshot write
 # FLEET-CONDUCTOR-AS-ELAN (0.4.5) — fleet-conductor graph steps (src/kit/fleet-conductor/graph-nodes.ts · policy graphs/policies/fleet-conductor.yaml).
 fleet-conductor-read:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" read'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts read'
   timeout_ms: 660000 # lock.turn_wait_sec ⊕ one board list per version (≤ board.timeout_sec each).
 fleet-conductor-route:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" route'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts route'
   timeout_ms: 450000 # lock.turn_wait_sec ⊕ JSON reads and one ledger write.
 fleet-conductor-write:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" write'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts write'
   timeout_ms: 1020000 # lock.turn_wait_sec ⊕ one authoring-door turn per candidate (≤ board.goals_per_tick).
 fleet-conductor-verify:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" verify'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts verify'
   timeout_ms: 450000 # lock.turn_wait_sec ⊕ string checks and one ledger write.
 fleet-conductor-execution:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" execution'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts execution'
   timeout_ms: 450000 # lock.turn_wait_sec ⊕ ledger observation, inspector, and route preferences.
 fleet-conductor-place:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" place'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts place'
   timeout_ms: 1380000 # lock.turn_wait_sec ⊕ per host: llm pick ⊕ ssh mkdir ⊕ scp ⊕ ssh launch (≤ placement.launch_timeout_sec) · next host until placement.place_budget_sec.
 fleet-conductor-harvest:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" harvest'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts harvest'
   timeout_ms: 1020000 # lock.turn_wait_sec ⊕ one ssh read per placed batch (≤ placement.read_timeout_sec each).
 fleet-conductor-checkpoint:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" checkpoint'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts checkpoint'
   timeout_ms: 55000 # SPOT-WORK-CHECKPOINT-TO-HQ: inside its minute (no overlapping tick) · one ssh fetch per due host (≤ hq.timeout_sec) · no new host past hq.budget_sec.
 fleet-conductor-resume-elsewhere:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" resume-elsewhere'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts resume-elsewhere'
   timeout_ms: 120000 # one ledger write ⊕ a few launches (15–19 s each on 12-22). Most minutes nothing was reclaimed and it ends at once.
 fleet-conductor-refill:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" refill'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts refill'
   timeout_ms: 1200000 # refill.loop_sec ⊕ its last pass (refill.place_budget_sec ⊕ one launch ≤ placement.launch_timeout_sec).
 fleet-ship:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" ship'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts ship'
   timeout_ms: 1500000 # ship.loop_sec ⊕ one ship in flight (stopped at 0.9 of ship.ticket_stale_sec).
+fleet-conductor-lend:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/lend-main.ts" lend'
+  timeout_ms: 1200000 # grid.lend.loop_sec ⊕ its last round (ssh of one captain and its seats, lock.turn_wait_sec).
 fleet-conductor-move:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" move'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts move'
   timeout_ms: 1200000 # move.loop_sec ⊕ one move that began at its end: the cloud's two minutes ⊕ move.after_sec ⊕ move.turn_sec ⊕ a few launches.
 fleet-conductor-autopsy:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" autopsy'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts autopsy'
   timeout_ms: 450000 # lock.turn_wait_sec ⊕ regex classes and one ledger write.
 fleet-conductor-cards:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" cards'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts cards'
   timeout_ms: 540000 # lock.turn_wait_sec ⊕ one deduped msg-store post per card.
 fleet-conductor-pregate:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" pregate'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts pregate'
   timeout_ms: 540000 # lock.turn_wait_sec ⊕ file polls ⊕ detached pregate starts (the pregate itself runs outside the tick).
 fleet-conductor-pass:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" pass'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts pass'
   timeout_ms: 1020000 # lock.turn_wait_sec ⊕ per PASS: gh pr view ⊕ gh pr ready ⊕ one board list/set.
 fleet-conductor-notify:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" notify'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts notify'
   timeout_ms: 120000 # one deduped msg-store post per readied PR.
 fleet-conductor-report:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" report'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts report'
   timeout_ms: 450000 # lock.turn_wait_sec ⊕ one JSON write ⊕ lock release.
 homeostasis-outer-guardian:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" outer GUARDIAN'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/homeostasis/nodes.ts outer GUARDIAN'
   timeout_ms: 240000 # CORE-ELAN-DUTY-SLA-RECOVERY: file reads ⊕ ≤ 1 deputy playbook (ssh df ⊕ relief doors) ⊕ ≤ 1 card.
 homeostasis-outer-run-doctor:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" outer RUN-DOCTOR'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/homeostasis/nodes.ts outer RUN-DOCTOR'
   timeout_ms: 240000 # the deputy's playbook runs here (per host ssh df ⊕ relief doors).
 homeostasis-outer-op:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" outer OP'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/homeostasis/nodes.ts outer OP'
   timeout_ms: 240000 # ⊕ one off-HQ probe push (ssh ≤ 20 s).
 homeostasis-kit-guardian-disk:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" kit guardian disk-pressure GUARDIAN'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/homeostasis/nodes.ts kit guardian disk-pressure GUARDIAN'
   timeout_ms: 420000 # per host: ssh df ⊕ two relief doors (hand workspace gc) ⊕ re-measure.
 homeostasis-kit-guardian-keys:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" kit guardian credential-expiry GUARDIAN'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/homeostasis/nodes.ts kit guardian credential-expiry GUARDIAN'
   timeout_ms: 120000 # local credential homes scan ⊕ ≤ 1 card.
 homeostasis-kit-guardian-rx:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" kit guardian consume-prescriptions GUARDIAN'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/homeostasis/nodes.ts kit guardian consume-prescriptions GUARDIAN'
   timeout_ms: 420000 # each open prescription runs its class playbook on its target host.
 homeostasis-drill:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/homeostasis/nodes.ts" drill'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/homeostasis/nodes.ts drill'
   timeout_ms: 1200000 # the whole scene pack in a test universe (real sidecar processes in S1 · S2 · E1).
 # HOSTS-FROM-REGISTRY-TAGS (graphs/triggers/codex-mirror.yaml · graphs/loop-agents/guardian/nodes/codex-mirror.ts) — targets = registry
 # selector (graphs/policies/host-registry.yaml topics.codex-mirror) · LLM 0 · each prints its own outcome line.
@@ -599,14 +605,14 @@ host-recovered-react-verify:
   timeout_ms: 30000 # one file read.
 # ORGANS-LIVE-FROM-SOURCE (graphs/triggers/land-repair-organ.yaml · src/kit/elan-organ/form-source.ts · organ-run-nodes.ts) — No shadow mode.
 land-repair-organ-run:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/elan-organ/organ-run-nodes.ts" begin land-repair && bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" elan organs --run land-repair --json'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/elan-organ/organ-run-nodes.ts begin land-repair && bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" elan organs --run land-repair --json'
   # begin prints its own outcome line: a begin that fails is the node's last JSON ({outcome: error} → autopsy) — the previous run's ok is never read
   timeout_ms: 11400000 # the organ's wall budget (organ.yaml wall_min 180) ⊕ 10 min — formation alone is one ledger read ⊕ ≤ a few gh pr view.
 land-repair-organ-verify:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/elan-organ/organ-run-nodes.ts" verify land-repair'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/elan-organ/organ-run-nodes.ts verify land-repair'
   timeout_ms: 30000 # one file read.
 land-repair-organ-autopsy:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/elan-organ/organ-run-nodes.ts" autopsy land-repair'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/elan-organ/organ-run-nodes.ts autopsy land-repair'
   timeout_ms: 30000 # one file read ⊕ one row append.
 op-core-waiver-audit-digest:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land graph op-core-waiver-audit --post-cos --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
@@ -635,7 +641,7 @@ pr-triage-node:
   timeout_ms: 2100000 # 13 min admission + 15 min last repair + termination, reconciliation and ledger writes
 
 flow-council-node:
-  command: 'ELANOUS_ACTOR=TC bun "$ELANOUS_GRAPH_DIR/../../src/kit/flow-council/node.ts"'
+  command: 'ELANOUS_ACTOR=TC bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/flow-council/node.ts'
   timeout_ms: 90000
 
 # COS-PIPELINE-COUNCIL (graphs/triggers/pipeline-council.yaml · one operation per node · gather reads two CLI sources in parallel ≤ 45 s).
@@ -704,7 +710,7 @@ capacity-council-node:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/stage-capacity/council-node.ts"'
   timeout_ms: 60000 # gather: the doctor's table (≤ 15 min old) or one measure over three ledger tails · act/minutes: file writes only.
 rail-on-landing:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" rail-on-landing'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/loops/trigger-nodes.ts rail-on-landing'
   timeout_ms: 120000
 guardian-machine-sweep:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/machine-trigger.ts"'

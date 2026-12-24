@@ -153,16 +153,37 @@ doctor:
           # `risk: idle-hands`, so decide() keys the episode «idle-hands» (#47893 r1v m1) · the metric name stays for a check without risk
           idle-hands: { actor: DSP, cause: hands-idle-with-work }
           idle_with_work: { actor: DSP, cause: hands-idle-with-work }
-      impl: { actor: RUN-DOCTOR, cause: hands-stalled }
-      test: { actor: GATE-DESK, cause: pregate-queue }   # #47893 r1t m3 — the pregate stage (doctor stage test) → gate-room-request
-      review: { actor: REVIEW-LOOP, cause: review-held }
-      judge: { actor: JUDGE-BUTLER, cause: judge-queue-jam }
+          'stage-capacity:supply': { actor: BRD, cause: stage-supply }
+          'stage-capacity:hands': { actor: DSP, cause: stage-hands }
+      impl:
+        actor: RUN-DOCTOR
+        cause: hands-stalled
+        causes:
+          'stage-capacity:impl': { actor: RUN-DOCTOR, cause: stage-impl }
+      test:
+        actor: GATE-DESK
+        cause: pregate-queue
+        causes:
+          'stage-capacity:pregate': { actor: GATE-DESK, cause: stage-pregate }
+      review:
+        actor: REVIEW-LOOP
+        cause: review-held
+        causes:
+          'stage-capacity:review': { actor: REVIEW-LOOP, cause: stage-review }
+      judge:
+        actor: JUDGE-BUTLER
+        cause: judge-queue-jam
+        causes:
+          'stage-capacity:judge': { actor: JUDGE-BUTLER, cause: stage-judge }
+      rail-install: { actor: TC, cause: stage-rail-install }
       land:
         actor: TRAIN-MANAGER
         cause: land-queue-jam
         causes:
           land-merge-conflict: { actor: TRAIN-MANAGER, cause: land-merge-conflict }   # churn → the repair lane re-wake
           land-park-conflict: { actor: TRAIN-MANAGER, cause: land-merge-conflict }
+          'stage-capacity:train': { actor: TRAIN-MANAGER, cause: stage-train }
+          'stage-capacity:land': { actor: TRAIN-MANAGER, cause: stage-land }
           land-ratchet: { actor: TRAIN-MANAGER, cause: land-ratchet }                 # a main ratchet RED — no train door (rx-levers none → TC)
           land-park-review-hold: { actor: REVIEW-LOOP, cause: review-held }
     # cause_key → crown | budget | org — only these exhausted causes also ask OP (host load = spend: VM · spot · budget)

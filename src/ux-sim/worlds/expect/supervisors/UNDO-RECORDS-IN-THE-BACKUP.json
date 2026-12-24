@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNDO-RECORDS-IN-THE-BACKUP": {
+      "expect": "green",
+      "greenSince": "SC-310",
+      "reason": "The encrypted chain carries sealed undo records and their separately boxed key."
+    }
+  }
+}

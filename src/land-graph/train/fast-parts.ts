@@ -30,6 +30,15 @@ export async function fastParts(io: FastPartsIo, excluded: ReadonlySet<string>, 
     : { ...gates, verdict: 'green', detail: `${gates.detail} · ${types.detail}` };
 }
 
+/** DESK-GREEN-LANDS-ALONE: the desk's check runs what the hand line asks of a PR (its tests and those that import it, the fixed rules, isolation, the
+ *  public copy). One PR with such a GREEN, young enough, needs no shard: on 12-24 all 20 checks of the system measured everything once more and nine of
+ *  them came back without a result, while the hand line landed 66 PRs on that same GREEN. What the shards add is named, for the checks after landing. */
+export function deskAlone(stage: CheckResult, cars: number, now: number, youngMs = 0): CheckResult | null {
+  const { greenAt = 0, overRatchet, ...result } = stage;
+  if (stage.verdict !== 'green' || cars !== 1 || overRatchet?.length || !(youngMs > 0) || !(now - greenAt <= youngMs)) return null;
+  return { ...result, unmeasured: 'types and build: left to the checks after landing' };
+}
+
 /** A ride took a GREEN from before a ratchet main gained (TRAIN-WAKES-WHILE-IT-PICKS). Its word stands only when the gates ran, whatever the
  *  types said: a type error main has too makes the ride red and the body lets that pass. Otherwise the desk measures the new ratchet first. */
 export function withRatchets(result: CheckResult, gates: string | undefined, atDesk?: () => CheckResult): CheckResult {

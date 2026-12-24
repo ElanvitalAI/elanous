@@ -143,3 +143,13 @@ rg -ci 'ported from|adapted from|derived from|copied from' \
 ```
 
 Development-only dependencies are not included in this direct-runtime measurement.
+
+## Bundled Pretendard Variable font
+
+- **Version:** `pretendard` 1.3.9 (official npm release, by Kil Hyung-jin).
+- **Source:** https://registry.npmjs.org/pretendard/-/pretendard-1.3.9.tgz
+  (`dist/web/variable/woff2/PretendardVariable.woff2`); upstream: https://github.com/orioncactus/pretendard.
+- **License:** SIL Open Font License 1.1 (OFL-1.1). Unmodified font and complete
+  license are bundled beside each other in `apps/pwa/src/app/fonts/` as
+  `PretendardVariable.woff2` and `Pretendard-LICENSE.txt`.
+- Korean-only CSS ranges select this local asset; no runtime dependency or CDN request.

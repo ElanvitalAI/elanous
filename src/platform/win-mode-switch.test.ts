@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { productReader } from '../ux-sim/sim-world/product-files.js';
+import { createSimWorldRecorder } from '../ux-sim/sim-world/recorder.js';
 import { simWorldScenarios as generationScenarios } from '../ux-sim/sim-world/desktop/win-wsl-state-generation-bump.js';
 import { runUpgrade, wslFixturePath } from '../ux-sim/sim-world/desktop/win-wsl-upgrade-path.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
@@ -54,10 +56,11 @@ test('WSL keeps four native tools, PATH, configuration and Codex bytes and retur
   const universeRoot = mkdtempSync(join(tmpdir(), 'keep-native-'));
   const receipts: unknown[] = [];
   try {
-    const recorder = { event(_name: string, data: unknown) { receipts.push(data); } } as unknown as SimWorldScenarioContext['recorder'];
     const scene = simWorldScenarios[0]!;
+    const recorder = { ...createSimWorldRecorder({ dir: universeRoot, world: 'desktop', scenario: scene.id, engine: 'legacy', seed: 1 }),
+      event(_name: string, data: unknown) { receipts.push(data); } };
     expect(await scene.run({ world: 'desktop', scenarioId: scene.id, engine: 'legacy', seed: 1, universeRoot,
-      random: () => 0, device: () => { throw new Error('unexpected device'); }, recorder })).toEqual({ ok: true });
+      readProduct: productReader(process.cwd(), recorder, new Set()), random: () => 0, device: () => { throw new Error('unexpected device'); }, recorder })).toEqual({ ok: true });
     expect(receipts).toEqual([{ status: 'ok', mode: 'native', launches: 0 }]);
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 });

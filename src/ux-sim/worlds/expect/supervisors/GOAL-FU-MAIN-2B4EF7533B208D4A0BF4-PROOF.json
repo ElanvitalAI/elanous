@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-2B4EF7533B208D4A0BF4-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FU-MAIN-2B4EF7533B208D4A0BF4",
+      "reason": "Runs the focused PWA test and exercises conductor retry and harvest with a simulated open PR."
+    }
+  }
+}

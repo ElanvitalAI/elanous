@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { parse } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { isOrgAuthority, type OrgAuthority } from '../../org/org-contract.js';
 import { DUTY_ROLES, orgDuty, type OrgDeps } from '../../org/org-map.js';
 import { parsePredicate, parseWhen, type Predicate } from '../../loops/trigger-conditions.js';
@@ -574,7 +575,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     if (!tf || !existsSync(tf)) warnings.push(`wake.registered_as ${wake.registeredAs}: no trigger file here — the registry does not run this agent on this install yet`);
     else {
       try {
-        const doc = parseYaml(readFileSync(tf, 'utf8')) as { graph_id?: string; loop?: { from_agent?: string; trigger?: { condition?: Record<string, unknown>; cron?: string } } };
+        const doc = readGraphFile(tf) as { graph_id?: string; loop?: { from_agent?: string; trigger?: { condition?: Record<string, unknown>; cron?: string } } };
         if (doc.loop?.from_agent !== undefined) {
           // YAML-SUPERVISORS-RUNTIME: the shim runs this agent and has no trigger of its own — the wake above is the one definition
           if (doc.loop.from_agent !== id) errors.push(`${wake.registeredAs}.yaml: loop.from_agent ${String(doc.loop.from_agent)} ≠ ${id}`);
@@ -1070,7 +1071,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
         const gf = file ? join(env.triggersDir, '..', file) : join(env.triggersDir, `${graph}.yaml`);
         if (!existsSync(gf)) { warnings.push(`supervises ${graph}: no ${file ?? `triggers/${graph}.yaml`} on this install`); continue; }
         try {
-          const g = parseYaml(readFileSync(gf, 'utf8')) as { graph_id?: unknown; supervisors?: unknown } | null;
+          const g = readGraphFile(gf) as { graph_id?: unknown; supervisors?: unknown } | null;
           const major = Number((version.split('.')[0] ?? '0')) || 1;
           const want = `loop:${id}@${major}`;
           const refs = Array.isArray(g?.supervisors) ? g!.supervisors.filter(isObj) : [];

@@ -17,6 +17,14 @@ export class AccountAtLineError extends Error {
   }
 }
 
+/** A session cannot go on because the policy closed its account between two turns. */
+export class SessionAccountClosedError extends Error {
+  constructor(readonly account: string, why: string) {
+    super(`account-closed: the session's account ${account} takes no job now (${why})`);
+    this.name = 'SessionAccountClosedError';
+  }
+}
+
 /** The fullest subscription window that the session itself last reported · null = it reported none. */
 export function sessionUsedPercent(file: string): number | null {
   let fd: number | undefined;

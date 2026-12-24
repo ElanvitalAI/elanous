@@ -30,29 +30,43 @@ import { isDeepStrictEqual } from 'node:util';
 import { gitAt, type GitRun } from '../git-fs/smart-run.js';
 import { loadReceiptIdentityPolicy } from '../kit/receipt-identity/index.js';
 
-/** Read the actual PR-own diff; unknown is never a clean measurement. */
-export function weakerTestsDiff(git: GitRun, head: string, mainRef: string): string | null {
+/** A check that names the value it wants, and one that only asks that something is there or how big it is. */
+const VALUE_CHECK = /\.(?:toBe|toEqual|toStrictEqual|toMatchObject|toContain|toContainEqual|toMatch|toThrow|toHaveBeenCalledWith|resolves\.toBe|rejects\.toThrow)\((?!\s*\))|\bassert\.(?:equal|strictEqual|deepEqual|deepStrictEqual|match|throws|rejects)\s*\(/g;
+const LOOSE_CHECK = /\.(?:toBeTruthy|toBeDefined|toBeGreaterThan(?:OrEqual)?|toBeLessThan(?:OrEqual)?)\(|\.not\.(?:toBeNull|toBeUndefined|toBeFalsy)\(|\.toThrow\(\s*\)|\bexpect\.any(?:thing)?\(|\bassert\.(?:ok|notEqual|notStrictEqual)\s*\(|\bassert\s*\(/g;
+
+/** Read the actual PR-own diff, or only its part in `paths`; unknown is never a clean measurement. */
+export function weakerTestsDiff(git: GitRun, head: string, mainRef: string, paths: readonly string[] = []): string | null {
   if (!/^[0-9a-f]{40}$/i.test(head)) return 'test diff unreadable';
   try {
     const base = git(['merge-base', mainRef, head]);
     const sha = base.stdout.trim();
     if (base.status !== 0 || !/^[0-9a-f]{40}$/i.test(sha)) return 'test diff unreadable';
-    const diff = git(['diff', '--no-ext-diff', '--no-renames', '--unified=0', sha, head, '--']);
+    const diff = git(['diff', '--no-ext-diff', '--no-renames', '--unified=0', sha, head, '--', ...paths.map(p => `:(literal)${p}`)]);
     if (diff.status !== 0 || !/^diff --git a\/.+ b\/.+$/m.test(diff.stdout) || !diff.stdout.startsWith('diff --git ') || /^(Binary files |GIT binary patch)/m.test(diff.stdout)) return 'test diff unreadable';
     if (/^deleted file mode [0-7]+$/m.test(diff.stdout)) return 'deleted test file';
     if (!/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m.test(diff.stdout)) return 'test diff unreadable';
-    let before = 0; let after = 0; let skipsAfter = 0;
+    let before = 0; let after = 0; let skipsAfter = 0; let values = 0; let loose = 0;
     for (const line of diff.stdout.split('\n')) {
       if (!/^[+-]/.test(line) || /^(\+\+\+|---)/.test(line)) continue;
       const count = [...line.matchAll(/\b(?:test|it|expect|assert\w*)(?:\.[\w]+)*\s*\(|\bassert\s+(?!\()/g)].length;
       const skips = [...line.matchAll(/\b(?:test|it|describe)\.(?:skip|todo)\s*\(|\b(?:xit|xtest|xdescribe)\s*\(|@(?:pytest\.mark\.)?skip\b|\bpytest\.skip\s*\(/g)].length;
-      if (line[0] === '-') before += count;
+      const side = line[0] === '-' ? -1 : 1;
+      values += side * [...line.matchAll(VALUE_CHECK)].length; loose += side * [...line.matchAll(LOOSE_CHECK)].length;
+      if (side < 0) before += count;
       else { after += count; skipsAfter += skips; }
     }
     if (skipsAfter > 0) return 'added test skip';
     if (after < before) return 'fewer test checks';
+    if (values < 0 && loose > 0) return 'looser test checks';
     return null;
   } catch { return 'test diff unreadable'; }
+}
+
+/** The expected results whose value or state this head changes. A person may want to read them; it holds nothing. */
+export function expectChanges(git: GitRun, head: string, mainRef: string): string[] {
+  const diff = git(['diff', '--no-ext-diff', '--no-renames', '--unified=0', `${mainRef}...${head}`, '--', 'src/ux-sim/worlds/expect']);
+  if (diff.status !== 0) return ['unread'];
+  return diff.stdout.split(/^diff --git /m).slice(1).filter(part => /^-(?!--).*(?::\s*-?\d|"expect"\s*:)/m.test(part)).map(part => / b\/(.+)$/m.exec(part.split('\n')[0]!)?.[1] ?? 'unread');
 }
 
 export function isTestFilePath(file: string): boolean {
@@ -63,9 +77,8 @@ export function isTestFilePath(file: string): boolean {
   return /(?:^|\/)(?:test|tests)\//i.test(normalized) && !/(?:^|\/)src\/(?:test|tests)\//i.test(normalized);
 }
 
-function testOnlyFiles(files: readonly string[]): boolean {
-  return files.length > 0 && files.every(isTestFilePath);
-}
+/** What proves the product: test files, and the scenes and ratchets that run it. Same reach as the kind `tests` of land-train.yaml#system_lands. */
+export const isProofPath = (file: string): boolean => isTestFilePath(file) || /^(?:src\/ux-sim|scripts\/ratchets)\//.test(file.replace(/\\/g, '/').replace(/^\.\//, ''));
 
 export const LAND_REVIEW_HOLD_POLICY_FILE = resolve(import.meta.dir, '../../graphs/policies/land-review-hold.yaml');
 
@@ -963,7 +976,8 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
       const stop = f.budgetStop?.() ?? null;
       const wait = stop ? budgetSpentWait(f.files, last, policy) : null;
       if (stop && !wait) return { admit: true, via: 'post-check', why: `review rounds used up (${stop.rounds}) · review ${last.verdict} on ${last.head.slice(0, 12)} answered by a new head · checked after landing` };
-      // The code opens the door for one round over the cap, so a PR that must wait is never left without a reviewer.
+      // A closed-r1 cap refusal cannot be sent back to the review door: route the unresolved FAIL to delegation.
+      if (stop?.why === 'r1-core-closed') return { admit: false, cls: 'review-fail', openCore: true, why: `${FAIL_HISTORY_REREVIEW_CODE}: review cap refused this head · ${wait} — unresolved FAIL requires delegation judgement`.slice(0, 240) };
       if (stop) return { admit: false, cls: 'review-required', openCore: true, why: `${FAIL_HISTORY_REREVIEW_CODE}: review rounds used up (${stop.rounds}) · ${wait} — a new review of this head is required`.slice(0, 240) };
       return { admit: false, cls: 'review-required', ...(opCoreRefused ? { opCoreRefused } : {}), openCore: true, why: `${FAIL_HISTORY_REREVIEW_CODE}: core fix awaiting delta verdict — review ${last.verdict} by ${last.reviewer} on ${last.head.slice(0, 12)} left core open · this head has no verdict yet (the absence delegation does not admit it)`.slice(0, 240) };
     }
@@ -992,6 +1006,16 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
   // SECURITY-PRE-LAND-GATE-REMOVE: post-land the security block is information — a general review need (e.g. the expired absence
   // delegation) is cleared by a review, never by «re-run pregate» for a missing security block.
   if (f.pregateSecurity === 'unreadable' && !f.postLand) return { admit: false, cls: 'review-required', why: `${need} — re-run pregate on this head` };
+  // A closed-r1 cap refusal pins the review door's decision to this exact head. Only a
+  // strictly newest, counted PASS may carry; unreadable ordering or repair marks fail closed.
+  if (!clear && failHist && !mine.length && f.budgetStop?.()?.why === 'r1-core-closed' && f.repairPush?.() === false) {
+    const ordered = [...f.reviews].sort((a, b) => atMs(a) - atMs(b));
+    const last = ordered.at(-1), previous = ordered.at(-2);
+    if (ordered.every(r => Number.isFinite(atMs(r))) && last && (!previous || atMs(last) > atMs(previous)) &&
+        verdict(last) === 'pass' && last.security === 0 && last.must === 0 && !isFail(last) && clearRow(last)) {
+      return { admit: true, via: 'clear', why: `review cap refused this head · last PASS on ${last.head.slice(0, 12)} carried from ${last.reviewer}` };
+    }
+  }
   if (clear) {
     const c = carriedOf('review-clear', clear.head);
     const nonBlockingFailure = nonSecurityFail(clear);
@@ -1534,7 +1558,7 @@ export function createLiveReviewHold(o: {
   /** Is the security-review policy post-land this tick? (absent = graphs/policies/security-review.yaml, live) */
   readonly postLand?: () => boolean;
 }): LiveReviewHold {
-  const reviews = createReviewIndex(o.configRoot, o.accept);
+  const reviews = createReviewIndex(o.configRoot, o.accept), weaker = new Map<string, string | null>();
   let windows: ReturnType<typeof winStore> | undefined;
   let lastPolicy: ReturnType<typeof winPolicy> | undefined;
   function windowsGate() {
@@ -1552,10 +1576,15 @@ export function createLiveReviewHold(o: {
       catch (error) { console.error('Machine bundle intake failed', error); }
       const policy = pol();
       const postLand = (o.postLand ?? (() => liveSecurityReviewState(new Date()).advisory))();
-      if (testOnlyFiles(pr.files)) {
+      // LESS-TESTS-MEANS-FEWER-CHECKS: a file of the product beside them let a PR drop its checks unseen (12-24: none of three such PRs was read here).
+      const proofs = pr.files.filter(isProofPath);
+      if (proofs.length) {
         let reason: string | null = 'test diff unreadable';
-        try { if (o.winRepo) reason = weakerTestsDiff(gitAt(o.winRepo, { timeoutMs: 30_000 }), pr.head, loadReceiptIdentityPolicy().mainRef); }
+        // One reading per head: every pass of both lines asks this of every PR. What could not be read is read again.
+        const read = weaker.get(pr.head);
+        try { if (read !== undefined) reason = read; else if (o.winRepo) reason = weakerTestsDiff(gitAt(o.winRepo, { timeoutMs: 30_000 }), pr.head, loadReceiptIdentityPolicy().mainRef, proofs); }
         catch { reason = 'test diff unreadable'; }
+        if (reason !== 'test diff unreadable') weaker.set(pr.head, reason);
         if (reason) {
           const ruled = readReviewWaivers(o.stateRoot, policy, pr.number).some(w =>
             w.pr === pr.number && w.head.toLowerCase() === pr.head.toLowerCase() &&

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-49605": {
+      "expect": "green",
+      "greenSince": "2026-12-22 COREFIX-49605",
+      "reason": "Windows drive mismatch is unmeasured and failed table writes preserve the execution result and ledger."
+    }
+  }
+}

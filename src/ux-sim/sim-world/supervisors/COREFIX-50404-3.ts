@@ -27,7 +27,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const ports = {
       fedKpi: () => ({ landedPerHour: 100, aux: { greens: 100 } }),
       loadPerCpu: () => mandate.hq_overload.load_per_cpu + 1,
-      hqCauses: () => [{ cause: 'worktrees', subject: 'OP', value: 200, count: 200 }],
+      hqCauses: () => [{ cause: 'worktrees', subject: 'OP', value: 200, count: 200, costPerRun: 100, runsPerHour: 2 }],
     };
     const decide: OpDecidePorts = {
       policy,

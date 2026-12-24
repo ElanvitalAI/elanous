@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/TC-SUBTARGET-PHASE-TRAIN-MANAGER":{"expect":"green","greenSince":"2026-12-24","reason":"Real train tick and TC watch follow the phase ledger."}}}

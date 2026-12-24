@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-PANEL-WEARS-THE-CONCEPT": { "expect": "green", "reason": "Words asked for in the chat are drawn on the colours of the chosen concept.", "greenSince": "2026-12-24" }
+  }
+}

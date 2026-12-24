@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-UNDO-RESTORES-OLD-BOARD": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A legacy desktop board survives mobile switch and undo; new edits still require data-el."
+    }
+  }
+}

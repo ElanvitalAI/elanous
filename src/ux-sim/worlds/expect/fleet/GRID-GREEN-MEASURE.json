@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-GREEN-MEASURE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A locked promise is measured against a real fleet scene."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-60C79E3E88E3F4EFA99A-PROOF": {
+      "expect": "green",
+      "reason": "The focused test passes; simulated conductor recovery replaces an aborted capsule and harvests a simulated open PR.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

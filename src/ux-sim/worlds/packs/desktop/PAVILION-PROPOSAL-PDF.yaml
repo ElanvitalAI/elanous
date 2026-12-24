@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PAVILION-PROPOSAL-PDF
+    module: src/ux-sim/sim-world/desktop/pavilion-proposal-pdf.ts

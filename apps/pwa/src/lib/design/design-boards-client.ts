@@ -43,6 +43,7 @@ export interface DesignBoardsList {
   readonly boards: readonly DesignBoardRow[];
   /** The project's saved components (an older daemon without the field = empty list). */
   readonly components: readonly DesignComponentRow[];
+  readonly assets?: readonly string[];
   readonly reason: DesignBoardsListReason;
   readonly repoRoot: string | null;
   readonly defaultSystemId?: string | null;
@@ -116,7 +117,15 @@ export async function listDesignBoards(client: Client, project: string | null = 
   const boards = Array.isArray(body.boards) ? (body.boards as DesignBoardRow[]) : [];
   const components = Array.isArray(body.components) ? (body.components as DesignComponentRow[]) : [];
   const reason = (typeof body.reason === 'string' ? body.reason : null) as DesignBoardsListReason;
-  return { boards, components, reason, repoRoot: typeof body.repoRoot === 'string' ? body.repoRoot : null, defaultSystemId: typeof body.defaultSystemId === 'string' ? body.defaultSystemId : null };
+  const assets = Array.isArray(body.assets) ? body.assets.filter((name): name is string => typeof name === 'string') : [];
+  return { boards, components, assets, reason, repoRoot: typeof body.repoRoot === 'string' ? body.repoRoot : null, defaultSystemId: typeof body.defaultSystemId === 'string' ? body.defaultSystemId : null };
+}
+
+export async function getDesignAsset(client: Client, boardId: string, name: string): Promise<Blob> {
+  const path = `${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}?asset=${encodeURIComponent(name)}`;
+  const response = await client.fetchResponse(withProject(path), { credentials: 'include' });
+  if (!response.ok || !response.headers.get('content-type')?.startsWith('image/png')) throw new Error('Could not open Design asset');
+  return response.blob();
 }
 
 export function getDesignBoard(client: Client, id: string, projectId?: string | null): Promise<DesignBoardResult> {
@@ -200,6 +209,16 @@ export async function requestDesignEdit(client: Client, boardId: string, frameId
   const body = await readBody(response);
   if (!response.ok || !body) throw new Error(typeof body?.why === 'string' ? body.why : 'Could not get a proposal');
   return body;
+}
+
+/** Go back to the version before the last save. Throws the daemon's one-line reason. */
+export async function undoDesignBoard(client: Client, boardId: string, revision?: string): Promise<DesignBoard> {
+  const response = await client.fetchResponse(withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}`), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'undo', ...(revision ? { revision } : {}) }),
+  });
+  const body = await readBody(response);
+  if (!response.ok || !body?.board) throw new Error(typeof body?.why === 'string' ? body.why : 'Could not undo');
+  return body.board as DesignBoard;
 }
 
 export type DesignApplyClient = Client;

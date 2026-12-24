@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-490156": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-490156",
+      "reason": "The CLEAR proof and isolated hand board are discoverable; the exact synthetic E4 request reopens on a new head or supplied scene. Live hand-cell registration is not established."
+    }
+  }
+}

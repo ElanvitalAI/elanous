@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GREEN-BROWSER-WEAVE-PLAY-BREAKPOINT-INPUT-NO-EDIT
+    module: src/ux-sim/sim-world/ops/GREEN-BROWSER-WEAVE-PLAY-BREAKPOINT-INPUT-NO-EDIT.ts

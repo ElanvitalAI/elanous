@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48404": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Partial regression coverage for allocator, supply, router and Pod broker; named Grok CLI launch is not covered."
+    }
+  }
+}

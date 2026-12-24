@@ -6,7 +6,8 @@ export type ExecutionPath = 'mission' | 'capsule' | 'subagent';
 export type HostClass = 'local' | 'spot';
 
 export interface GoalOutcome {
-  goal: string; class: 'no-change' | 'environment' | 'pr' | 'handed-over' | 'closed-with-evidence' | 'verified-elsewhere' | 'lost' | FailureOutcome;
+  graphRunId?: string; stageTimings?: readonly import('../../worker/child-harness-graph.js').CapsuleStageTiming[];
+  goal: string; class: 'continue' | 'no-change' | 'environment' | 'pr' | 'handed-over' | 'closed-with-evidence' | 'verified-elsewhere' | 'lost' | FailureOutcome;
   reason: string; wallMin: number | null; peakRssMb: number | null; /** the same peak split: without its type checks, and those checks */ bodyPeakMb?: number | null; checkPeakMb?: number | null; body: 'child-harness' | 'subagent';
   failureClass?: string;
   /** What the body did on its graph, step by step (run-table/walks.ts). Absent = it did not walk it. */ walk?: string;

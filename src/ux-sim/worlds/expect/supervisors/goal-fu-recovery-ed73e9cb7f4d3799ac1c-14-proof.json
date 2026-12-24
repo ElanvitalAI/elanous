@@ -1,0 +1,10 @@
+{
+ "schema": 1,
+ "entries": {
+  "supervisors/GOAL-FU-RECOVERY-ED73E9CB7F4D3799AC1C-14-PROOF": {
+   "expect": "green",
+   "greenSince": "2026-12-23 FU-RECOVERY-ED73E9CB7F4D3799AC1C-14",
+   "reason": "registry-gated organ watch: unregistered declarations never accuse, operated organs keep the real death detection"
+  }
+ }
+}

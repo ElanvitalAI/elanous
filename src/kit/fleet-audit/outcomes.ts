@@ -106,7 +106,8 @@ export function reportOutcomeFindings(vs: readonly FleetVerdict[], state: Record
     if (!o.reasons.length) { delete state[v.id]; continue; }
     const f = state[v.id] ??= { at: now.toISOString(), due: new Date(+now + p.deadline * 60000).toISOString(), sent: [] };
     const marker = `outcome:${v.id}:${f.at}`;
-    const body = `[${o.mismatch ? 'FALSE-GREEN' : 'OUTCOME-FAIL'} ${marker}] owner=${v.l0}; action=repair and reply with measured evidence; deadline=${f.due}; score=${v.score.total}; ${o.reasons.join('; ')}; evidence=${JSON.stringify(o.evidence?.metrics ?? {})}`;
+    const repeatedDetail = o.reasons.includes('Repeated action without effect') && v.topRefusal ? `; most frequent failure=${v.topRefusal}` : '';
+    const body = `[${o.mismatch ? 'FALSE-GREEN' : 'OUTCOME-FAIL'} ${marker}] owner=${v.l0}; action=repair and reply with measured evidence; deadline=${f.due}; score=${v.score.total}; ${o.reasons.join('; ')}${repeatedDetail}; evidence=${JSON.stringify(o.evidence?.metrics ?? {})}`;
     for (const to of new Set([v.l0, p.op])) if (!f.sent.includes(to) && io.post(`${marker}:${to}`, to, body, 'request') !== false) f.sent.push(to);
     if (io.answered?.(marker, v.l0)) f.answered = true;
     if (!f.answered && !f.escalated && +now >= Date.parse(f.due) && f.sent.includes(v.l0)) {

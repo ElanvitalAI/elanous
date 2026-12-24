@@ -19,7 +19,7 @@ import {
 } from '../model-tier/router-savings.js';
 import { LogStore, logsDbPath, type LogQuery, type LogStoreRow } from '../mss/logging/log-store.js';
 import { decideGuardedRoute, type GuardedRouteDecision } from '../llm/route-quality-guard.js';
-import { ROUTER_SAVINGS_HISTORY_DAYS, isSmartRouterTier, type MembershipResolver } from '../plugins/smart-router/consumer.js';
+import { savingsHistoryDays, type MembershipResolver } from '../plugins/smart-router/consumer.js';
 import { authorizeRouterFeatureAtEntry } from '../plugins/smart-router/full-wire.js';
 import { createMemberTierStore, memberTierResolver } from '../members/tier-store.js';
 
@@ -351,8 +351,7 @@ export async function runLlmSavings(opts: LlmSavingsOpts, deps: LlmSavingsDeps =
   // SMART-ROUTER-TIER-FULL-WIRE — unlimited_history 집행: 등급별 기록 보존 상한(ROUTER_SAVINGS_HISTORY_DAYS ·
   // 출처: consumer.ts PRODUCT-SMART-ROUTER-TIERS-1117 «등급» 표 — free 7일 · pro 30일 · advanced 무제한).
   // 요청 창(minutes)이 등급 상한보다 크면 상한으로 잘라 읽는다(등급 상향 우회 금지 · fail-closed).
-  const tierNow = membership.currentTier();
-  const daysCap = isSmartRouterTier(tierNow) ? ROUTER_SAVINGS_HISTORY_DAYS[tierNow] : ROUTER_SAVINGS_HISTORY_DAYS.free;
+  const daysCap = savingsHistoryDays(membership);
   const minutesCap = daysCap === Number.POSITIVE_INFINITY ? minutes : Math.min(minutes, daysCap * 24 * 60);
   const calls = deps.rows !== undefined
     ? deps.rows

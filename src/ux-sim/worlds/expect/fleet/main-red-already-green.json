@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-23",
       "reason": "A goal whose failing test is green again ends with a measured receipt before a brain is asked, and HQ closes it."
+    },
+    "fleet/TEST-ASKED-AFTER-FETCH": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The commit HQ names is fetched, then its test is run, and no brain is asked."
     }
   }
 }

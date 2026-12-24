@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50091-PROOF": {
+      "expect": "green",
+      "reason": "Fresh samples alone determine body cost statistics",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

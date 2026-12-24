@@ -7,7 +7,7 @@ import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { listProcs, readLocalRegistry, type Proc, type Registration } from '../reap/index.js';
-import { groupKillScript, parseKillOutput, parseOverrunPolicy, planOverruns, strikeVerdicts, type LedgerRow, type OverrunFinding } from './index.js';
+import { groupKillScript, isHqWideSearch, parseKillOutput, parseOverrunPolicy, planOverruns, planSearchWatches, singlePidKillScript, strikeVerdicts, type LedgerRow, type OverrunFinding } from './index.js';
 import { liveCapResolver, liveKill, loadOverrunPolicy, OVERRUN_POLICY_FILE, registerJob } from './live.js';
 
 const roots: string[] = [];
@@ -181,10 +181,12 @@ test('r1d m2: a job started inside its caller\'s group re-executes itself as a n
 
 test('r1d m2: every registering job kind starts as a group leader (desk runner · harness child · sim runner = detached spawn · self gate = re-exec)', () => {
   const src = (p: string) => readFileSync(join(import.meta.dir, '../..', p), 'utf8');
+  expect(src('kit/gate-desk/live.ts')).toMatch(/(?:['"]job['"],\s*['"]run['"][\s\S]{0,600}detached:\s*true|detached:\s*true[\s\S]{0,600}['"]job['"],\s*['"]run['"])/u);
   expect(src('kit/gate-desk/live.ts')).toMatch(/const args = \['job', 'run', job\.key, '--attempt', String\(job\.attempt\)\];[\s\S]{0,200}detached: true[\s\S]{0,200}spawnDeskRunner\(args, options/u);
   expect(src('kit/gate-desk/runner.ts')).toMatch(/export function spawnDeskRunner[\s\S]{0,400}detached: true[\s\S]{0,300}detached: true/u);
   expect(src('harness/harness-queue.ts')).toMatch(/harness-queue-child\.ts'\)[\s\S]{0,400}detached: true/u);
   expect(src('ux-sim/sim-world/kernel.ts')).toMatch(/spawn\(command, \[\.\.\.args, runner[^\]]*\], \{[^}]*detached: true/u);
+  expect(src('ux-sim/sim-world/kernel.ts')).toMatch(/spawn\(command, \[\.\.\.args, runner, `--sim-launcher-pid=\$\{process\.pid\}`\], \{[^}]*detached: true/u);
   expect(src('index.ts')).toMatch(/reexecAsGroupLeader\(\);\n\s*if \(grouped !== null\) \{ process\.exitCode = grouped; return; \}\n\s*const \{ observeSelfGateTrainMarker/u);
 });
 
@@ -218,3 +220,75 @@ test('r1e should: the re-executed child ends its own group when the waiting pare
   for (let i = 0; i < 60 && !gone; i++) { await Bun.sleep(100); gone = !alive(child); }
   expect(gone).toBe(true);
 }, 30_000);
+
+test('search_watch: detects HQ-wide grep/ugrep/rg/find, spares narrow & <90s, separates receiver vs orphan', () => {
+  const sw = policy.searchWatch!;
+  expect(sw).toBeDefined();
+  expect(sw.maxAgeSec).toBe(90);
+  expect(isHqWideSearch('grep -rl foo ~/elanous-hq', sw)).toBe(true);
+  expect(isHqWideSearch('ugrep -rl bar /Users/op/elanous-hq/', sw)).toBe(true);
+  expect(isHqWideSearch('rg pattern ~/elanous-hq', sw)).toBe(true);
+  expect(isHqWideSearch("find ~/elanous-hq -name '*.ts'", sw)).toBe(true);
+  expect(isHqWideSearch('grep -rn foo ~/elanous-hq/src/kit/job-overrun', sw)).toBe(false);
+  expect(isHqWideSearch('rg bar docs/conductor/SIMKIT.md', sw)).toBe(false);
+  expect(isHqWideSearch('grep -r elanous-hq /tmp/narrow', sw)).toBe(false);
+  expect(isHqWideSearch('rg / /tmp/narrow', sw)).toBe(false);
+  expect(isHqWideSearch('grep -r -e elanous-hq /tmp/narrow', sw)).toBe(false);
+  expect(isHqWideSearch('grep -r -e foo ~/elanous-hq', sw)).toBe(true);
+  expect(isHqWideSearch('find /tmp/narrow -name elanous-hq', sw)).toBe(false);
+
+  const findings = planSearchWatches(
+    [{
+      host: 'hq',
+      reachable: true,
+      registry: [],
+      procs: [
+        { pid: 101, ppid: 1, pgid: 100, ageMs: 95_000, cpu: 90, command: 'grep -rl foo ~/elanous-hq' },
+        { pid: 102, ppid: 1, pgid: 102, ageMs: 120_000, cpu: 90, command: 'ugrep -rl bar ~/elanous-hq' },
+        { pid: 103, ppid: 1, pgid: 103, ageMs: 89_000, cpu: 90, command: 'grep -rl foo ~/elanous-hq' },
+        { pid: 104, ppid: 1, pgid: 104, ageMs: 300_000, cpu: 90, command: 'grep -rn foo ~/elanous-hq/src/kit' },
+      ],
+    }],
+    sw,
+    new Set([1]),
+    (_host, pid) => pid === 102,
+  );
+  expect(findings.map((f) => [f.verdict, 'pid' in f ? f.pid : 0])).toEqual([
+    ['search-overrun', 101],
+    ['search-active', 102],
+  ]);
+  const script = singlePidKillScript({ pid: 101, cmd: 'grep -rl foo ~/elanous-hq', minAgeSec: 90 }, 10, 40);
+  expect(script).toContain('kill -TERM "$p"');
+  expect(script).not.toContain('-100');
+});
+
+test('liveHasOutputReceiver: incomplete /proc pipe scan (unreadable fd dir) stays unknown/true, readable empty returns false', async () => {
+  const { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { liveHasOutputReceiver } = await import('./live.js');
+  const fakeProc = mkdtempSync(join(tmpdir(), 'proc-probe-'));
+  const unreadableFd = join(fakeProc, '200', 'fd');
+  try {
+    mkdirSync(join(fakeProc, '100', 'fd'), { recursive: true });
+    symlinkSync('pipe:[99999]', join(fakeProc, '100', 'fd', '1'));
+    mkdirSync(unreadableFd, { recursive: true });
+    const host = { host: 'local', factor: 1.5, local: true };
+
+    // Readable other process with no matching pipe -> NO_RECEIVER (false)
+    expect(liveHasOutputReceiver(host, 100, fakeProc)).toBe(false);
+
+    // Readable other process holding the pipe -> HAS_RECEIVER (true)
+    symlinkSync('pipe:[99999]', join(unreadableFd, '0'));
+    expect(liveHasOutputReceiver(host, 100, fakeProc)).toBe(true);
+
+    // Unreadable /proc/<other>/fd (permission denied) -> UNKNOWN -> fail-safe true (never kill)
+    if (process.getuid?.() !== 0) {
+      chmodSync(unreadableFd, 0o000);
+      expect(liveHasOutputReceiver(host, 100, fakeProc)).toBe(true);
+    }
+  } finally {
+    try { chmodSync(unreadableFd, 0o755); } catch { /* ignore */ }
+    rmSync(fakeProc, { recursive: true, force: true });
+  }
+});

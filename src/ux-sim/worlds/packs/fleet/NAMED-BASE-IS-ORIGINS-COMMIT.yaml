@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: NAMED-BASE-IS-ORIGINS-COMMIT
+    module: src/ux-sim/sim-world/fleet/NAMED-BASE-IS-ORIGINS-COMMIT.ts

@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { classifyCapsuleStage } from '../../../worker/capsule-stage.js';
 import { simWorldScenarios } from '../supervisors/GOAL-SPOT-DIRECT-BATCH-NO-HARVEST-PROOF.js';
 import type { SimWorldScenarioContext } from '../types.js';
@@ -13,9 +15,14 @@ for (const mode of ['spot','open','fault','short','race','foreign','wrong','drif
 
 test('spot placement still refuses direct local and remote code batches', async () => {
   const events: string[] = [];
-  const ctx = { recorder: { event: (id: string) => events.push(id) } } as unknown as SimWorldScenarioContext;
-  expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
-  expect(events).toHaveLength(2);
+  const universeRoot = mkdtempSync(join(tmpdir(), 'spot-direct-batch-'));
+  try {
+    const ctx = { universeRoot, recorder: { event: (id: string) => events.push(id) } } as unknown as SimWorldScenarioContext;
+    expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
+    expect(events).toHaveLength(2);
+  } finally {
+    rmSync(universeRoot, { recursive: true, force: true });
+  }
 });
 
 test('pre-launch evidence corrects stale refusal codes without changing PR failures', () => {

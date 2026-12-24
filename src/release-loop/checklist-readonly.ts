@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Database } from 'bun:sqlite';
+import { constants, Database } from 'bun:sqlite';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,7 +13,7 @@ export function readOpChecklistGreen(version: string, root = releaseLedgerRoot()
   // immutable reads only the main database snapshot, deliberately ignoring WAL.
   // The URL encoder prevents filename ?, # and % from becoming URI parameters.
   const uri = `${pathToFileURL(resolve(path)).href}?mode=ro&immutable=1`;
-  const db = new Database(uri, { readonly: true, strict: true });
+  const db = new Database(uri, constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
   try {
     db.exec('BEGIN');
     const imported = db.query('SELECT json_hash FROM imported_versions WHERE version = ?').get(version) as { json_hash: string | null } | null;

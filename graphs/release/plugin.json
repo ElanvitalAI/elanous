@@ -45,6 +45,8 @@
               "receipt-audit",
               "traffic-gate-passed",
               "traffic-npm-published",
+              "release-published",
+              "handler:release-published",
               "traffic-failed-restore",
               "gate-triage",
               "mac-smoke",

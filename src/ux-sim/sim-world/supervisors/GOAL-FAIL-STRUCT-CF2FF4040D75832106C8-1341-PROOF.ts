@@ -23,10 +23,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return simWorldFailure('retirement refused');
     }
     const timeout = (host: string, at: Date) => hostObservation({ host, at: at.toISOString(), by: 'GUARDIAN',
-      source: 'sim:transport', signal: 'ssh', ok: false, detail: 'class=unknown timeout' });
+      source: 'sim:transport', signal: 'ssh', ok: false, detail: host === lost ? 'class=timeout' : 'class=unknown timeout' });
     recordHostObservations([lost, stale, service, retired].flatMap(host =>
       Array.from({ length: policy.downAfterConsecutiveFail }, (_, i) =>
-        timeout(host, new Date(now.getTime() - (policy.downAfterConsecutiveFail - i) * 1000)))), ledgerPath);
+        timeout(host, new Date(now.getTime() - (policy.downAfterConsecutiveFail - i) * policy.probeTimeoutSec * 1000)))), ledgerPath);
     const tick = (at: Date) => liveHostHealthTick(at, { ledgerPath, stateRoot: root, leases: [],
       probe: host => [timeout(host, at)] });
     const first = tick(now);

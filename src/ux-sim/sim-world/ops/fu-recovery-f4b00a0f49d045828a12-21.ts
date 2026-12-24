@@ -26,7 +26,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('review.judge', { launched, alerts: alerts[0]?.count ?? 0 });
       return { launched, alert: alerts[0] };
     };
-    if ((await tick([])).alert) return simWorldFailure('No fleet goals should require a judge host');
+    const empty = await tick([]);
+    if (empty.alert) return simWorldFailure(`Empty fleet goals should not require a judge host: expected no alert, observed ${empty.alert.line} (count ${empty.alert.count})`);
     if ((await tick([{ ...goal, params: { ...goal.params, cell: 'CASE-1' } }])).alert)
       return simWorldFailure('JUD-only goals cannot use fleet hosts');
     const shortage = await tick([goal]);

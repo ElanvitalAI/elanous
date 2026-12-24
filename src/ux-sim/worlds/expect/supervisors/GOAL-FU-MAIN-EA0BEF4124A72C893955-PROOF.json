@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-EA0BEF4124A72C893955-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-EA0BEF4124A72C893955 repair",
+      "reason": "The original missing-root fixture reproduces the recorded failure and the named real fleet canary test passes on the checked-out revision."
+    }
+  }
+}

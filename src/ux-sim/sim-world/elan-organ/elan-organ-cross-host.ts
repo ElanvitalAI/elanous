@@ -1,6 +1,14 @@
 // Done when a synthetic host outage re-elects the captain, closes the failed
 // worker's writer lease, and resumes its work without touching healthy leases.
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { driveLiveOrgan, type LiveElanEnd } from '../../../kit/elan-organ/live.js';
+import { captainFleetDoor } from '../../../kit/elan-organ/live-wiring.js';
+import { runOrganTick } from '../../../kit/elan-organ/store.js';
+import { runUnionVerification } from '../../../kit/elan-organ/union-live.js';
+import { readReceiptRows } from '../../../kit/receipt/index.js';
+import type { SubagentEnvelope } from '../../../worker/subagent-scale-out.js';
+import { simWorldScenarios as unionScaleOut } from './union-scale-out.js';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'yaml';
@@ -24,8 +32,103 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 }, {
   id: 'M5-CROSS-HOST-LEASE-RECLAIM',
   title: 'An expired writer moves once to another host despite an incomplete census',
-  run: crossHostRun(true),
+  run: ctx => comprehensiveRun(ctx),
 }];
+
+type Check = { part: string; event: string; expect: unknown; observed: unknown };
+
+/** Exercise the shipped live assignment door and aggregate every cell obligation. */
+const comprehensiveRun: SimWorldScenario['run'] = async ctx => {
+  const checks: Check[] = [];
+  const world = parse(readFileSync(new URL('./elan-organ-cross-host.facts.yaml', import.meta.url), 'utf8')) as CrossHostWorldFacts;
+  const [failedHost, healthyHost] = world.hosts;
+  const declaration = new URL('../../../../graphs/loop-agents/_organs/land-repair/organ.yaml', import.meta.url);
+  const parsed = parseOrganSpec(readFileSync(declaration, 'utf8'));
+  const policy = loadAssignPolicy();
+  if (!parsed.spec || parsed.spec.level !== 'live' || !policy) return { ok: false, diff: 'Live scene setup: expected live declaration and assignment policy, observed missing or invalid setup' };
+  const spec = withVerbCalls(parsed.spec, shippedVerbCatalog().catalog);
+  const root = join(ctx.universeRoot, 'live-expiry');
+  const liveLeases = fileLeaseStore(join(root, 'leases.jsonl'));
+  let clock = Date.parse(world.startedAt); let sleeps = 0; let starts = 0;
+  let late: ((end: LiveElanEnd) => void) | undefined;
+  const key = (lease: string) => `organ:${spec.id}:scene:${lease}`;
+  const parts = { policy, store: liveLeases, silenceMin: 10, now: () => clock };
+  const live = await driveLiveOrgan({ spec, units: ['one', 'two', 'three'].map(id => ({ id, goal: id })), maxTicks: 5, tickEveryMs: 1 }, {
+    door: captainFleetDoor(parts, 'SC1344', key, healthyHost, spec.id),
+    start: async () => {
+      const index = ++starts;
+      return { elan: `body-${index}`, body: `body-${index}`, host: index === 1 ? failedHost : healthyHost,
+        done: new Promise<LiveElanEnd>(resolve => { if (index === 1) late = resolve; }) };
+    },
+    brainOf: () => ({ declared: null, grade: null, route: 'test', family: 'codex', channel: 'native', model: 'test', skipped: [] }),
+    tick: (facts, at, deps) => runOrganTick(spec, root, facts, at, deps, deps.ownerGeneration, deps.ownerPhase),
+    emit: () => {}, now: () => new Date(clock), sleep: async () => {
+      if (sleeps++ === 0) {
+        clock += 11 * 60_000;
+        for (const row of [...foldLeases(liveLeases.read()).values()].slice(1)) recordLeaseReceipt(liveLeases, { version: row.version, cell: row.cell, seat: row.seat, receipt: 'healthy', nowMs: clock });
+      } else if (liveLeases.read().some(row => row.assignment?.worker === 'body-1' && row.endedAt)) {
+        late?.({ verdict: 'done', reason: 'late', artifacts: [] });
+      }
+    },
+  });
+  const finalRows = [...foldLeases(liveLeases.read()).values()];
+  checks.push(
+    { part: 'C1.1', event: 'silent member lease reclaim', expect: [['slot-1'], ['body-1']], observed: [live.released, finalRows.filter(row => row.endedAt).map(row => row.assignment?.worker)] },
+    { part: 'C1.2', event: 'cross-host replacement', expect: [['slot-4', ['one'], 'body-4', healthyHost]], observed: live.moves.filter(move => move.kind === 'resplit').map(move => [move.slot, move.units, finalRows.find(row => row.assignment?.worker === 'body-4')?.assignment?.worker, finalRows.find(row => row.assignment?.worker === 'body-4')?.assignment?.host]) },
+  );
+  // Existing scene remains a required guard, including healthy leases and late receipts.
+  const legacy = await crossHostRun(true)({ ...ctx, universeRoot: join(ctx.universeRoot, 'legacy') });
+  checks.push({ part: 'C1.guard', event: 'existing expiry guards', expect: 'pass', observed: legacy.ok ? 'pass' : legacy.diff });
+  const outcomes: unknown[] = [];
+  for (const [index, name] of [[1, 'host'], [2, 'spot'], [3, 'partial'], [4, 'lesson']] as const) {
+    try {
+      const outcome = await unionScaleOut[index]!.run({ ...ctx, universeRoot: join(ctx.universeRoot, name) });
+      outcomes[index] = outcome.ok ? 'pass' : outcome.diff;
+    } catch (error) { outcomes[index] = String(error); }
+  }
+  const target = `slot-${ctx.seed % 5 + 1}`;
+  const autopsyExpected = Array.from({ length: 5 }, (_, i) => { const slot = `slot-${i + 1}`; return [slot, slot === target ? [['research-autopsy', 'autopsy', 1, 'recover']] : []]; });
+  let autopsyObserved: unknown;
+  try {
+    autopsyObserved = Array.from({ length: 5 }, (_, i) => {
+      const slot = `slot-${i + 1}`;
+      const saved = JSON.parse(readFileSync(join(ctx.universeRoot, 'partial', 'graph-runs', 'organ-land-repair', `${slot}.json`), 'utf8')) as { unitCalls?: { node: string; unit: string; version: number; exit: string }[] };
+      return [slot, (saved.unitCalls ?? []).filter(call => call.unit === 'autopsy').map(call => [call.node, call.unit, call.version, call.exit])];
+    });
+  } catch (error) { autopsyObserved = String(error); }
+  checks.push(
+    { part: 'E1.1', event: 'host loss captain re-election', expect: 'pass', observed: outcomes[1] },
+    { part: 'E1.2', event: 'host loss lease reclaim', expect: 'pass', observed: outcomes[1] },
+    { part: 'E1.3', event: 'spot preemption re-lease', expect: 'pass', observed: outcomes[2] },
+    { part: 'E1.4', event: 'partial failure autopsy at version 1', expect: ['pass', autopsyExpected], observed: [outcomes[3], autopsyObserved] },
+    { part: 'E1.5', event: 'repeated failure lesson', expect: 'pass', observed: outcomes[4] },
+  );
+  const runId = `union-goal-1-${ctx.seed}`;
+  const unionRoot = join(ctx.universeRoot, 'union-goal-1');
+  let pid = 0;
+  const answer = (env: SubagentEnvelope, host: string) => ({ ok: true, output: [runId, env.argv!.at(-1), createHash('sha256').update(host).digest('hex'), ++pid].join('|') });
+  const union = await runUnionVerification(unionRoot, {
+    localCeiling: 5,
+    hosts: () => world.hosts.map((name, i) => ({ name, target: 'child-harness', online: true, freeSlots: 5 - i })),
+    runLocal: async env => answer(env, healthyHost), runRemote: async (env, host) => answer(env, host),
+  }, runId);
+  let receipts: { runId: string; status: string }[] = [];
+  try { receipts = [...readReceiptRows<{ runId: string; status: string }>(join(unionRoot, 'union-receipts.jsonl'))]; }
+  catch { /* A missing or unreadable receipt is reported by U1.3 below. */ }
+  checks.push(
+    { part: 'U1.1', event: 'union members', expect: 5, observed: union.members },
+    { part: 'U1.2', event: 'union hosts', expect: 2, observed: union.hosts },
+    { part: 'U1.3', event: 'union receipt', expect: [[runId, 'PASS']], observed: receipts.map(row => [row.runId, row.status]) },
+    { part: 'U1.4', event: 'no shadow mode', expect: ['live', []], observed: [spec.level, live.moves.filter(move => move.shadow).map(move => move.kind)] },
+  );
+  return checkCell(checks);
+};
+
+export function checkCell(checks: readonly Check[]): { ok: true } | { ok: false; diff: string } {
+  const failures: string[] = [];
+  for (const check of checks) if (!isDeepStrictEqual(check.observed, check.expect)) failures.push(`${check.part} ${check.event}: expected ${JSON.stringify(check.expect)}, observed ${JSON.stringify(check.observed)}`);
+  return failures.length ? { ok: false, diff: failures.join('\u2028') } : { ok: true };
+}
 
 function crossHostRun(expiry: boolean): SimWorldScenario['run'] {
   return async ctx => {

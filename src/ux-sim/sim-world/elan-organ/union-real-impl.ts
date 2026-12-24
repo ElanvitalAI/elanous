@@ -45,7 +45,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           const reviewFail = fault === 'review' && raw.goal.includes(': review.');
           return { state: 'finished', envelope: { id: unit.id!, goal: unit.goal, lane: '', workerId: `body-${serial}`, left: [],
             ...(fault === 'unmeasured' ? {} : { measurement: { driver: 'child-harness', rss_mb: 1024, minutes: 60, source: 'synthetic' } }),
-            state: reviewFail ? 'failed' : 'done', summary: reviewFail ? 'Review failed' : 'done', pid: serial, answeredBy: [{ provider: fault !== 'same-body' && raw.goal.includes(': review.') ? 'review-body' : 'make-body', model: 'fixture' }], selectedBrain: { name: 'fixture', model: 'fixture', provider: fault !== 'same-body' && raw.goal.includes(': review.') ? 'review-body' : 'make-body', billing: 'subscription' },
+            state: reviewFail ? 'failed' : 'done', summary: reviewFail ? 'Review failed' : 'done', pid: serial, answeredBy: [{ provider: fault !== 'same-body' && raw.goal.includes(': review.') ? 'review-body' : 'make-body', model: 'synthetic' }], selectedBrain: { name: 'fixture', model: 'synthetic', provider: fault !== 'same-body' && raw.goal.includes(': review.') ? 'review-body' : 'make-body', billing: 'subscription' },
             ...(fault === 'missing' ? {} : { code: payload }) } };
         } },
       });
@@ -65,7 +65,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(result.status, success ? 'PASS' : partial ? 'PARTIAL' : 'FAIL', fault); assert.equal(prs, success || partial ? 1 : 0, fault); assert.equal(leases.size, 0);
       const receipts = readFileSync(join(root, 'union-receipts.jsonl'), 'utf8').trim().split('\n').map(s => JSON.parse(s));
       assert.equal(receipts.length, 1); assert.equal(receipts[0].kind, 'union-impl');
-      if (success) { assert.equal(result.verbs.filter(v => v.ok).length, 5); assert.ok(result.hosts >= 2); }
+      if (success) { assert.equal(result.verbs.filter(v => v.ok).length, 5); assert.ok(result.hosts >= 2);
+        assert.deepEqual(receipts[0].memberBodies, { 'child-harness': 5 });
+        assert.equal(receipts[0].members.filter((m: { member?: string }) => m.member === 'child-harness').length, 5); }
       if (!success || fault === 'lost') assert.ok(autopsies > 0);
       if (fault === 'missing' || fault === 'wrong-branch' || fault.startsWith('drop:')) assert.equal(result.next, 'needs-human');
       if (fault === 'push-race') assert.ok(calls.some(c => c[0] === 'rebase'));

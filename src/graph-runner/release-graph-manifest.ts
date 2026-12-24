@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { graphDocument, readGraphFile } from '../graph-v2/graph-document.js';
 
 export interface ReleaseGraphManifest {
   name: string;
@@ -53,7 +54,7 @@ export function loadReleaseGraphManifest(path: string): ReleaseGraphManifest {
       ...(minimum === undefined ? {} : { minimum }), ...(maximum === undefined ? {} : { maximum }) }];
   })) as ReleaseGraphManifest['policies'];
   const edgePath = resolveEntry(extension.edgeVocabulary, 'edgeVocabulary');
-  const graph = parseYaml(readFileSync(resolveEntry(graphEntry, 'graph'), 'utf8')) as { graph_id?: string; nodes?: Array<{ node_id?: string; recipe?: string; kind?: string }>;
+  const graph = readGraphFile(resolveEntry(graphEntry, 'graph')) as { graph_id?: string; nodes?: Array<{ node_id?: string; recipe?: string; kind?: string }>;
     loop?: { trigger?: { events?: unknown } } };
   const schema = parseYaml(readFileSync(schemaPath, 'utf8')) as Partial<ReleaseGraphManifest['schema']> & { apiVersion?: string };
   const edgeDoc = parseYaml(readFileSync(edgePath, 'utf8')) as { edges?: Record<string, unknown> };
@@ -120,8 +121,8 @@ export function loadReleaseGraphManifest(path: string): ReleaseGraphManifest {
     || JSON.stringify([...schema.terminalStates!].sort()) !== JSON.stringify(templateTerminals.slice().sort()))
     throw new Error('graph schema, manifest and template terminal states must match');
   const graphSources = [readFileSync(resolveEntry(graphEntry, 'graph'), 'utf8')];
-  for (const [index, source] of graphEntries.slice(1).map((entry, index) => [index + 1, readFileSync(resolveEntry(entry, 'graphs'), 'utf8')] as const)) {
-    const alternate = parseYaml(source) as Record<string, unknown>;
+  for (const [index, file, source] of graphEntries.slice(1).map((entry, index) => [index + 1, resolveEntry(entry, 'graphs'), readFileSync(resolveEntry(entry, 'graphs'), 'utf8')] as const)) {
+    const alternate = graphDocument(source, file) as Record<string, unknown>;
     // Independently declared graphs are loaded by the graph plugin loader.
     // They must never enter the release-loop execution source allowlist.
     if (typeof alternate.graph_id === 'string' && alternate.graph_id !== schema.graphId &&

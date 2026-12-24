@@ -27,6 +27,24 @@ type ShardScenes = { readonly world: string; readonly ids: readonly string[] };
 const worldsMemo = new Map<string, Stamped<readonly string[]>>();
 const worldMemo = new Map<string, Stamped<WorldScenes>>();
 const shardMemo = new Map<string, Stamped<ShardScenes>>();
+const aliasesMemo = new Map<string, Stamped<Readonly<Record<string, string>>>>();
+
+/** Exact qualified compatibility refs; targets still must be registered scenes. */
+function aliases(packRoot: string): Readonly<Record<string, string>> {
+  const file = resolve(packRoot, 'simkit-aliases.json');
+  const stamp = packStamp(file);
+  const previous = aliasesMemo.get(file);
+  if (previous?.stamp === stamp) return previous.value;
+  const value: unknown = stamp ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.entries(value).some(([key, target]) => !/^[a-z][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9_-]*$/u.test(key) ||
+        typeof target !== 'string' || !/^[a-z][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9_-]*$/u.test(target))) {
+    throw new Error(`simkit: invalid aliases in ${file}`);
+  }
+  const checked = value as Record<string, string>;
+  aliasesMemo.set(file, { stamp, value: checked });
+  return checked;
+}
 
 function packStamp(path: string): string {
   try {
@@ -105,6 +123,13 @@ export function resolveSimKitPackRef(ref: string, options: { readonly world?: st
     const name = ref.slice(slash + 1);
     if (!worlds.includes(world)) throw new Error(`simkit: ${world} is not a registered sim world (worlds: ${worlds.join(' ')})`);
     if (options.world !== undefined && options.world !== world) throw new Error(`simkit: ${ref} names world ${world}, not --world ${options.world}`);
+    const target = aliases(packRoot)[ref];
+    if (target) {
+      const [targetWorld, targetScene] = target.split('/') as [string, string];
+      if (!worlds.includes(targetWorld) || !worldScenes(targetWorld, packRoot, rootStamp).ids.has(targetScene))
+        throw new Error(`simkit: alias ${ref} targets unregistered scene ${target}`);
+      return { ref, world: targetWorld, scenes: [targetScene], kind: 'scene' };
+    }
     const found = inWorld(world, name, packRoot, rootStamp, ref);
     if (!found) throw new Error(`simkit: ${world} has no pack shard or scene named ${name}`);
     return found;

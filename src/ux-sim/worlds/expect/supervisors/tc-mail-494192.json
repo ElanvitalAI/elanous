@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494192": {
+      "expect": "green",
+      "reason": "Merged PRs settle the repair door and resolve its incident without waiting for the next probe.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

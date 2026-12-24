@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/UNNAMED-CAUSE-NEEDS-NO-ANSWER": {
+      "expect": "green",
+      "reason": "The conductor and doctor end unnamed waits without duplicate launches.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

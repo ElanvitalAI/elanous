@@ -115,6 +115,11 @@ uses:
       # (grok first) refused its own system prompt as «injection» on every turn 12-03 18:47 → 12-04 05:4x KST (361 refusals mailed · voice
       # dead 9 h). The three codex accounts on their subscription first (one codex account spread · 대표), then Claude ACP · Gemini ACP.
       brain-high-voice: [{ route: terra-default, pay: subscription_only }, { route: terra-team, pay: subscription_only }, { route: terra-third, pay: subscription_only }, route:gemini-acp, route:claude-acp]
+    # REVIEW-MAIL-ON-SUBSCRIPTION (12-24) ⊕ VOICES-ON-SUBSCRIPTION (12-24): these agents speak on subscriptions only. They ask the steps
+    # their grade names, without its paid ones, and never go on to their role's configured model or loop-agent-journal.yaml
+    # voice.fallback (last step paid · OpenRouter). Every subscription out = the facts-only answer. GUARDIAN · RUN-DOCTOR stay as they were.
+    declared_chain_only: [review-loop, admin, gate-desk, memory-steward, rail-canary, mk-super-agent, ux-super-agent, brd, dsp, fed-auditor,
+      judge-butler, release-rocket, steward-mail, tc-super-agent, train-manager, trigger-steward]
     # Brain use is separate from the voice overlay and keeps ordinary apex voice unchanged.
     brain_grade_overrides: { apex: apex-judge }
     subscription_full_at: L3        # guardian level at/above which a codex window counts as full (the review blocked.terra level)

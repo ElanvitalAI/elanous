@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/GREEN-ALIAS-REPLY-SEEN-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24 GUARDIAN-MAIL-ALIAS-REPLY",
+      "reason": "A protected registry alias request recovers its original receipt after a seen failure."
+    }
+  }
+}

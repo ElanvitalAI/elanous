@@ -18,6 +18,8 @@ import { resourceLedgerPath } from '../resource-ledger/resource-ledger';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool';
 import { loadReady, markReady, registerBurstHost } from './burst';
 import { gateInterpreters } from '../ux-sim/sim-world/ops/spot-gate-tools-zsh';
+import { runWithUserConfigSnapshot } from '../user-config/read.js';
+import type { UserConfig } from '../user-config/types.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -623,7 +625,7 @@ test('SPOT-CATCHUP-TO-HQ: catch-up moves an old golden-image eln to the HQ commi
   expect(checkoutScript).toContain('git clone');
   expect(repoPaths).toContain(loadFleetConductorPolicy().placement.remoteRepo.replace(/^~\//, ''));
   expect(nativePackages).toContain('node-pty@^1.1.0');
-  const checkOnly: ReturnType<typeof catchupArg> = { nativePackages, repoPaths, checkoutScript, aptPackages: ['ripgrep', 'zsh', 'bubblewrap'],
+  const checkOnly: ReturnType<typeof catchupArg> = { nativePackages, repoPaths, checkoutScript, workDir: ['~', 'fleet-work'].join('/'), aptPackages: ['ripgrep', 'zsh', 'bubblewrap'],
     ...(p.onboard.gitIdentity ? { gitIdentity: p.onboard.gitIdentity } : {}) };
   expect(p.onboard.gitIdentity?.email).toContain('@');   // RESOURCE-READINESS-CONTRACT: catch-up carries the commit identity
   expect(catchupArg(p, null)).toEqual(checkOnly);
@@ -769,7 +771,8 @@ test('spot catch-up prepares an empty home before native install and passes the 
   const home = tmp();
   mkdirSync(join(home, 'bin'));
   workerFixture(home);
-  for (const name of ['gh', 'codex']) writeFileSync(join(home, name), '#!/bin/sh\nexit 0', { mode: 0o755 });
+  writeFileSync(join(home, 'gh'), '#!/bin/sh\nexit 0', { mode: 0o755 });
+  writeFileSync(join(home, 'codex'), '#!/bin/sh\necho "codex-cli 999.0.0"\n', { mode: 0o755 });
   const out = join(home, '.local/share/elanous/current/node_modules/elanous/apps/pwa/out');
   mkdirSync(out, { recursive: true }); writeFileSync(join(out, 'index.html'), 'page');
   const origin = join(home, 'origin');
@@ -804,6 +807,8 @@ exec bash -c "$cmd"
   const repo = join(home, 'fleet-repo');
   expect(existsSync(repo)).toBe(false);
   const result = await catchupStep({
+    root: home,
+    now: new Date('2026-12-23T00:00:00Z'),
     policy: loadSpotPolicy(),
     spot(step: string, target: string, offer: unknown) {
       return spawnSync('bash', ['scripts/res/spot-actuator.sh', step, target, JSON.stringify(offer)],
@@ -1929,11 +1934,14 @@ test('SPOT-GCP-MEM-GB: offer memory matches the saved cloud machine table and GC
     expect(offer.memGb).toBe(spec!.memGb);
     if (offer.ncpu !== undefined) expect(offer.ncpu).toBe(spec!.vcpu);
   }
-  const gcpSlots = offerDeskSlots(allOffers.filter(o => o.provider === 'gcp'), new Date('2026-12-23T00:00:00Z'));
-  expect(gcpSlots['gcp-spot-c2d-16-b']).toBe(4);
-  expect(gcpSlots['gcp-spot-c2d-16-c']).toBe(4);
-  expect(gcpSlots['gcp-od-c2d-16-b']).toBe(4);
-  expect(gcpSlots['gcp-spot-c2d-32-a']).toBe(gcpSlots['gcp-spot-n2hm-16-a']);
+  const gcpSlots = runWithUserConfigSnapshot({ gateRemote: {} } as UserConfig,
+    () => offerDeskSlots(allOffers.filter(o => o.provider === 'gcp'), new Date('2026-12-23T00:00:00Z')));
+  // 64 GB: two 21 GB checks after the 8 GB spot / 16 GB on-demand reserve.
+  expect(gcpSlots['gcp-spot-c2d-16-b']).toBe(2);
+  expect(gcpSlots['gcp-spot-c2d-16-c']).toBe(2);
+  expect(gcpSlots['gcp-od-c2d-16-b']).toBe(2);
+  expect(gcpSlots['gcp-spot-c2d-32-a']).toBe(5);
+  expect(gcpSlots['gcp-spot-n2hm-16-a']).toBe(5);
 });
 
 // SPOT-ACTUATOR-ONE-READ: one jq fills every common field. The real script runs against fake cloud CLIs that keep each argument they got.

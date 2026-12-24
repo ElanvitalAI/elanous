@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-F43E838D70A83FBB8F62-PROOF": {
+      "expect": "green",
+      "reason": "The original judge facts test passes with distinct contracts and fails on the second tick when the original shared contract is restored in an isolated copy.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

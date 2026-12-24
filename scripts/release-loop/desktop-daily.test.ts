@@ -65,6 +65,56 @@ describe('desktop-daily', () => {
       }
     });
   }
+  test('0.4.27: the Mac app is built without a published release; its feed goes out only on the recorded verdict, from the whole build receipt', async () => {
+    const root = scratch(), version = '0.4.27', commit = 'a'.repeat(40);
+    const { prepared, logs, cut } = setupPrepared(root, version, commit);
+    writeFileSync(join(logs, 'verify.rc'), '0'); // says nothing about a public step of this version
+    const built = { outcome: 'ok', assetsDir: logs, assets: [{ name: 'app.dmg', sha256: 'b'.repeat(64) }], signing: 'mac-developer-id', macSign: { ok: true }, macUpdate: { zip: 'app.zip' } };
+    const fed: unknown[] = [];
+    const visit = (id: string) => runDailyDesktopCli([id, version, prepared, cut], join(logs, `${id}.receipt.json`), { logError: () => {},
+      build: async () => built as never, macFeed: async (_context, build) => { fed.push(build); return { outcome: 'ok', version, commit, macFeedVerified: true }; } });
+    expect(await visit('desktop-build')).toBe(0);
+    writeFileSync(join(logs, 'desktop-build.rc'), '0');
+    expect(fed).toEqual([]);
+    expect(await visit('desktop-mac-feed')).toBe(1);
+    expect(fed).toEqual([]);
+    writeFileSync(join(logs, 'verify.desktop-gate.json'), JSON.stringify({ version, pass: true, basis: 'ok', reason: 'publish exited 0' }));
+    expect(await visit('desktop-mac-feed')).toBe(0);
+    expect(fed).toEqual([{ ...built, version, commit }]);
+    expect(JSON.parse(readFileSync(join(logs, 'desktop-mac-feed.receipt.json'), 'utf8'))).toMatchObject({ outcome: 'ok', version, commit, macFeedVerified: true });
+  });
+  test('stages signed current-cut Windows output before publish, but never publishes before the verdict', async () => {
+    const root = scratch(), version = '0.4.27', commit = 'a'.repeat(40);
+    const { prepared, logs, cut } = setupPrepared(root, version, commit);
+    writeFileSync(join(logs, 'desktop-win-sign.rc'), '0');
+    writeFileSync(join(logs, 'desktop-win-sign.output.json'), JSON.stringify({ version, commit, outcome: 'ok', signing: 'mac-ad-hoc/windows-signed' }));
+    const visits: string[] = [];
+    const deps = {
+      build: async () => { throw new Error('unexpected build'); },
+      sign: async () => { throw new Error('unexpected sign'); },
+      feed: async (context: { nodeId?: string; input: { app?: unknown } }, port: { finish: (node: string, version: string, result: Record<string, unknown>) => number }) => {
+        expect(context.input.app).toBe('elanous');
+        visits.push(context.nodeId!);
+        return port.finish(context.nodeId!, version, { outcome: 'ok', version, commit, stagedDir: root });
+      },
+    } as unknown as NonNullable<Parameters<typeof runDailyDesktop>[2]>;
+    await runDailyDesktop(['desktop-win-feed-stage', version, prepared, cut], join(logs, 'desktop-win-feed-stage.receipt.json'), deps);
+    expect(visits).toEqual(['desktop-win-feed-stage']);
+    await expect(runDailyDesktop(['desktop-feed-publish', version, prepared, cut], join(logs, 'desktop-feed-publish.receipt.json'), deps)).rejects.toThrow('Failed prerequisite: publish');
+    expect(visits).toEqual(['desktop-win-feed-stage']);
+  });
+
+  test('rejects an earlier cut signature before staging the new cut', async () => {
+    const root = scratch(), version = '0.4.27', commit = 'b'.repeat(40);
+    const { prepared, logs, cut } = setupPrepared(root, version, commit);
+    writeFileSync(join(logs, 'desktop-win-sign.rc'), '0');
+    writeFileSync(join(logs, 'desktop-win-sign.output.json'), JSON.stringify({ version, commit: 'a'.repeat(40), outcome: 'ok', signing: 'mac-ad-hoc/windows-signed' }));
+    let called = false;
+    const deps = { build: async () => {}, sign: async () => {}, feed: async () => { called = true; } } as unknown as NonNullable<Parameters<typeof runDailyDesktop>[2]>;
+    await expect(runDailyDesktop(['desktop-win-feed-stage', version, prepared, cut], join(logs, 'desktop-win-feed-stage.receipt.json'), deps)).rejects.toThrow('Wrong desktop receipt');
+    expect(called).toBe(false);
+  });
+
   test('C1/E1: runDailyDesktopCli writes masked cause line to log and failure receipt without leaking signing secrets', async () => {
     const root = scratch();
     const version = loadFeedPolicy().windows_first_stable;

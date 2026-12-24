@@ -9,6 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'n
 import { join } from 'node:path';
 import { lastRunPath, writeLastRun } from './form-source.js';
 import { organDir } from './store.js';
+import { startedHere } from '../../version/node-script.js';
 
 type Report = { outcome?: unknown; error?: unknown; dissolved?: unknown; elans?: unknown; reason?: unknown };
 
@@ -50,7 +51,7 @@ export function autopsyOrganRun(stateRoot: string, id: string, now: Date): Recor
   return { outcome: 'ok', ...row };
 }
 
-if (import.meta.main) {
+if (startedHere(import.meta)) {
   const [step, id] = [process.argv[2] ?? '', process.argv[3] ?? ''];
   const run = async (): Promise<Record<string, unknown>> => {
     const { effectiveInstanceRoot } = await import('../../instance/resolve.js');

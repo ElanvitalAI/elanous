@@ -22,7 +22,8 @@
 import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { actsPath, loadActDoors, runActDoor, type ActDoor, type ActRow } from './act-doors.js';
+import { actsPath, loadActDoors, readActs, runActDoor, type ActDoor, type ActRow } from './act-doors.js';
+import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
 import type { ReviewSwapState } from './rx-levers-bodies.js';
 
 const MIN_MS = 60_000; // not-policy: unit conversion
@@ -239,10 +240,44 @@ export function liveReviewMixPorts(stateRoot: string): ReviewMixPorts {
         const { resolveAcpBinPath } = require('../../acp/client.js') as typeof import('../../acp/client.js');
         const spec = getAcpBackend(backendId, { skipEnvGate: true });
         const bin = resolveAcpBinPath(spec);
-        return bin.ok ? { missing: false, why: `${spec.id} resolves` } : { missing: true, why: `${spec.id} ${bin.status}${bin.detail ? `: ${String(bin.detail).slice(0, 100)}` : ''}` };
+        return bin.ok ? { missing: false, why: `${spec.id} resolves` } : {
+          missing: bin.status === 'binary-missing' || bin.status === 'configured-missing' ? true : null,
+          why: `${spec.id} ${bin.status}${bin.detail ? `: ${String(bin.detail).slice(0, 100)}` : ''}`,
+        };
       } catch (e) { return { missing: null, why: `no ACP backend for ${reviewer} (${(e instanceof Error ? e.message : String(e)).slice(0, 80)})` }; }
     },
   };
+}
+
+/** Reconcile local review results with the guardian's binary-missing door. */
+export function reconcileReviewBinFailures(stateRoot: string, reviewer: string, now = new Date()): GuardianPullResult | null {
+  const release = tryAdvisoryFileLock(join(stateRoot, 'elan', 'organs', 'guardian', '.review-bin-failures.lock'));
+  if (!release) return null;
+  try {
+    const { liveReviewerRuns } = require('../review-mix/live-failures.js') as typeof import('../review-mix/live-failures.js');
+    const { loadReviewMixPolicy } = require('../review-mix/index.js') as typeof import('../review-mix/index.js');
+    const policy = loadReviewMixPolicy();
+    const streak = policy.failureStreak;
+    if (!streak || !policy.reviewers[reviewer]) return null;
+    const rows = liveReviewerRuns(stateRoot, policy);
+    if (!rows) return null;
+    const ordered = rows.filter(row => row.reviewer === reviewer).sort((a, b) => a.at - b.at);
+    const nowMs = now.getTime();
+    const recent: typeof ordered = [];
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const row = ordered[i]!;
+      if (!row.failed || row.refused || row.overload || !/ACP_BIN_BLOCKED\(binary-missing\)/u.test(row.reason ?? '')
+        || row.at > nowMs || row.at <= nowMs - streak.blockMin * MIN_MS) break;
+      recent.unshift(row);
+    }
+    if (recent.length < streak.runs) return null;
+    const first = recent[0]!.at;
+    if (readActs(actsPath(stateRoot, GUARDIAN_ORGAN)).some(row => row.door === 'review-bin-supply'
+      && row.version === `review-mix:${reviewer}` && Date.parse(row.at) >= first)) return null;
+    return pullGuardianLever({ stateRoot, id: 'review-bin-supply',
+      lever: liveGuardianLever('review-bin-supply', reviewer, 'consecutive binary-missing reviews', now, stateRoot),
+      now, why: `${reviewer}: ${streak.runs} consecutive ACP_BIN_BLOCKED(binary-missing) review results since ${new Date(first).toISOString()}` });
+  } finally { release(); }
 }
 
 // ── the runner ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────

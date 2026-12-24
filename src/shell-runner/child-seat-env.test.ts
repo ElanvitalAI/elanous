@@ -11,6 +11,12 @@ test('allowlist keeps only present seat identity without leaking other environme
   expect(shellChildEnv({} as NodeJS.ProcessEnv)).toEqual({});
 });
 
+test('the selected TUI provider and model pass through the shell allowlist without credentials', () => {
+  expect(shellChildEnv({ ELANOUS_LLM_PROVIDER: 'sim-provider', ELANOUS_LLM_MODEL: 'sim-model', ELANOUS_TEST_SECRET: 'hidden' })).toEqual({
+    ELANOUS_LLM_PROVIDER: 'sim-provider', ELANOUS_LLM_MODEL: 'sim-model',
+  });
+});
+
 test('allowlisted shell subprocess receives seat identity but not secrets', async () => {
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   try {

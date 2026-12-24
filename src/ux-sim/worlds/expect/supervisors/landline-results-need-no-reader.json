@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LANDLINE-RESULTS-NEED-NO-READER": {
+      "expect": "red",
+      "reason": "Partial: timeout retry is implemented; current-head recheck and repair remain.",
+      "redReason": "partial: current-head recheck and repair not implemented"
+    }
+  }
+}

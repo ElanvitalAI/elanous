@@ -8,12 +8,16 @@ import { join } from 'node:path';
 import { copilotEventLine } from '../cli/copilot-cli.js';
 import type { CopilotEvent } from './events.js';
 import { verifyElanousLiveProgress } from '../ux-sim/sim-world/copilot/copilot-elanous-live-progress.js';
+import { answerHere, askHere } from './ask-here.js';
+import { handleCopilot } from '../nexus/api/copilot-route.js';
 import { loadCopilotPolicy } from './goal.js';
 import { runCopilotGoal } from './graph.js';
 import { bodySignedOut } from '../graph-runner/body-handler.js';
 import { agyRowEvents, liveCopilotPorts, presentBodies, supplyFromUsage } from './live.js';
 
-const policy = loadCopilotPolicy();
+const loaded = loadCopilotPolicy();
+// The outcomes of these runs are not outcomes of this computer.
+const policy = { ...loaded, assign: { ...loaded.assign, outcomesLedger: join(realpathSync(mkdtempSync(join(tmpdir(), 'copilot-outcomes-'))), 'outcomes.jsonl') } };
 
 const FAKE_ELN = `#!/bin/sh
 # stand-in eln: records argv, answers the four doors the live ports use
@@ -33,6 +37,9 @@ case "$1 $2" in
     echo '{"id":"m-1","missionId":"m-1","status":"done","workerState":{"state":"done"},"body":"wrote hello.txt","result":"wrote hello.txt"}' ;;
   "usage --json")
     echo '{"rows":[{"provider":"codex","subscription":{"status":"available","remainingPercent":72}},{"provider":"claude","subscription":{"status":"unavailable","reason":"query-does-not-supply"}}]}' ;;
+  "decisions raise")
+    if [ -f "$FAKE_STATE/ledger-broken" ]; then echo 'error: database is locked' >&2; exit 1; fi
+    echo 'Ledger writes require headquarters; send the request to headquarters. (본부는 unknown gen unknown — 원장 쓰기는 지금 본부로 보내라)' >&2; exit 1 ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
 `;
@@ -70,6 +77,40 @@ describe('copilot live door', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  test('Windows: a command is a file with an extension (eln.cmd · codex.exe) — the bare name never exists there', () => {
+    const root = mkdtempSync(join(tmpdir(), 'copilot-present-win-'));
+    try {
+      const dir = fakePath(root, ['eln.cmd', 'codex.exe', 'claude']);
+      expect(presentBodies(policy, dir, true)).toEqual(expect.arrayContaining(['elanous', 'codex']));
+      expect(presentBodies(policy, dir, true)).not.toContain('claude');
+      expect(presentBodies(policy, dir, false)).toEqual(['claude']);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('its own Elanous body is present even when PATH has no eln (the app right after a first install)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'copilot-present-self-'));
+    try { expect(await liveCopilotPorts({ policy, stateRoot: root, pathEnv: '' }).present!()).toEqual(['elanous']); }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('the needs-you card is one `eln decisions raise` accepts, and its answer comes back', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'copilot-card-'));
+    const decisions = join(root, 'decisions'); const entry = join(root, 'eln.ts');
+    // the real command over a temporary ledger: a stand-in would accept any option key (the card was never raised: `answer=` is not a key)
+    writeFileSync(entry, `import { Command } from ${JSON.stringify(Bun.resolveSync('commander', import.meta.dir))};
+import { registerDecisionsCommands } from ${JSON.stringify(join(import.meta.dir, '../cli/decisions-cli.ts'))};
+const p = new Command(); registerDecisionsCommands(p, { stateDir: ${JSON.stringify(decisions)} });
+await p.parseAsync(process.argv);
+`);
+    try {
+      const raised: (string | null)[] = []; const stop = new AbortController();
+      const ports = liveCopilotPorts({ policy, stateRoot: root, eln: [process.execPath, entry], signal: stop.signal, sleep: async () => stop.abort() });
+      const answer = await ports.askHuman({ title: '빵집 홈페이지', why: 'the folder does not say it', questions: ['상호는?'] } as never, (id) => { raised.push(id); });
+      expect(raised.length).toBe(1);
+      expect(answer.answered).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 60_000);
+
   for (const mode of ['elanous', 'mixed', 'auto-no-elanous'] as const) {
     test(`${mode}: a plain folder goal reaches done through the live ports`, async () => {
       // realpath: macOS tmpdir is /var → /private/var, and the stand-in eln logs $PWD (the resolved path)
@@ -103,6 +144,44 @@ describe('copilot live door', () => {
       } finally { rmSync(root, { recursive: true, force: true }); }
     }, 60_000);
   }
+  test('no decision ledger on this computer: a question about the work is asked in the chat, and the answer goes on; stuck matters stay a failure', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'copilot-ask-here-')));
+    try {
+      const state = join(root, 'state'), work = join(root, 'work'), fake = join(root, 'eln');
+      mkdirSync(state, { recursive: true }); mkdirSync(work, { recursive: true });
+      writeFileSync(fake, FAKE_ELN.replaceAll('$FAKE_STATE', state)); chmodSync(fake, 0o755);
+      const told: string[] = [];
+      const asking = async (system: string, user: string): Promise<string> => {
+        const text = await brain(system);
+        if (!system.startsWith('You turn a goal')) return text;
+        told.push(user);
+        return told.length > 1 ? text : JSON.stringify({ ...JSON.parse(text) as object, questions: ['When does the shop open?'] });
+      };
+      const run = 'copilot-ask-1';
+      const ports = liveCopilotPorts({ policy, stateRoot: state, eln: [fake], llm: asking, pollMs: 1, sleep: async () => undefined, pathEnv: fakePath(root, ['eln']), askHere: askHere(run) });
+      const door = (path: string, body: unknown, token = 't') => handleCopilot(new Request(`http://d/v1/copilot/runs/${path}/answer`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }),
+        { authorize: (req) => req.headers.get('authorization') === 'Bearer t', stateRoot: state, modes: () => [], start: async () => undefined });
+      const card = `ask:${run}:1`;
+      const replies: number[] = [];
+      const out = await runCopilotGoal({ goal: 'Say hello in a file.', workdir: work, mode: 'elanous' }, ports, { stateRoot: state, runId: run, onEvent: (e) => {
+        if (e.type !== 'needs-you') return;
+        expect([e.card, e.questions]).toEqual([card, ['When does the shop open?']]);
+        void (async () => {
+          for (const [path, body, token] of [[run, { card, note: 'x' }, 'other'], [run, { card, note: ' ' }], ['copilot-other', { card, note: 'x' }], [run, { card: `ask:${run}:9`, note: 'x' }], [run, { card, note: '오전 8시' }], [run, { card, note: 'again' }]] as Array<[string, unknown, string?]>) replies.push((await door(path, body, token)).status);
+        })();
+      } });
+      expect(out.terminal).toBe('done');
+      expect(replies).toEqual([401, 400, 400, 409, 200, 409]);
+      expect(told[1]).toContain('오전 8시');
+      // no body left, red checks: the chat has no answer for that
+      await expect(ports.askHuman({ title: 't', questions: ['No body can take p1 now. Which body should?'], why: 'x' }, () => undefined)).rejects.toThrow('not raised');
+      const later = ports.askHuman({ title: 't', questions: ['q'], why: 'x', aboutTheWork: true }, (id) => { answerHere(id!, null); });
+      expect(await later).toEqual({ answered: false, card: `ask:${run}:2`, answers: {} });
+      // headquarters whose ledger failed for another reason: the failure is said, the question does not move to the chat
+      writeFileSync(join(state, 'ledger-broken'), '');
+      await expect(ports.askHuman({ title: 't', questions: ['q'], why: 'x', aboutTheWork: true }, () => undefined)).rejects.toThrow('database is locked');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 60_000);
   test('Elanous persists tool and progress events while the agent is still running', async () => {
     const root = mkdtempSync(join(tmpdir(), 'copilot-elanous-events-'));
     try { await verifyElanousLiveProgress(root); }

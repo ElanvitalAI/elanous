@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"judge/JUDGE-FACTS-STAMPED-CELLS-FIRST":{"expect":"green","greenSince":"JUDGE-FACTS-STAMPED-CELLS-FIRST","reason":"Stamped cell facts are read first and unreadable records preserve the original order."}}}

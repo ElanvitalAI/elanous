@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-06073B5D7EAB0D7AF198-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The actual role tier test passes with an isolated subscription and fails when that fixture is removed."
+    }
+  }
+}

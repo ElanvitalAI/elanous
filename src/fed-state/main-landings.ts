@@ -23,10 +23,12 @@ export function mainCommits(start: Date, end: Date, run: GitRead = mainGit()): C
     const fields = r.stdout.split('\0');
     if (fields.pop() !== '' || fields.length % 4) return null;
     const commits: Commit[] = [];
+    const seen = new Set<string>();
     for (let i = 0; i < fields.length; i += 4) {
       const at = Date.parse(fields[i]!);
       const sha = fields[i + 1]!, title = fields[i + 2]!, body = fields[i + 3]!;
-      if (!Number.isFinite(at) || !sha) return null;
+      if (!Number.isFinite(at) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) || seen.has(sha)) return null;
+      seen.add(sha);
       if (at < start.getTime() || at >= end.getTime()) continue;
       const pr = title.match(/^Merge pull request #(\d+)\b/) ?? title.match(/\(#(\d+)\)\s*$/);
       commits.push({ ts: new Date(at).toISOString(), sha, title, body, ...(pr ? { pr: Number(pr[1]) } : {}) });

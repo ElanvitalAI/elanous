@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-REPLAN-ATTEMPTS-ARE-UNIQUE": {
+      "expect": "green",
+      "greenSince": "SC-2814",
+      "reason": "Concurrent replans have unique attempts and matching repairs; sequential replans continue the count."
+    }
+  }
+}

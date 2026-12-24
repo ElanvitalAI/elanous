@@ -1,0 +1,12 @@
+schema: 1
+world: browser
+scenarios:
+  - id: FORM-FILL-PREVIEW-FILL-UNDO
+    module: src/ux-sim/sim-world/browser/FORM-FILL-ONE-TOUCH.ts
+    packages: [apps/desktop]
+  - id: FORM-FILL-VALUES-STAY-HIDDEN
+    module: src/ux-sim/sim-world/browser/FORM-FILL-ONE-TOUCH.ts
+    packages: [apps/desktop]
+  - id: FORM-FILL-LEAVES-ALONE
+    module: src/ux-sim/sim-world/browser/FORM-FILL-ONE-TOUCH.ts
+    packages: [apps/desktop]

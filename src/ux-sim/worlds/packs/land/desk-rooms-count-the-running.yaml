@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: DESK-ROOMS-COUNT-THE-RUNNING
+    module: src/ux-sim/sim-world/land/desk-rooms-count-the-running.ts

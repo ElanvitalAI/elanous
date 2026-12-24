@@ -1,0 +1,51 @@
+locales:
+  en:
+    edit.undo: Undo
+    edit.redo: Redo
+    edit.badCount: Choose between one and the allowed number of steps.
+    edit.missingType: Choose an edit action.
+    edit.sizeRequired: Enter the width, depth and height.
+    edit.badSize: The booth size is outside the allowed range.
+    edit.badLight: Choose an available lighting preset.
+    edit.badView: Choose a corner, front or top view.
+    edit.badPanel: Choose an existing panel.
+    edit.emptyText: Enter text for the panel.
+    edit.propRequired: Choose a prop.
+    edit.ambiguousProp: More than one prop has that name; choose its ID.
+    edit.missingProp: That prop is not in the booth.
+    edit.badHeight: Enter an allowed prop height.
+    edit.badTurn: Enter a rotation in degrees.
+    edit.badWall: Choose an existing wall.
+    edit.badMove: Choose a wall or enter both coordinates.
+    edit.badStep: Choose an available edit action.
+    edit.noFit: 'The prop does not fit; available width is {width} m.'
+    edit.noDepth: 'The prop does not fit; available depth is {width} m.'
+    edit.noHeight: 'The prop does not fit; available height is {width} m.'
+    edit.badHistory: Enter a positive whole number of steps.
+    edit.noHistory: There are no more steps to undo or redo.
+    edit.textFailed: The panel text could not be drawn.
+  ko:
+    edit.undo: 되돌리기
+    edit.redo: 다시 하기
+    edit.badCount: 허용된 범위 안에서 편집 단계를 선택하세요.
+    edit.missingType: 편집 동작을 선택하세요.
+    edit.sizeRequired: 너비와 깊이, 높이를 입력하세요.
+    edit.badSize: 부스 크기가 허용 범위를 벗어났어요.
+    edit.badLight: 사용할 수 있는 조명을 선택하세요.
+    edit.badView: 모서리, 정면 또는 위쪽 보기를 선택하세요.
+    edit.badPanel: 기존 패널을 선택하세요.
+    edit.emptyText: 패널에 넣을 글자를 입력하세요.
+    edit.propRequired: 소품을 선택하세요.
+    edit.ambiguousProp: 같은 이름의 소품이 여러 개예요. ID를 선택하세요.
+    edit.missingProp: 부스에 해당 소품이 없어요.
+    edit.badHeight: 허용된 소품 높이를 입력하세요.
+    edit.badTurn: 회전 각도를 입력하세요.
+    edit.badWall: 기존 벽을 선택하세요.
+    edit.badMove: 벽을 선택하거나 좌표 두 개를 입력하세요.
+    edit.badStep: 사용할 수 있는 편집 동작을 선택하세요.
+    edit.noFit: '소품이 들어가지 않아요. 쓸 수 있는 너비는 {width}m예요.'
+    edit.noDepth: '소품이 들어가지 않아요. 쓸 수 있는 깊이는 {width}m예요.'
+    edit.noHeight: '소품이 들어가지 않아요. 쓸 수 있는 높이는 {width}m예요.'
+    edit.badHistory: 되돌릴 단계 수를 양의 정수로 입력하세요.
+    edit.noHistory: 더 되돌리거나 다시 할 단계가 없어요.
+    edit.textFailed: 패널 글자를 그리지 못했어요.

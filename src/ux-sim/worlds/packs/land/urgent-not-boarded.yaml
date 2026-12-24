@@ -1,0 +1,1 @@
+{ schema: 1, world: land, scenarios: [{ id: URGENT-NOT-BOARDED-GOES-TO-HAND, module: src/ux-sim/sim-world/land/urgent-not-boarded.ts }] }

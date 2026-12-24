@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-486825": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-486825 partial evidence",
+      "reason": "The existing Canvas M1 test passes and E4 reopens after a head change or scene supply; hand-cell registration is not established."
+    }
+  }
+}

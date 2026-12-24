@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { UnitNotFoundError } from '../../self-implement/graph-unit-resolver.js';
 import type { GraphTemplateSpec } from '../../self-implement/graph-yaml.js';
 import {
+  bindUnitInput,
   resolveUnitInputBinding,
   validateUnitCallsWithResolver,
   type ResolvedUnit,
@@ -22,6 +23,17 @@ describe('RUNNER-SPLIT-SUBGRAPH (src/graph-runner/runner/subgraph.ts)', () => {
     expect(resolveUnitInputBinding('$step.one.result.count', outputs, graphInput)).toBe('two');
     expect(resolveUnitInputBinding('$input.__proto__', outputs, graphInput)).toBeUndefined();
     expect(resolveUnitInputBinding('$fetch.constructor', outputs, graphInput)).toBeUndefined();
+  });
+
+  test('bindUnitInput passes plain values as written, fills in references inside lists and maps, and names the ones that lead to nothing', () => {
+    const missing: string[] = [], outputs = { a: { result: { x: 1 } } };
+    const bind = (v: unknown) => bindUnitInput(v, outputs, { y: 'why' }, missing);
+    for (const v of [7, 0, false, null, '', 'Is it done?', '$5 a day', [], {}]) expect(bind(v)).toEqual({ value: v, optional: false });
+    expect(bind({ l: ['$a.result.x', { m: '$input.y' }] }).value).toEqual({ l: [1, { m: 'why' }] });
+    expect(missing).toEqual([]);
+    expect(bind('$a.result.none?')).toEqual({ value: undefined, optional: true });
+    bind(['$a.result.none']);
+    expect(missing).toEqual(['$a.result.none']);
   });
 
   test('validateUnitCallsWithResolver validates matching unit contracts and rejects cycles or mismatches', () => {

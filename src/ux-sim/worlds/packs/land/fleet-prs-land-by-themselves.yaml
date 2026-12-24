@@ -7,5 +7,7 @@ scenarios:
     module: src/ux-sim/sim-world/land/fleet-prs-land-by-themselves.ts
   - id: FLEET-PRS-LAND-NOT-A-PROTECTED-PATH
     module: src/ux-sim/sim-world/land/fleet-prs-land-by-themselves.ts
+  - id: FLEET-PRS-LAND-NAMED-SOURCE-KEEPS-PERSON-PATHS
+    module: src/ux-sim/sim-world/land/fleet-prs-land-by-themselves.ts
   - id: FLEET-PRS-LAND-OTHER-GATES-HOLD
     module: src/ux-sim/sim-world/land/fleet-prs-land-by-themselves.ts

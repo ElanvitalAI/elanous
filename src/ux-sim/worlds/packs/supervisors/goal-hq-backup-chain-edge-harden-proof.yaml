@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-HQ-BACKUP-CHAIN-EDGE-HARDEN-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-hq-backup-chain-edge-harden-proof.ts

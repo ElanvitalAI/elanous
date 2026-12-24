@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ORGAN-BARE-REPO": {
+      "expect": "green",
+      "greenSince": "RED-SCENES-ELAN-AND-UNION",
+      "reason": "A code organ resolves a bare repository to a usable checkout before starting a body."
+    },
+    "elan/ORGAN-BLOCKED-ROUTE": {
+      "expect": "green",
+      "greenSince": "RED-SCENES-ELAN-AND-UNION",
+      "reason": "Repeated blocked organ routes deduplicate the owner escalation."
+    }
+  }
+}

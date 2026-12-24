@@ -338,3 +338,20 @@ test('two repairs of the same PR on different files reserve the PR after the fir
     expect(goals.filter(g => g.status === 'verified')).toHaveLength(1);
   } finally { w.done(); }
 });
+
+
+test('unread open PR list does not hold a repair but running work still does', () => {
+  for (const held of [false, true]) {
+    const w = world({ lane: '', branch: 'fleet/repair' });
+    try {
+      const repair = { ...goalOf(45880, w.d.now.toISOString()), files: ['src/held.ts'] };
+      const running = { ...goalOf(99999, w.d.now.toISOString()), id: 'RUNNING', status: 'placed', files: ['src/held.ts'] };
+      const goals = held ? { [repair.id]: repair, RUNNING: running } : { [repair.id]: repair };
+      const batches = held ? { prior: { id: 'prior', host: 'other', goals: ['RUNNING'], at: w.d.now.toISOString(), state: 'placed', account: null } } : {};
+      writeFileSync(join(w.dir, 'ledger.json'), JSON.stringify({ goals, batches }));
+      const d = { ...w.d, ports: { ...w.d.ports, openPrs: () => { throw Error('unread'); } } };
+      nodePlace(d);
+      expect(w.launched.length).toBe(held ? 0 : 1);
+    } finally { w.done(); }
+  }
+});

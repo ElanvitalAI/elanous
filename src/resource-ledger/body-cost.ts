@@ -44,7 +44,7 @@ export function bodyCost(kind: string, verb?: string, platform?: string, ctx: Bo
   const failures = events.filter(e => (e.outcome === 'oom' || e.outcome === 'evicted') && e.peakGib !== null)
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const lastFailure = failures[0] ?? null;
-  const recent = unique.filter(e => now - Date.parse(e.at) <= p.window_ms);
+  const recent = unique.filter(e => now - Date.parse(e.at) <= Math.min(p.window_ms, p.fresh_ms));
   const groups = new Map<string, BodyCostEvent[]>();
   for (const e of recent.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))) {
     const key = JSON.stringify([e.verb, e.platform]);

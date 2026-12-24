@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/INSTALL-RED-IS-THE-SERVERS": {
+      "expect": "green",
+      "reason": "A failed install is measured on another server first; twice, or with a changed dependency, it is the pull request's",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

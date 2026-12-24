@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { CompanySpaceJoinForm } from './CompanySpaceJoinForm';
+import { SpaceDesignLock } from '@/components/space/SpaceDesignLock';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import {
   computeStorageMeter,
@@ -273,6 +274,7 @@ export default function SpaceHomePage() {
             })}
           </section>
 
+          {activeSpace.kind === 'org' && <SpaceDesignLock key={activeSpace.id} client={client} spaceId={activeSpace.id} />}
           {membershipOnly ? (
             <p className="text-sm text-muted-foreground">Company membership confirmed. Space details are unavailable.</p>
           ) : (

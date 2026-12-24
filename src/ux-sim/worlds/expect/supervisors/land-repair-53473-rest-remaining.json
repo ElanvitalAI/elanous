@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/LAND-REPAIR-53473-REST-REMAINING":{"expect":"green","greenSince":"2026-12-24","reason":"The original deadline recovery still works and the wait reason ratchet rejects unexplained waits."}}}

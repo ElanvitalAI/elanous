@@ -27,8 +27,8 @@ async function runSimProductTiers(ctx: SimWorldScenarioContext): Promise<SimWorl
   }
 
   const emptyEnv = { NODE_ENV: 'test' } as NodeJS.ProcessEnv;
-  const freeResolver = memberTierResolver(createMemberTierStore({ fixture: 'free' }), emptyEnv);
-  const proResolver = memberTierResolver(createMemberTierStore({ fixture: 'pro' }), emptyEnv);
+  const freeResolver = memberTierResolver(createMemberTierStore({ fixture: 'free' }), emptyEnv, true);
+  const proResolver = memberTierResolver(createMemberTierStore({ fixture: 'pro' }), emptyEnv, true);
   const advResolver = memberTierResolver(createMemberTierStore({ fixture: 'advanced' }), emptyEnv);
 
   const freeSummary = summarizeSimTier(freeResolver);

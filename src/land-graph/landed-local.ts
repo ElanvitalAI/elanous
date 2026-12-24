@@ -100,7 +100,8 @@ export interface MainIndexOpts {
   /** a tip read less than this many ms ago is still the tip */
   readonly heldMs?: number;
 }
-interface IndexFile { v: 1; tip: string; oldestPr: number; merges: Record<string, MainMerge> }
+// v2 indexes first-parent history; v1 may contain branch commits and must be rebuilt.
+interface IndexFile { v: 2; tip: string; oldestPr: number; merges: Record<string, MainMerge> }
 
 /** One index per origin/main tip · persisted · a moved tip reads only `<savedTip>..<tip>` (a non-ancestor tip = full bounded read). */
 export function memoMainMergedIndex(git: GitRun, o: MainIndexOpts | string = {}): () => MainMergedIndex | null {
@@ -113,14 +114,14 @@ export function memoMainMergedIndex(git: GitRun, o: MainIndexOpts | string = {})
   let failedAt: number | null = null;
   const load = (): IndexFile | null => {
     if (!opts.file) return null;
-    try { const j = JSON.parse(readFileSync(opts.file, 'utf8')) as IndexFile; return j.v === 1 && typeof j.tip === 'string' && j.merges ? j : null; } catch { return null; }
+    try { const j = JSON.parse(readFileSync(opts.file, 'utf8')) as IndexFile; return j.v === 2 && typeof j.tip === 'string' && j.merges ? j : null; } catch { return null; }
   };
   const save = (tip: string, index: MainMergedIndex): void => {
     if (!opts.file) return;
     try {
       mkdirSync(dirname(opts.file), { recursive: true });
       const tmp = `${opts.file}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ v: 1, tip, oldestPr: index.oldestPr, merges: Object.fromEntries(index.merges) } satisfies IndexFile));
+      writeFileSync(tmp, JSON.stringify({ v: 2, tip, oldestPr: index.oldestPr, merges: Object.fromEntries(index.merges) } satisfies IndexFile));
       renameSync(tmp, opts.file);
     } catch { /* the next run re-reads (bounded) */ }
   };
@@ -168,7 +169,7 @@ export const mainMergedIndexPath = (stateRoot: string): string => join(stateRoot
 export function savedLanded(stateRoot: string): ((pr: number) => boolean) | null {
   try {
     const j = JSON.parse(readFileSync(mainMergedIndexPath(stateRoot), 'utf8')) as IndexFile;
-    return j.v === 1 && j.merges && Number.isFinite(j.oldestPr) ? pr => pr < j.oldestPr || Object.hasOwn(j.merges, pr) : null;
+    return j.v === 2 && j.merges && Number.isFinite(j.oldestPr) ? pr => pr < j.oldestPr || Object.hasOwn(j.merges, pr) : null;
   } catch { return null; }
 }
 

@@ -21,7 +21,8 @@ test('fed KPI attributes landed PRs by hand kind, landing route, and age', () =>
     expect(unavailableTable).toContain('Landing contributions: Unmeasured');
     expect(table).toContain('| hand | direct | 1 | 30.0 min |');
     expect(table).toContain('| harness-ta | train | 1 | 30.0 min |');
-    expect(table).toContain('| hand | Unmeasured | 1 | Unmeasured |');
+    expect(table).toContain('| hand | Unmeasured | 2 | Unmeasured |');
+    expect(table).toContain('| unidentified | Unmeasured | 1 | Unmeasured |');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

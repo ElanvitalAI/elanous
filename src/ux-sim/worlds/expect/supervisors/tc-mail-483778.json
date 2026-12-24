@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-483778": {
+      "expect": "green",
+      "greenSince": "2026-12-23 TC-MAIL-483778",
+      "reason": "DSP retries a timed-out action answer without escalation"
+    }
+  }
+}

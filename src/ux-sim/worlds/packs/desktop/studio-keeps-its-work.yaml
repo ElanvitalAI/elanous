@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: STUDIO-KEEPS-ITS-WORK
+    module: src/ux-sim/sim-world/desktop/studio-keeps-its-work.ts

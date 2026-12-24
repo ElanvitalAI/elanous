@@ -2,9 +2,12 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { parse as parseYamlDoc } from 'yaml';
-import { scopeChip as createGraphScopeChip, outsideScopeCount, canonicalScope, type ScopeChip as GraphScopeChip } from '../../../../../src/graph-v2/author/scope-lock';
+import { scopeChip as createGraphScopeChip, outsideScopeCount, checkScope, canonicalScope, type ScopeChip as GraphScopeChip } from '../../../../../src/graph-v2/author/scope-lock';
 export { scopeChip as canvasScopeChip, outsideScopeCount as canvasScopeOutsideCount } from '../../../../../src/graph-v2/author/scope-lock';
+import { isUndo } from '@/lib/undo-words';
+import { useWords } from '@/lib/screen-words';
 import { useQuietSurface } from '@/lib/quiet-surface';
+import { KoreanDictation } from '@/components/chat/KoreanDictation';
 import { toYaml, type CanvasGraph } from './graph-canvas-model';
 import type { GraphWizardSteps } from '@/nexus/client';
 import {
@@ -23,12 +26,19 @@ type Message =
     id: number; role: 'assistant'; text: string; tone: 'ok' | 'warn' | 'error';
     status?: string; issues?: string[]; parseError?: string; baseLine?: string;
     /** The canvas before this turn was applied — present only when the turn changed the canvas. */
-    before?: CanvasGraph | null; beforeSteps?: GraphWizardSteps; applied?: boolean; undone?: boolean; prompt?: string;
+    before?: CanvasGraph | null; after?: CanvasGraph; beforeSteps?: GraphWizardSteps; afterSteps?: GraphWizardSteps; beforeLabels?: Record<string, string>; applied?: boolean; undone?: boolean; prompt?: string;
     /** The user message this answers — undo greys out (and drops from `history`) the whole turn. */
     userId?: number; scopeNodeIds?: readonly string[];
     /** The wizard's own last layout before this turn — undo puts it back so «did the user move nodes» stays true. */
     laidBefore?: CanvasGraph | null;
+    /** Said once when «undo» follows a request that changed nothing; the next «undo» takes back the change before it. */
+    changedNothing?: true;
   };
+
+/** The canvas as it stood before an undo, and the content the undo left. */
+type Taken = { id: number; snapshot: CanvasSnapshot; left: string; labels: Record<string, string>; laid: CanvasGraph | null; messageIds: readonly number[] };
+/** Cards and lines without their places: moving a card is not a change of content. */
+const contentOf = (graph: CanvasGraph | null | undefined) => canonicalScope({ nodes: (graph?.nodes ?? []).map(({ x: _x, y: _y, ...node }) => node), edges: graph?.edges ?? [] });
 
 type NewMessage = Message extends infer M ? M extends Message ? Omit<M, 'id'> : never : never;
 
@@ -39,6 +49,26 @@ const RESTORE_WAIT_MS = 2_000; // 출처: 내부 문서 `WORKFLOW-CANVAS` §7c �
 const RESTORE_POLL_MS = 10;
 
 const FIX_PROMPT = '검증 오류를 고쳐줘';
+
+/** Reverse only values still equal to the wizard's result; later hand edits win. */
+function reverseTurn(before: any, after: any, current: any): any {
+  if (canonicalScope(current) === canonicalScope(after)) return before;
+  if (Array.isArray(before) && Array.isArray(after) && Array.isArray(current)
+    && [...before, ...after, ...current].every(item => item && typeof item === 'object' && typeof item.id === 'string')) {
+    const ids = new Set([...before, ...after, ...current].map(item => item.id));
+    return [...ids].map(id => reverseTurn(before.find(item => item.id === id), after.find(item => item.id === id), current.find(item => item.id === id))).filter(item => item !== undefined);
+  }
+  if (before && after && current && typeof before === 'object' && typeof after === 'object' && typeof current === 'object'
+    && !Array.isArray(before) && !Array.isArray(after) && !Array.isArray(current)) {
+    const result: Record<string, unknown> = {};
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after), ...Object.keys(current)])) {
+      const value = reverseTurn(before[key], after[key], current[key]);
+      if (value !== undefined) result[key] = value;
+    }
+    return result;
+  }
+  return current;
+}
 
 export function GraphWizardChat({
   client, current, laid, onApply, onRestore, initialPrompt, packId, className = '',
@@ -52,14 +82,18 @@ export function GraphWizardChat({
   /** `autoLayout` — the whole graph was laid out afresh (the canvas may turn it for a phone-width view). */
   /** `labels` — v2 Korean node names (absent on older daemons). */
   onApply: (graph: CanvasGraph, added: WizardDiff, autoLayout?: boolean, labels?: Record<string, string>, steps?: GraphWizardSteps) => void;
-  /** `steps` — the wizard steps of the turn the canvas goes back to (none when it goes back to before any). */
-  onRestore: (graph: CanvasGraph | null, steps?: GraphWizardSteps) => void;
+  /** `steps` — the wizard steps of the turn the canvas goes back to (none when it goes back to before any).
+   *  `labels` — the card names from before that turn. */
+  onRestore: (graph: CanvasGraph | null, steps?: GraphWizardSteps, labels?: Record<string, string>) => void;
   /** Sent once on mount — the prompt typed on the entry card before the canvas opened. */
   initialPrompt?: string;
   packId?: string;
   className?: string;
 }) {
+  const t = useWords();
   const [messages, setMessages] = useState<Message[]>([]);
+  /** What each undo took away, newest last, so it can be put back. A new change from the wizard empties it. */
+  const [taken, setTaken] = useState<readonly Taken[]>([]);
   const [input, setInput] = useState('');
   const [pending, setPending] = useState<{ startedAt: number; controller: AbortController } | null>(null);
   /** The one request slot, taken synchronously when a turn starts — and by a scoped remake from the moment it starts
@@ -69,6 +103,8 @@ export function GraphWizardChat({
   const busy = pending !== null;
   const [elapsed, setElapsed] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
+  const voiceScope = useRef<readonly string[]>([]);
   const nextId = useRef(1);
   const listRef = useRef<HTMLOListElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -77,6 +113,9 @@ export function GraphWizardChat({
   messagesRef.current = messages;
   /** The graph as the wizard last laid it out — when the canvas still matches it, the next turn re-lays it all. */
   const lastLaid = useRef<CanvasGraph | null>(null);
+  /** The card names on the canvas now. Each turn keeps the ones from before it, so undo puts them back too. */
+  const labelsNow = useRef<Record<string, string>>({});
+  const handPlaced = useRef(false);
   // The install banner (and any other chrome that would cover the canvas) waits while the chat is open.
   useQuietSurface('graph-wizard');
 
@@ -103,6 +142,26 @@ export function GraphWizardChat({
   async function send(raw: string, base?: CanvasSnapshot | null, before?: number, held?: AbortController) {
     const prompt = raw.trim();
     if (inFlight.current && !held) return;
+    if (!held && base === undefined && isUndo(prompt)) {
+      setInput('');
+      const target = [...messagesRef.current].reverse().find((message): message is Extract<Message, { role: 'assistant' }> => message.role === 'assistant' && !!message.applied && !message.undone);
+      // The turn that made this canvas, changed by hand since: going back would throw the person's own work away. Say so.
+      const now = current();
+      // The last request was refused, failed or cancelled: undoing the change before it would surprise the person (it can empty the canvas).
+      const asked = messagesRef.current.filter((message) => message.role === 'user' && !message.undone).at(-1);
+      const lastChangedNothing = !!asked && !messagesRef.current.some((message) => message.id > asked.id && message.role === 'assistant' && (message.applied || message.changedNothing));
+      if (target && lastChangedNothing)
+        push({ role: 'assistant', text: t('Your last request did not change the canvas, so there is nothing to undo. To take back the change before it, say undo once more.'), tone: 'warn', changedNothing: true });
+      else if (target?.after && !target.before && now && (contentOf(now.graph) !== contentOf(target.after) || userMovedNodes(laid ? laid() : lastLaid.current, now.graph)))
+        push({ role: 'assistant', text: t('You changed this by hand after I made it, so I left it alone. To clear the whole canvas, press the undo button on that answer.'), tone: 'warn' });
+      // Every part that turn changed was changed again by hand: going back would do nothing, so do not claim it did.
+      else if (target?.after && now && contentOf(target.before) !== contentOf(target.after)
+        && contentOf(reverseTurn(target.before ?? null, target.after, now.graph) as CanvasGraph | null) === contentOf(now.graph))
+        push({ role: 'assistant', text: t('You changed the same part by hand after that, so there was nothing left for me to undo.'), tone: 'warn' });
+      else if (target) { undo(target.id, true); push({ role: 'assistant', text: t('Undone.'), tone: 'ok' }); }
+      else push({ role: 'assistant', text: t('Nothing to undo.'), tone: 'warn' });
+      return;
+    }
     const release = () => { inFlight.current = false; setPending(null); };
     if (held?.signal.aborted) { release(); push({ role: 'assistant', text: '취소했습니다 — 캔버스는 그대로입니다.', tone: 'warn' }); return; }
     if (!prompt) {
@@ -142,11 +201,19 @@ export function GraphWizardChat({
           if (!sameCanvas) { push({ role: 'assistant', text: '요청 중 캔버스가 바뀌어 적용을 거부했습니다. 다시 요청해 주세요.', tone: 'error' }); return; }
           previous = latest!.graph;
           // A step of a node outside the selection is part of the scope lock too: a reply that changes one is refused.
-          const outsideSteps = outcome.steps ? Object.keys(outcome.steps).filter(id => !chip!.nodeIds.includes(id)
-            && canonicalScope(outcome.steps![id]) !== canonicalScope(snapshot.steps?.[id])).length : 0;
-          const count = outsideScopeCount(snapshot.yaml, outcome.yaml, chip.nodeIds) + outsideSteps;
-          const projectedCount = outsideScopeCount(snapshot.yaml, toYaml(outcome.graph), chip.nodeIds) + outsideSteps;
-          if (count || projectedCount) { push({ role: 'assistant', text: `범위 밖 변경 ${count || projectedCount}건: 적용 거부. 선택 범위를 확인하고 다시 요청해 주세요.`, tone: 'error' }); return; }
+          const outsideSteps = outcome.steps ? [...new Set([...Object.keys(snapshot.steps ?? {}), ...Object.keys(outcome.steps)])]
+            .filter(id => !chip!.nodeIds.includes(id)
+              && canonicalScope(outcome.steps![id]) !== canonicalScope(snapshot.steps?.[id])) : [];
+          const count = outsideScopeCount(snapshot.yaml, outcome.yaml, chip.nodeIds) + outsideSteps.length;
+          const projectedYaml = toYaml(outcome.graph);
+          const projectedCount = outsideScopeCount(snapshot.yaml, projectedYaml, chip.nodeIds) + outsideSteps.length;
+          if (count || projectedCount) {
+            const details = [...new Set([...checkScope(snapshot.yaml, outcome.yaml, chip.nodeIds).reasons.slice(1),
+              ...checkScope(snapshot.yaml, projectedYaml, chip.nodeIds).reasons.slice(1), ...outsideSteps.map(id => `step:${id}`)])];
+            const names = [...new Set(details.filter(reason => /^(node|step):/.test(reason)).map(reason => reason.replace(/^(node|step):/, '')))]
+              .map(id => `«${labelsNow.current[id] ?? outcome.labels?.[id] ?? id}»`);
+            push({ role: 'assistant', text: `고른 카드 말고 ${names.length ? names.join(', ') : '카드 사이의 연결'}도 바꾸려 해서 적용하지 않았습니다. 함께 바꾸려면 그 카드도 고르거나, 선택을 풀고 다시 말해 주세요.`, tone: 'error' }); return;
+          }
         } catch (error) { push({ role: 'assistant', text: `범위 검사 실패: ${error instanceof Error ? error.message : String(error)}`, tone: 'error' }); return; }
       }
       let appliedSteps = outcome.steps;
@@ -161,10 +228,21 @@ export function GraphWizardChat({
           appliedSteps = Object.keys(scoped).length ? scoped : undefined;
         }
       }
-      if (outcome.graph) {
-        const keepPositions = userMovedNodes(laidBefore, previous) || (!!chip && userMovedNodes(snapshot?.graph ?? null, previous));
+      let appliedGraph: CanvasGraph | undefined;
+      const beforeLabels = labelsNow.current;
+      // A reply that says «I cannot do that» comes back with the same graph: nothing was applied, so «undo» has nothing to take back.
+      const unchanged = !!outcome.graph && !!previous && contentOf(outcome.graph) === contentOf(previous)
+        && canonicalScope(appliedSteps ?? {}) === canonicalScope(snapshot?.steps ?? {})
+        && canonicalScope({ ...beforeLabels, ...outcome.labels }) === canonicalScope(beforeLabels);
+      if (outcome.graph && !unchanged) {
+        // Cards placed by hand stay put for every later turn, not only the next one.
+        const keepPositions = !!previous?.nodes.length && (handPlaced.current || userMovedNodes(laidBefore, previous) || (!!chip && userMovedNodes(snapshot?.graph ?? null, previous)));
+        handPlaced.current = keepPositions;
         const merged = mergeWizardGraph(previous, outcome.graph, { keepPositions });
+        appliedGraph = merged.graph;
         onApply(merged.graph, merged.added, !keepPositions, outcome.labels, appliedSteps);
+        labelsNow.current = { ...beforeLabels, ...outcome.labels };
+        setTaken([]);
         // Phone widths: fold the sheet to its one-line bar so the canvas — the point of the turn — is visible.
         if (typeof window !== 'undefined' && window.matchMedia?.('(max-width: 1023.98px)').matches) setCollapsed(true);
         lastLaid.current = merged.graph;
@@ -177,7 +255,7 @@ export function GraphWizardChat({
         ...(baseReasonLine(outcome) ? { baseLine: baseReasonLine(outcome)! } : {}),
         ...(outcome.issues.length ? { issues: outcome.issues } : {}),
         ...(outcome.parseError ? { parseError: outcome.parseError } : {}),
-        ...(outcome.graph ? { before: previous, ...(snapshot?.steps ? { beforeSteps: snapshot.steps } : {}), applied: true, laidBefore } : {}),
+        ...(appliedGraph ? { before: previous, after: appliedGraph, beforeLabels, ...(snapshot?.steps ? { beforeSteps: snapshot.steps } : {}), ...(appliedSteps ? { afterSteps: appliedSteps } : {}), applied: true, laidBefore } : {}),
         prompt, userId, ...(chip ? { scopeNodeIds: chip.nodeIds } : {}),
       });
     } finally {
@@ -185,14 +263,38 @@ export function GraphWizardChat({
     }
   }
 
-  function undo(id: number) {
+  function undo(id: number, preserveManual = false) {
     const target = messagesRef.current.find((message) => message.id === id);
     if (!target || target.role !== 'assistant' || !target.applied || target.undone) return;
-    onRestore(target.before ?? null, target.beforeSteps);
+    const live = preserveManual ? current() : null;
+    const graph = target.after && live ? reverseTurn(target.before ?? null, target.after, live.graph) as CanvasGraph | null : target.before ?? null;
+    const steps = live ? reverseTurn(target.beforeSteps, target.afterSteps, live.steps) as GraphWizardSteps | undefined : target.beforeSteps;
+    const snapshot = current();
+    const labels = labelsNow.current;
+    const laidNow = lastLaid.current;
+    labelsNow.current = target.beforeLabels ?? {};
+    onRestore(graph, steps, labelsNow.current);
     lastLaid.current = target.laidBefore ?? null;
     // Undoing a turn also undoes every later turn — the canvas is back to before it, and the conversation too.
     const from = target.userId ?? id;
+    if (snapshot) setTaken((all) => [...all, { id, snapshot, left: contentOf(graph), labels, laid: laidNow, messageIds: messagesRef.current.filter((message) => message.id >= from && !message.undone).map((message) => message.id) }]);
     setMessages((all) => all.map((message) => message.id >= from ? { ...message, undone: true } : message));
+  }
+
+  /** Take an undo back: the canvas, its steps, its names and that part of the conversation return as they were. */
+  function putBack() {
+    const last = taken.at(-1);
+    if (!last || inFlight.current) return;
+    if (contentOf(current()?.graph) !== last.left) {
+      push({ role: 'assistant', text: t('You changed the canvas after the undo, so I left it alone.'), tone: 'warn' });
+      return;
+    }
+    labelsNow.current = last.labels;
+    onRestore(last.snapshot.graph, last.snapshot.steps, last.labels);
+    lastLaid.current = last.laid;
+    const back = new Set(last.messageIds);
+    setMessages((all) => all.map((message) => back.has(message.id) ? { ...message, undone: false } : message));
+    setTaken((all) => all.slice(0, -1));
   }
 
   function remake(id: number) {
@@ -242,6 +344,18 @@ export function GraphWizardChat({
   const latestText = [...messages].reverse().find((message) => message.role === 'assistant')?.text ?? '';
   const latestApplied = [...messages].reverse().find((message) => message.role === 'assistant' && message.applied && !message.undone)?.id;
 
+  function hearVoice(text: string) {
+    if (inFlight.current) { setVoiceError('Wait for the current edit before speaking again.'); return; }
+    if (isUndo(text)) { void send(text); return; }
+    const snapshot = current();
+    if (!snapshot || voiceScope.current.length !== 1 || !snapshot.graph.nodes.some(node => node.id === voiceScope.current[0])) {
+      setVoiceError('Select one card and try speaking again.');
+      return;
+    }
+    // Use the live graph but the card pointed at when recording started, even if the pointer moved since.
+    void send(text, { ...snapshot, selectedNodeIds: voiceScope.current });
+  }
+
   return (
     <aside aria-label="말로 만들기" data-testid="graph-wizard-chat"
       className={`flex min-h-0 shrink-0 flex-col border-border bg-background ${collapsed ? '' : 'max-lg:h-[38vh]'} max-lg:border-t lg:h-auto lg:w-[360px] lg:shrink-0 lg:border-l ${className}`}>
@@ -289,6 +403,10 @@ export function GraphWizardChat({
                     title={message.id === latestApplied ? '이 답 전의 캔버스로' : '이 답과 그 뒤의 답을 모두 되돌립니다'}
                     className="rounded border border-border px-2 py-0.5 hover:bg-muted disabled:opacity-50">되돌리기</button>
                 )}
+                {message.undone && message.id === taken.at(-1)?.id && (
+                  <button type="button" onClick={putBack} disabled={busy}
+                    className="rounded border border-border px-2 py-0.5 hover:bg-muted disabled:opacity-50">{t('Put it back')}</button>
+                )}
                 {message.prompt && !message.undone && (
                   <button type="button" onClick={() => remake(message.id)} disabled={busy}
                     title="이 답을 되돌리고 같은 말(+ 입력창의 추가 지시)로 다시 만듭니다"
@@ -322,6 +440,11 @@ export function GraphWizardChat({
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(input); } }}
             className="min-h-[2.5rem] flex-1 resize-none rounded border border-border bg-background px-2 py-1.5 text-sm text-foreground" />
+          <KoreanDictation disabled={busy} label="Edit card by voice" language={typeof navigator === 'undefined' ? 'en-US' : navigator.language || 'en-US'} onStart={() => {
+            voiceScope.current = [...(current()?.selectedNodeIds ?? [])];
+            setVoiceError('');
+          }} onTranscript={hearVoice} />
+          {voiceError && <span role="status" className="text-xs">{voiceError}</span>}
           <button type="submit" disabled={busy}
             className="rounded bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50">만들기</button>
         </form>

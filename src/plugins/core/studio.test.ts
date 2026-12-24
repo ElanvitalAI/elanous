@@ -1,0 +1,76 @@
+import { expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadPluginManifestFromDir, parsePluginManifest } from './manifest.js';
+import { knownPackIds } from './known-packs.js';
+import { listStudios, parseStudio, studioProblems } from './studio.js';
+
+const declaration = { id: 'example', name: { en: 'Example' }, packs: ['pavilion'], look: { theme: 'atelier', icon: 'atelier' }, home: 'canvas', menu: [{ id: 'canvas', label: { en: 'Canvas' }, open: 'canvas' }], elans: [], weaves: ['motion/*'], access: { mode: 'free' } };
+
+test('manifest reads either declaration and keeps legacy shape', () => {
+  const parsed = parseStudio(declaration, 'studio');
+  expect(parsePluginManifest({ id: 'x', studio: declaration }).studio).toEqual(parsed);
+  expect(parsePluginManifest({ id: 'x', extensions: { 'ai.elanous': { studio: declaration } } }).studio).toEqual(parsed);
+  expect(parsePluginManifest({ id: 'x', studio: declaration, extensions: { 'ai.elanous': { studio: declaration } } }).studio).toEqual(parsed);
+  expect(() => parsePluginManifest({ id: 'x', studio: declaration, extensions: { 'ai.elanous': { studio: { ...declaration, id: 'other' } } } })).toThrow('conflicts');
+  expect('studio' in parsePluginManifest({ id: 'legacy' })).toBe(false);
+});
+
+test('refusals name the place and word', () => {
+  expect(() => parseStudio({ ...declaration, access: { mode: 'freemium' } }, 'studio')).toThrow('studio.access.mode: "freemium" is not one of free, part, paid, company, hidden');
+  expect(() => parseStudio({ ...declaration, access: { mode: 'paid', plans: ['gold'] } }, 'studio')).toThrow('studio.access.plans[0]: "gold" is not one of free, pro, advanced');
+  expect(() => parseStudio({ ...declaration, access: { mode: 'paid', plans: [] } }, 'studio')).toThrow('studio.access.plans: [] names no plan');
+  expect(() => parseStudio({ ...declaration, access: { mode: 'part', features: { export: { plan: 'gold' } } } }, 'studio')).toThrow('studio.access.features.export.plan: "gold"');
+  expect(parseStudio({ ...declaration, access: { mode: 'part', plans: ['pro'], features: { canvas: 'free', export: { plan: 'pro' } } } }).access).toEqual({ mode: 'part', plans: ['pro'], features: { canvas: 'free', export: 'pro' } });
+  expect(() => parseStudio({ ...declaration, surprise: true }, 'studio')).toThrow('studio.surprise');
+  expect(() => parseStudio({ ...declaration, packs: ['bad pack'] }, 'studio')).toThrow('studio.packs[0]: invalid id "bad pack"');
+  expect(() => parseStudio({ ...declaration, weaves: ['*/bad'] }, 'studio')).toThrow('studio.weaves[0]: invalid weave "*/bad"');
+  const known = { packs: [], screens: ['canvas'], elans: [], themes: ['atelier'] };
+  expect(studioProblems(parseStudio(declaration, 'studio'), known)).toEqual(['studio.packs[0]: unknown "pavilion"']);
+});
+
+test('loader judges packs only for a caller that supplies them', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'studio-manifest-'));
+  try {
+    writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id: 'x', studio: declaration }));
+    expect(() => loadPluginManifestFromDir(dir, { id: 'x', knownPacks: [] })).toThrow('studio.packs[0]: unknown "pavilion"');
+    expect(loadPluginManifestFromDir(dir, { id: 'x', knownPacks: ['pavilion'] }).manifest.studio?.id).toBe('example');
+    expect(loadPluginManifestFromDir(dir, { id: 'x' }).manifest.studio?.packs).toEqual(['pavilion']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('basic comes first and declared studios follow', () => {
+  expect(listStudios([{}, { studio: parseStudio(declaration, 'studio') }]).map(s => s.id)).toEqual(['basic', 'example']);
+  expect(listStudios([])[0].menu.map(row => row.label.en)).toEqual(['Chat', 'Terminal', 'Browser', 'Automations']);
+});
+
+test('market packs need a version directory and disappear when removed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'studio-market-packs-'));
+  try {
+    const market = join(root, 'knowledge-packs', 'market-a');
+    mkdirSync(join(market, 'facts-pack', '1.0.0'), { recursive: true });
+    mkdirSync(join(market, 'empty-pack'), { recursive: true });
+    mkdirSync(join(root, 'knowledge-packs', 'market-b', 'facts-pack', '2.0.0'), { recursive: true });
+    mkdirSync(join(market, 'invalid-pack', 'not-a-version'), { recursive: true });
+    const known = () => knownPackIds(join(root, 'absent'), root);
+    expect(known().filter(id => id === 'facts-pack')).toEqual(['facts-pack']);
+    expect(known()).not.toContain('empty-pack');
+    expect(known()).not.toContain('invalid-pack');
+    rmSync(join(market, 'facts-pack', '1.0.0'), { recursive: true });
+    expect(known()).toContain('facts-pack');
+    rmSync(join(root, 'knowledge-packs', 'market-b', 'facts-pack', '2.0.0'), { recursive: true });
+    expect(known()).not.toContain('facts-pack');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a directory without a pack file is not a pack', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'studio-packs-'));
+  try {
+    mkdirSync(join(dir, 'empty-pack'));
+    mkdirSync(join(dir, 'real-pack'));
+    writeFileSync(join(dir, 'real-pack', 'plugin.json'), '{}');
+    expect(knownPackIds(dir)).toContain('real-pack');
+    expect(knownPackIds(dir)).not.toContain('empty-pack');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

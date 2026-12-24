@@ -22,6 +22,16 @@ const call = async (method: string, path: string, root: string, body?: unknown) 
 };
 
 describe('weave-play door', () => {
+  test('A/B rejects invalid coverage, missing sets and mismatched graphs', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'weave-play-ab-api-')); roots.push(root);
+    const path = WEAVE_PLAY_ROUTES.compareAb('weave-play-demo');
+    const ask = { yaml, assumptions: doc, sets: doc.sets.slice(0, 2).map((s: { name: string }) => s.name), seeds: [1], edgeCount: 1 };
+    expect(isWeavePlayRoute(path)).toBe(true);
+    expect((await call('POST', path, root, { ...ask, seeds: [] })).status).toBe(400);
+    expect((await call('POST', path, root, { ...ask, sets: ['missing', 'other'] })).status).toBe(400);
+    expect((await call('POST', path, root, { ...ask, yaml: yaml.replace('weave-play-demo', 'other') })).status).toBe(400);
+    expect((await call('POST', path, root, { ...ask, edgeCount: -1 })).status).toBe(400);
+  });
   test('Play validates the graph and entire card batch before any sim injection', async () => {
     const root = mkdtempSync(join(tmpdir(), 'weave-play-api-')); roots.push(root);
     const path = WEAVE_PLAY_ROUTES.play('weave-play-demo');

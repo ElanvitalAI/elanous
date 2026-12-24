@@ -13,6 +13,9 @@ import { fileQueueStore, landTrainQueuePath } from './queue.js';
 import { loadLandTrainPolicyFile } from './live.js';
 import { parseLandTrainPolicy } from './plan.js';
 
+/** FRESH-GREEN-FIRST: the line also says when the check ended (its own expectation is below). */
+const untimed = (text: string): string => text.replace(/ green=\d{4}-\d\d-\d\dT\d\d:\d\dZ/gu, '');
+
 test('GREEN intake uses the configured queue and creates exactly one line across retry and concurrent sweeps', async () => {
   const root = mkdtempSync(join(tmpdir(), 'green-intake-'));
   try {
@@ -38,7 +41,7 @@ test('GREEN intake uses the configured queue and creates exactly one line across
     } finally { release(); }
     await Promise.all([createGreenIntake(deps, limits).sweep(), createGreenIntake(deps, limits).sweep()]);
     await createGreenIntake(deps, limits).sweep();
-    expect(readFileSync(env.LAND_TRAIN_QUEUE, 'utf8')).toBe(`1|p1 green-intake head=${head.slice(0, 12)} receipt=${receipt}\n`);
+    expect(readFileSync(env.LAND_TRAIN_QUEUE, 'utf8')).toBe(`1|p1 green-intake head=${head.slice(0, 12)} receipt=${receipt} green=2026-12-07T00:00Z\n`);   // when the check ended
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -104,7 +107,7 @@ test('GREEN intake retries provisional skips and rechecks the current PR outside
     expect(rows.map(row => row.why)).toEqual(['draft', 'round-cap', 'in-queue', 'stale-head']);
     current = { ...pr };
     await intake.sweep();
-    expect(queue.snapshot()).toBe(`1|p1 green-intake head=${head.slice(0, 12)} receipt=${receipt}\n`);
+    expect(untimed(queue.snapshot())).toBe(`1|p1 green-intake head=${head.slice(0, 12)} receipt=${receipt}\n`);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -149,7 +152,7 @@ test('GREEN intake scene: killed right after the queue rename, the restart keeps
     // Re-admission 2 (= cap): the process dies right after the queue rename, before the commit is written.
     const killed = { ...store, transact: (u: Parameters<typeof store.transact>[0]) => { store.transact(u); throw new Error('SIGKILL'); } };
     await expect(boot(killed).sweep()).rejects.toThrow('SIGKILL');
-    expect(lines()).toEqual([`7|p1 green-intake head=${head.slice(0, 12)} receipt=7-${head.slice(0, 12)}-r3`]);
+    expect(lines().map(untimed)).toEqual([`7|p1 green-intake head=${head.slice(0, 12)} receipt=7-${head.slice(0, 12)}-r3`]);
     expect(readFileSync(ledgerFile, 'utf8')).toContain('"event":"train.green-intake-intent"');
 
     // Restart: recovery commits the admission the queue already holds — it is counted, not re-admitted.
@@ -256,23 +259,23 @@ test('SMART-RECEIPT-ONE: GREEN intake asks the identity door — main-merge head
     };
 
     const carried = await run(mergedHead, carries);
-    expect(carried.queue).toBe(`9|p1 green-intake head=${receiptHead.slice(0, 12)} receipt=${carried.name}\n`);
+    expect(untimed(carried.queue)).toBe(`9|p1 green-intake head=${receiptHead.slice(0, 12)} receipt=${carried.name}\n`);
     expect(carried.rows.find(r => r.event === 'train.green-intake')).toMatchObject({ carriedTo: mergedHead.slice(0, 12) });
     expect(String(carried.rows.find(r => r.event === 'train.green-intake')?.via)).toMatch(/patch-id|own-change-lines/);
 
     const edited = await run(editedHead, carries);
     expect(edited.queue).toBe('');
-    expect(edited.rows).toContainEqual({ event: 'train.green-intake-skip', pr: 9, why: 'stale-head', identity: 'changed', identityReason: 'PR-own diff changed' });
+    expect(edited.rows).toContainEqual(expect.objectContaining({ event: 'train.green-intake-skip', pr: 9, why: 'stale-head', head: editedHead, identity: 'changed', identityReason: 'PR-own diff changed' }));
 
     const noDoor = await run(mergedHead);
     expect(noDoor.queue).toBe('');
-    expect(noDoor.rows).toContainEqual({ event: 'train.green-intake-skip', pr: 9, why: 'stale-head', identity: 'unmeasured', identityReason: 'Identity gate unavailable' });
+    expect(noDoor.rows).toContainEqual(expect.objectContaining({ event: 'train.green-intake-skip', pr: 9, why: 'stale-head', head: mergedHead, identity: 'unmeasured', identityReason: 'Identity gate unavailable' }));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 // GREEN-INTAKE-STALE-SEEN scene — 12-10 08:26–09:26Z: #45066 / #45067 were reworked by the repair lane (new heads 4bf2750b / 6192e850)
 // while their old GREEN receipts stayed in the window → 33 «stale-head» skips each, every sweep a facts read. After: one skip row per
-// receipt, its PR leaves the facts read · the new head's own receipt is admitted as before.
+// receipt; head probes still run to detect a later change · the new head's own receipt is admitted as before.
 test('GREEN-INTAKE-STALE-SEEN: a receipt for a head the PR left is skipped once, then not read again; the new head boards', async () => {
   const root = mkdtempSync(join(tmpdir(), 'green-intake-stale-'));
   try {
@@ -297,11 +300,130 @@ test('GREEN-INTAKE-STALE-SEEN: a receipt for a head the PR left is skipped once,
       carries: () => ({ same: false, unmeasured: false, reason: 'PR-own diff changed' }),
       readCurrent: () => pr, facts: async (prs) => { reads.push([...prs]); return new Map([[45066, pr]]); } }, limits);
     for (let i = 0; i < 5; i++) { await intake.sweep(); clock += 60_000; }
-    expect(rows.filter(r => r.event === 'train.green-intake-skip')).toEqual([{ event: 'train.green-intake-skip', pr: 45066, why: 'stale-head', identity: 'changed', identityReason: 'PR-own diff changed' }]);
-    expect(reads).toHaveLength(1);
+    expect(rows.filter(r => r.event === 'train.green-intake-skip')).toEqual([expect.objectContaining({ event: 'train.green-intake-skip', pr: 45066, why: 'stale-head', head: newHead, identity: 'changed', identityReason: 'PR-own diff changed' })]);
+    expect(reads).toHaveLength(5); // Head probes detect later changes without rereading the receipt.
     const fresh = put(newHead, clock - 1000);
     await intake.sweep();
-    expect(queue.snapshot()).toBe(`45066|p1 green-intake head=${newHead.slice(0, 12)} receipt=${fresh}\n`);
+    expect(untimed(queue.snapshot())).toBe(`45066|p1 green-intake head=${newHead.slice(0, 12)} receipt=${fresh}\n`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('GREEN intake without an identity port does not repeatedly skip the same stale receipt', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'green-intake-no-door-'));
+  try {
+    const dir = join(root, 'GREEN');
+    const oldHead = 'a'.repeat(40), head = 'b'.repeat(40);
+    const at = Date.UTC(2026, 11, 10);
+    const receipt = join(dir, `45002-${oldHead.slice(0, 12)}-fixture`);
+    writePregateReceipt(receipt, { pr: 45002, head: oldHead, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+    utimesSync(join(receipt, 'receipt.json'), at / 1000, at / 1000);
+    const rows: Record<string, unknown>[] = [];
+    let reads = 0;
+    const pr = { head, state: 'OPEN', draft: false, roundCap: false };
+    const intake = createGreenIntake({ dir, queue: fileQueueStore(join(root, 'queue')), ledgerFile: join(root, 'train.jsonl'),
+      ledger: row => rows.push(row), now: () => at, readCurrent: () => pr,
+      facts: async () => { reads++; return new Map([[45002, pr]]); } }, { cap: 2, tickMs: 1000, windowMs: 3600000 });
+    await intake.sweep();
+    await intake.sweep();
+    expect(rows.filter(row => row.event === 'train.green-intake-skip' && row.why === 'stale-head')).toHaveLength(1);
+    expect(reads).toBe(2); // Facts are probed; the stale receipt itself stays seen.
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('GREEN intake rejudges a stale receipt once when the PR head changes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'green-intake-head-change-'));
+  try {
+    const dir = join(root, 'GREEN'), old = 'a'.repeat(40), head1 = 'b'.repeat(40), head2 = 'c'.repeat(40);
+    const at = Date.UTC(2026, 11, 10), name = `45002-${old.slice(0, 12)}-fixture`;
+    writePregateReceipt(join(dir, name), { pr: 45002, head: old, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+    utimesSync(join(dir, name, 'receipt.json'), at / 1000, at / 1000);
+    const rows: Record<string, unknown>[] = [], checked: string[] = [];
+    let head = head1, factsAvailable = true;
+    const pr = () => ({ head, state: 'OPEN', draft: false, roundCap: false });
+    const intake = createGreenIntake({ dir, queue: fileQueueStore(join(root, 'queue')), ledgerFile: join(root, 'train.jsonl'),
+      ledger: row => rows.push(row), now: () => at, readCurrent: pr, facts: async () => factsAvailable ? new Map([[45002, pr()]]) : new Map(),
+      carries: (_pr, _from, to) => { checked.push(to); return { same: false, unmeasured: false, reason: 'changed' }; },
+    }, { cap: 2, tickMs: 1000, windowMs: 3600000 });
+    await intake.sweep();
+    await intake.sweep();
+    expect(checked).toEqual([head1]);
+    factsAvailable = false;
+    await intake.sweep();
+    expect(checked).toEqual([head1]);
+    factsAvailable = true;
+    head = head2;
+    await intake.sweep();
+    await intake.sweep();
+    expect(checked).toEqual([head1, head2]);
+    head = head1;
+    await intake.sweep();
+    expect(checked).toEqual([head1, head2]);
+    expect(rows.filter(row => row.event === 'train.green-intake-skip' && row.why === 'stale-head')).toHaveLength(2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('stale skips are deduplicated by PR head across receipts and restarts', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'green-intake-durable-'));
+  try {
+    const dir = join(root, 'GREEN'), old = 'a'.repeat(40), head = 'b'.repeat(40);
+    const at = Date.UTC(2026, 11, 10), ledgerFile = join(root, 'train.jsonl');
+    for (const host of ['one', 'two']) {
+      const receipt = join(dir, `45002-${old.slice(0, 12)}-${host}`);
+      writePregateReceipt(receipt, { pr: 45002, head: old, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+      utimesSync(join(receipt, 'receipt.json'), at / 1000, at / 1000);
+    }
+    const pr = { head, state: 'OPEN', draft: false, roundCap: false };
+    const policy = parseLandTrainPolicy(loadLandTrainPolicyFile());
+    const limits = { cap: policy.intake.greenReadmitCap!, tickMs: policy.intake.idleSec * 1000, windowMs: policy.train.receiptMaxAgeMin * 60_000 };
+    const boot = () => createGreenIntake({ dir, queue: fileQueueStore(join(root, 'queue')), ledgerFile,
+      ledger: row => appendFileSync(ledgerFile, `${JSON.stringify(row)}\n`), now: () => at,
+      readCurrent: () => pr, facts: async () => new Map([[45002, pr]]) }, limits);
+    await boot().sweep();
+    await boot().sweep();
+    const rows = readFileSync(ledgerFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(rows.filter(row => row.event === 'train.green-intake-skip' && row.why === 'stale-head')).toHaveLength(1);
+    const script = `
+      import { createGreenIntake } from ${JSON.stringify(join(import.meta.dir, 'green-intake.ts'))};
+      import { fileQueueStore } from ${JSON.stringify(join(import.meta.dir, 'queue.ts'))};
+      import { appendFileSync } from 'node:fs';
+      const pr = { head: ${JSON.stringify('c'.repeat(40))}, state: 'OPEN', draft: false, roundCap: false };
+      const intake = createGreenIntake({ dir: ${JSON.stringify(dir)}, queue: fileQueueStore(${JSON.stringify(join(root, 'queue'))}),
+        ledgerFile: ${JSON.stringify(ledgerFile)}, ledger: row => appendFileSync(${JSON.stringify(ledgerFile)}, JSON.stringify(row) + '\\n'),
+        now: () => ${at}, readCurrent: () => pr, facts: async () => { await Bun.sleep(50); return new Map([[45002, pr]]); } },
+        ${JSON.stringify(limits)});
+      await intake.sweep(); await Bun.sleep(50); await intake.sweep();`;
+    const workers = [Bun.spawn(['bun', '-e', script], { stdout: 'pipe', stderr: 'pipe' }), Bun.spawn(['bun', '-e', script], { stdout: 'pipe', stderr: 'pipe' })];
+    const exits = await Promise.all(workers.map(worker => worker.exited));
+    expect(exits).toEqual([0, 0]);
+    const after = readFileSync(ledgerFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(after.filter(row => row.why === 'stale-head' && row.head === 'c'.repeat(40))).toHaveLength(1);
+    pr.head = 'd'.repeat(40);
+    const interrupted = createGreenIntake({ dir, queue: fileQueueStore(join(root, 'queue')), ledgerFile,
+      ledger: row => { appendFileSync(ledgerFile, `${JSON.stringify(row)}\n`); throw new Error('cut after append'); },
+      now: () => at, readCurrent: () => pr, facts: async () => new Map([[45002, pr]]) }, limits);
+    await expect(interrupted.sweep()).rejects.toThrow('cut after append');
+    await boot().sweep();
+    const recovered = readFileSync(ledgerFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(recovered.filter(row => row.why === 'stale-head' && row.head === 'd'.repeat(40))).toHaveLength(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('GREEN intake retries when the configured identity port fails', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'green-intake-door-failure-'));
+  try {
+    const dir = join(root, 'GREEN'), old = 'a'.repeat(40), head = 'b'.repeat(40);
+    const at = Date.UTC(2026, 11, 10);
+    const receipt = join(dir, `45002-${old.slice(0, 12)}-fixture`);
+    writePregateReceipt(receipt, { pr: 45002, head: old, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+    utimesSync(join(receipt, 'receipt.json'), at / 1000, at / 1000);
+    let reads = 0;
+    const pr = { head, state: 'OPEN', draft: false, roundCap: false };
+    const intake = createGreenIntake({ dir, queue: fileQueueStore(join(root, 'queue')), ledgerFile: join(root, 'train.jsonl'),
+      ledger: () => {}, now: () => at, readCurrent: () => pr, carries: () => { throw new Error('identity unavailable'); },
+      facts: async () => { reads++; return new Map([[45002, pr]]); } }, { cap: 2, tickMs: 1000, windowMs: 3600000 });
+    await intake.sweep();
+    await intake.sweep();
+    expect(reads).toBe(2);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -363,7 +485,7 @@ test('GREEN-INTAKE-NO-STALE-OVERWRITE: lagging facts admit an older-head receipt
     f.git(['update-ref', 'refs/land-train/pr-46426', f.h3]);
     const fresh = f.write(46426, f.h3, f.at - 1000);
     await intake.sweep();
-    expect(f.queue.snapshot()).toBe(`46426|p0 green-intake head=${f.h3.slice(0, 12)} receipt=${fresh}\n`);
+    expect(untimed(f.queue.snapshot())).toBe(`46426|p0 green-intake head=${f.h3.slice(0, 12)} receipt=${fresh}\n`);
 
     // An absent PR is still added, and a p0 row is not downgraded when the same head is re-admitted as p1.
     const absent = 'ab'.repeat(20);
@@ -399,7 +521,7 @@ test('GREEN-INTAKE-NO-STALE-OVERWRITE: a cold sweep resolves a short queue head 
       facts: async () => facts, readCurrent: () => facts.get(46426),
       commitTimes: shas => greenIntakeCommitTimes(f.repo, shas, 30_000),
     }, { cap: 2, tickMs: 1000, windowMs: 86_400_000 }).sweep();
-    expect(f.queue.snapshot()).toBe(`46426|p0 green-intake head=${f.h3.slice(0, 12)} receipt=${fresh}\n`);
+    expect(untimed(f.queue.snapshot())).toBe(`46426|p0 green-intake head=${f.h3.slice(0, 12)} receipt=${fresh}\n`);
     expect(rows.some(row => String(row.why ?? '').startsWith('stale-overwrite'))).toBe(false);
 
     // A queued token that no ref and no local object names is not overwritten — and not retired: the next sweep measures again.
@@ -521,6 +643,6 @@ test('GREEN intake reports a title refusal that retires the scanned GREEN and ad
     rmSync(red, { recursive: true });
     writePregateReceipt(green, receipt, receipt);
     await intake.sweep();
-    expect(queue.snapshot()).toBe('7|p1 green-intake head=aaaaaaaaaaaa receipt=7-aaaaaaaaaaaa-worker\n');
+    expect(untimed(queue.snapshot())).toBe('7|p1 green-intake head=aaaaaaaaaaaa receipt=7-aaaaaaaaaaaa-worker\n');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

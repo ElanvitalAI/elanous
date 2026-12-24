@@ -87,6 +87,8 @@ ops:
 #   min_days 3     «day after day»: one bad day is a collision, not a coupling smell
 #   min_pairs 2    two different feature pairs — one long-lived pair is the train manager's serialize job, not a split
 #   max_cells_per_tick bounds the registrations of one tick (the rest come next tick · nothing is lost: the ledger keeps the heat)
+# The detached calculation took 346 s on 12-23; the loop heartbeat limit is not its runtime limit.
+worker_timeout_ms: 1800000
 hot_file_split:
   window_days: 7
   levels: [medium, strong]
@@ -97,6 +99,7 @@ hot_file_split:
   priority: P2
   max_cells_per_tick: 2
   max_pairs: 40        # pairs one heat row keeps. Without a bound one file carried 13,425 of them and one day (12-22) wrote 379 MB.
+  fold_bytes: 67108864 # compact the heat ledger above 64 MiB
 # HOT-FILE-SPLIT structure receipt (hot-split.ts splitStructureReceipt) — the proof a split cell's done criterion asks for:
 #   min_modules 2  «책임 단위 모듈 둘 이상»: one file left whole is not a split · the receipt also demands cycles 0
 split_receipt:

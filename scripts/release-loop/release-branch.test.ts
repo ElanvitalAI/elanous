@@ -262,7 +262,7 @@ test('RELEASE-BRANCH resume refuses a non-fast-forward tip, a run that is not fa
     for (const name of ['release-loop.yaml', 'recipes.yaml']) {
       copyFileSync(join(import.meta.dir, '../../graphs/release', name), join(commandRoot, 'graphs', 'release', name));
     }
-    const resumed = await resumeReleaseRun({ runId: 'r', from: 'gate', commandRoot }, { root, git, isAncestor: () => true,
+    const resumed = await resumeReleaseRun({ runId: 'r', from: 'gate', commandRoot }, { root, git, commandRootGit: git, isAncestor: () => true,
       graph: async (_path, options) => { graphs++; expect(options).toMatchObject({ resumeRunId: 'r', fromNodeId: 'gate', pinChildUniverse: true }); return { status: 'done', runId: 'r' } as never; } });
     expect(resumed.tip).toMatchObject({ changed: true, to: 'b'.repeat(40) });
     expect(graphs).toBe(1);
@@ -553,7 +553,7 @@ test('RELEASE-BRANCH: the real release graph, failed at gate and resumed after -
     expect(seen.map((item) => item.nodeId)).toContain('docs');
     expect(seen.map((item) => item.nodeId)).toContain('publish');
     // The final resumed tail includes the graph's publication and verification stages.
-    expect(resumed.state.path.slice(-20)).toEqual(['known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published',
+    expect(resumed.state.path.slice(-21)).toEqual(['known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'release-published-event', 'traffic-npm-published',
       'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done']);
     // Shadow publication on the real resume path: the three post-approval visits must dispatch three
     // distinct commands. The injected runner never publishes anything outside this temporary test universe.

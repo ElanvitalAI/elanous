@@ -10,6 +10,7 @@
  *   retry <id> --window <iso>            re-arm an exception window
  */
 import type { Command } from 'commander';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { availableParallelism, cpus, homedir, loadavg } from 'node:os';
@@ -52,7 +53,7 @@ export const TRIGGER_DECLARATION_DRIFT_LOG = 'trigger-declaration-drift';
 export const TRIGGER_REGISTER_SUMMARY = 'trigger-register-last.json';
 /** tmp → rename in the same directory (a reader sees the old or the new file, never a half-written one) · throws on failure. */
 function writeJsonAtomic(path: string, body: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
+  mkdirSync(dirname(path), { recursive: true, mode: 0o755 });
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(body)}\n`);
   renameSync(tmp, path);
@@ -81,7 +82,7 @@ function handle(action: () => Promise<void> | void): Promise<void> {
 export function opsHeaderRefusal(path: string, file: string): string | null {
   const kit = require('../kit/ops-work/index.js') as typeof import('../kit/ops-work/index.js');
   const { parse } = require('yaml') as typeof import('yaml');
-  const doc = parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+  const doc = readGraphFile(path) as Record<string, unknown>;
   if (!doc || doc.ops === undefined) return null;
   const actors = kit.liaisonActorKinds();
   if (!actors) return null;
@@ -133,6 +134,7 @@ export function triggerTickCommand(root: string, stateRoot: string, bun = proces
 }
 
 export interface TriggerCliDeps {
+  feedTransport?: import('./feed-watch.providers.js').FeedTransport;
   root?: string;
   stateRoot?: string;
   configDir?: string;
@@ -140,6 +142,8 @@ export interface TriggerCliDeps {
   runGraph?: TriggerTickDeps['runGraph'];
   postCard?: TriggerTickDeps['postCard'];
   now?: () => Date;
+  /** Offline devices for the scheduled product storyboard. */
+  productStoryboardDevices?: import('./scheduled-product-storyboard.js').ProductStoryboardDevices;
   probes?: ConditionProbes;
   /** Test seam for `loops.trigger.cutoverAfter`; default reads the user config (fail-soft). */
   cutoverAfterOverride?: () => number | undefined;
@@ -297,6 +301,8 @@ export function triggerRegistrationAnomalies(root: string, rows: readonly Pick<T
 
 export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string): TriggerTickDeps {
   const load = tickLoadPolicy(undefined, { stateRoot });
+  let cutoverRead = false;
+  let cutoverAfter: number | undefined;
   return {
     tickLimit: load.max,
     tickThink: {
@@ -312,7 +318,10 @@ export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string):
     now: deps.now ?? (() => new Date()),
     vars: { seatState: seatStateRoot(), stateRoot },
     probes: deps.probes ?? defaultConditionProbes(),
-    cutoverAfterOverride: (deps.cutoverAfterOverride ?? configCutoverAfter)(),
+    cutoverAfterOverride: () => {
+      if (!cutoverRead) { cutoverAfter = (deps.cutoverAfterOverride ?? configCutoverAfter)(); cutoverRead = true; }
+      return cutoverAfter;
+    },
     ...((): Pick<TriggerTickDeps, 'outcomes'> => {
       const outcomes = deps.outcomes ?? (process.env.NODE_ENV === 'test' ? undefined : liveOutcomes(stateRoot, seatStateRoot()));
       return outcomes ? { outcomes } : {};
@@ -341,7 +350,20 @@ export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string):
         return `msg#${posted.id}`;
       } finally { store.close(); }
     }),
-    ...(deps.postCard ? {} : { fileFailure: (e: Parameters<NonNullable<TriggerTickDeps['fileFailure']>>[0]): void => {
+    ...(deps.postCard ? {} : { answerCards: (cards: readonly string[]): string[] => {
+      const { openMsgStore } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
+      const store = openMsgStore(join(stateRoot, 'msg', 'messages.db'));
+      try {
+        return [...new Set(cards)].filter(card => {
+          try {
+            const id = Number(/^msg#(\d+)$/.exec(card)?.[1]); const letter = id ? store.getMessage(id) : null;
+            if (letter?.from !== 'GRAPH-TRIGGER') return false;
+            if (store.explicitAck(letter.to, id) !== 'done') store.ackMessage(letter.to, id, 'done');
+            return store.explicitAck(letter.to, id) === 'done';
+          } catch { return false; } // this one stays due; the others are still closed
+        });
+      } finally { store.close(); }
+    }, fileFailure: (e: Parameters<NonNullable<TriggerTickDeps['fileFailure']>>[0]): void => {
       const { recordFailure } = require('../kit/failure-inbox/index.js') as typeof import('../kit/failure-inbox/index.js');
       recordFailure(`Trigger ${e.graphId} fails every run: ${e.cause.split('\n')[0]}`, { kind: 'loop', ref: `trigger:${e.graphId}`, signature: 'trigger-health',
         by: e.owner, evidence: JSON.stringify({ since: e.firstAt, owner: e.owner, cause: e.cause }) }, stateRoot, Date.now());
@@ -1017,9 +1039,28 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
             if (mine?.isolated && !other) recordChild(db, opts.only, process.pid, selfStartIso(proc), at);
           } catch { /* the parent's record stands */ }
         }
-        const anomalies = triggerRegistrationAnomalies(tick.launcher?.root ?? pinRoot(root) ?? root, listTriggers(db));
+        const graphRoot = tick.launcher?.root ?? pinRoot(root) ?? root;
+        const anomalies = triggerRegistrationAnomalies(graphRoot, listTriggers(db));
         const began = Date.now();
         const events = await tickTriggers(db, tick, opts.only ? { only: opts.only } : {});
+        if (!opts.only && existsSync(join(root, 'graphs/policies/atelier-storyboard.yaml'))) {
+          try {
+            const { productPhotoFolder } = await import('./product-photo-trigger.js');
+            if (productPhotoFolder(join(root, 'graphs/policies/atelier-storyboard.yaml'))) {
+              if (deps.productStoryboardDevices) {
+                // Offline devices cannot cross a process boundary. The same worker lock still applies.
+                const { runProductStoryboardWorker } = await import('./scheduled-product-storyboard.js');
+                void runProductStoryboardWorker(root, stateRoot, { ...deps.productStoryboardDevices, now: deps.now })
+                  .catch(error => appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, productPhotoError: String(error) })}\n`, stateRoot));
+              } else {
+                // Waits only for the child to start, never for a film: the pass goes on to its heartbeat and slot refill.
+                await spawnTick(pinRoot(root) ?? root, stateRoot, ['product-storyboards']);
+              }
+            }
+          } catch (error) {
+            appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, productPhotoError: error instanceof Error ? error.message : String(error) })}\n`, stateRoot);
+          }
+        }
         // Retention after a full pass only (the lock holder is the one writer doing it) — a failed prune never fails the tick.
         let pruned: unknown;
         if (!opts.only) {
@@ -1028,20 +1069,43 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         }
         // TRIGGER-TICK-LOCK-SPIRAL: a full pass names a non-WAL registry (a long-lived reader blocked the switch) on its line.
         const journal = opts.only ? undefined : registryJournalMode(db);
-        appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, events, anomalies, ...(pruned ? { pruned } : {}), ...(journal && journal !== 'wal' ? { journal } : {}) })}\n`, stateRoot);
-        // only a full pass beats `trigger-tick` (a `--only` wake from a loop agent is not the registry tick — the outside clock
-        // src/loops/trigger-clock.ts and watchers-check read this beat as «the crontab tick runs»)
+        // Finish the regular tick before feed graph execution. Feed receipts and dispatch leases dedupe overlapping polls.
+        const report = { at, events, anomalies, ...(pruned ? { pruned } : {}), ...(journal && journal !== 'wal' ? { journal } : {}) };
+        appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify(report)}\n`, stateRoot);
         if (!opts.only) beatSafe({ name: 'trigger-tick', saw: events.length, everyMin: 2, last: at, ...(anomalies.length ? { err: `${anomalies.length} unregistered, stale or invalid trigger declaration(s)` } : {}) });
         if (!opts.only) {
           try { await refillSlots(db, tick, stateRoot, began); }
           catch (error) { appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at: new Date().toISOString(), refillError: error instanceof Error ? error.message : String(error) })}\n`, stateRoot); }
         }
-        await output({ at, events, anomalies }, !!opts.json);
+        if (lock?.acquired) lock.release();
+        let feedReport = {};
+        if (!opts.only && existsSync(join(graphRoot, 'graphs', 'feed-watches'))) {
+          try {
+            const { tickFeedWatches } = await import('./feed-watch.js');
+            const feeds = await tickFeedWatches({
+              graphRoot, registryRoot: stateRoot, stateRoot,
+              ...(deps.feedTransport ? { transport: deps.feedTransport } : {}),
+            });
+            feedReport = { feeds };
+          } catch (error) {
+            feedReport = { feedError: error instanceof Error ? error.message : String(error) };
+          }
+          appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, ...feedReport })}\n`, stateRoot);
+        }
+        await output({ at, events, anomalies, ...feedReport }, !!opts.json);
       } catch (error) {
         appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, error: error instanceof Error ? error.message : String(error) })}\n`, stateRoot);
         if (!opts.only) beatSafe({ name: 'trigger-tick', saw: 0, everyMin: 2, last: at, err: error instanceof Error ? error.message : String(error) });
         throw error;
       } finally { db.close(); if (lock?.acquired) lock.release(); }
+    }));
+  trigger.command('product-storyboards').description('Detached scheduled product storyboard worker')
+    .option('--state-root <dir>')
+    .action((opts: { stateRoot?: string }) => handle(async () => {
+      enterMailDoor('trigger-tick');
+      const { root, stateRoot } = roots(opts);
+      const { runProductStoryboardWorker } = await import('./scheduled-product-storyboard.js');
+      await runProductStoryboardWorker(root, stateRoot);
     }));
   trigger.command('run-launch <runId>').description('Detached runner of one launched trigger run (started by the tick · reports on the launch row)')
     .option('--state-root <dir>')

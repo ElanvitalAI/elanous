@@ -30,6 +30,11 @@
       "expect": "green",
       "greenSince": "2026-12-07 BRAIN-DOOR-FU",
       "reason": "Permanent remote capsules use the serving HQ relay. HQ and a dead relay preserve the existing draw with a placement reason."
+    },
+    "guardian/BRAIN-FAULT-IS-READ-FROM-THE-CALL": {
+      "expect": "green",
+      "greenSince": "2026-12-24 ACCOUNT-FAULT-FROM-THE-CALL",
+      "reason": "Only the answer of a brain call holds an account. A test name, a goal name or a body's own words hold nothing."
     }
   }
 }

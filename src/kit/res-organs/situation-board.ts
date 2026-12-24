@@ -265,6 +265,7 @@ export function situationBoard(input: BoardInput, p: BoardPolicy): Board {
   //    version behind the installed one = one blocked row (its ladder = the item's repair → OP) · no local source = «미측정» (line only)
   for (const d of p.dr) {
     const v = input.dr.find(x => x.id === d.id);
+    if (d.id === 'tailnet-name' && v?.status === 'unreachable' && input.seen['dr:tailnet-name:-']) seen['dr:tailnet-name:-'] = input.seen['dr:tailnet-name:-']!;
     if (!v || !v.at) continue;
     const a = ageOf(v.at, now);
     if (v.status === 'measured') {

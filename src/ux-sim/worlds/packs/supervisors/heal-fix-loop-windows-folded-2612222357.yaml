@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAL-FIX-LOOP-WINDOWS-FOLDED-2612222357
+    module: src/ux-sim/sim-world/supervisors/heal-fix-loop-windows-folded-2612222357.ts

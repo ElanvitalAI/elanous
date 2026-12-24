@@ -30,7 +30,8 @@ export interface CheckpointRow {
 }
 export interface CheckpointState {
   safety?: ReturnType<typeof import('../../worker/spot-park.js').spotSafety> & { lost_work: number; missing: string[] };
-  hosts: Record<string, { pulledAt: string; ok: boolean; refs?: number; why?: string }>;
+  /** `failed` pulls in a row since `since` · `stuck` = the page of runs names it now · `told` = the guardian has the letter about it */
+  hosts: Record<string, { pulledAt: string; ok: boolean; refs?: number; why?: string; failed?: number; since?: string; told?: boolean; stuck?: boolean }>;
   goals: Record<string, CheckpointRow>;
   missionCopies?: MissionCopies;
 }
@@ -110,13 +111,17 @@ export function checkpointPass(input: { ledger: LedgerView; state: CheckpointSta
         // what stayed on the server: every size by kind, and the names
         ...(left.length ? { left: leftNames(left), leftBytes: left.reduce<Record<string, number>>((n, x) => ({ ...n, [x.kind]: (n[x.kind] ?? 0) + x.bytes }), {}) } : {}) });
     }
+    const before = s.hosts[host];
     if (!r.ok) {
-      s.hosts[host] = { pulledAt: now.toISOString(), ok: false, why: r.detail.slice(0, 200) };
+      const row = before?.ok === false ? before : undefined;   // a row of failures goes on
+      s.hosts[host] = { pulledAt: now.toISOString(), ok: false, why: r.detail.slice(0, 200),
+        failed: (row?.failed ?? (row ? 1 : 0)) + 1, since: row?.since ?? row?.pulledAt ?? now.toISOString(), ...(row?.told ? { told: true } : {}) };
       failed.push(host);
       events.push({ kind: 'checkpoint-pull-failed', host, detail: r.detail.slice(0, 200) });
       continue;
     }
     s.hosts[host] = { pulledAt: now.toISOString(), ok: true, refs: r.refs.length };
+    if ((before?.failed ?? 0) >= p.tellAfterFailures) events.push({ kind: 'checkpoint-pull-back', host, failed: before!.failed, since: before!.since });
     pulled.push(host);
     // a ref the capsule dropped (its work went back to base) drops HQ's row too
     for (const [id, row] of Object.entries(s.goals)) if (row.host === host && !r.refs.some(x => x.goal === id)) { delete s.goals[id]; events.push({ kind: 'checkpoint-dropped', host, cell: id }); }
@@ -138,11 +143,20 @@ export function checkpointPass(input: { ledger: LedgerView; state: CheckpointSta
   return { pulled, failed, deferred, events };
 }
 
+/** CHECKPOINT-PULL-STUCK-TOLD: the servers whose saved work HQ could not read `tell_after_failures` times in a row (12-24: 63, 47 and 6 times on three
+ *  servers, and nobody knew). A server with no work left there has nothing to lose: its failures are forgotten. Placement does not read this. */
+export function stuckPulls(l: LedgerView, s: CheckpointState, p: Pick<SpotCheckpointPolicy['hq'], 'tellAfterFailures' | 'afterLostMin'>, now: Date): { host: string; failed: number; since: string; why: string; told: boolean }[] {
+  const working = new Set(Object.values(l.batches).filter(b => b.state === 'placed' || (b.state === 'lost' && minutesSince(now, b.lostAt) < p.afterLostMin)).map(b => b.host));
+  for (const [host, h] of Object.entries(s.hosts)) if (!h.ok && !working.has(host)) delete s.hosts[host];
+  return Object.entries(s.hosts).flatMap(([host, h]) => !h.ok && (h.failed ?? 0) >= p.tellAfterFailures ? [{ host, failed: h.failed!, since: h.since!, why: h.why ?? 'no reason given', told: h.told === true }] : []);
+}
+
 /** The checkpoint a re-placed goal resumes from: a host-fault re-place (cls infra) ⊕ a checkpoint taken on ANOTHER host. A goal
  *  promoted to a heavier body continues from the lighter body's work on any host, its own included · so does one whose body was cut. */
 export function resumeFor(s: CheckpointState, g: { readonly id: string; readonly cls?: string; readonly promotion?: unknown; readonly goesOn?: boolean }, host: string): CheckpointRow | null {
   const ck = s.goals[g.id];
-  if (ck && g.goesOn) return ck;
+  // A goal that stopped for earlier work goes on from its own files once that work is on main (graph-nodes.ts recordPrereqs).
+  if (ck && (g.goesOn || !g.cls && ck.reason?.startsWith('waits for '))) return ck;
   if (!ck || g.cls !== 'infra' || (ck.host === host && !g.promotion)) return null;
   return ck;
 }
@@ -223,7 +237,9 @@ function* fetchSteps(host: string, input: { policy: SpotCheckpointPolicy; storeA
   const repo = input.remoteRepo.replace(/^~\//, '');
   // The store borrows the HQ repository's objects, and by default git reads every ref there first (12-23: 87,298 refs, 7.5 s of a 20 s
   // limit on a quiet minute). main alone names enough history; the borrowed objects stay readable either way.
-  const f = yield ['-c', 'core.alternateRefsPrefixes=refs/heads/main', 'fetch', '-q', '--prune', input.url ? input.url(host) : `${host}:${repo}`, `+${input.policy.capsule.refPrefix}*:${ns}*`];
+  // CHECKPOINT-NAMES-LIVE-MAIN: origin/main is the one every fetch moves. HQ's own refs/heads/main had stood still for three days, so each new server sent those
+  // days again: 83,780 objects in 46 s, past this limit, started over every two minutes (12-23 and 12-24: 283 cut receives, 41 GB). Now 3,534 in 8 s.
+  const f = yield ['-c', 'core.alternateRefsPrefixes=refs/remotes/origin/main refs/heads/main', 'fetch', '-q', '--prune', input.url ? input.url(host) : `${host}:${repo}`, `+${input.policy.capsule.refPrefix}*:${ns}*`];
   if (f.status !== 0) return { ok: false, detail: why('fetch', f) };
   const list = yield ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(parent)%00%(contents)%00', ns];   // one call: a host can hold 100+ refs
   if (list.status !== 0) return { ok: false, detail: why('for-each-ref', list) };

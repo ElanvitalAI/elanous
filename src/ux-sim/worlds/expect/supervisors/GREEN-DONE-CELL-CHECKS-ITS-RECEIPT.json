@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-DONE-CELL-CHECKS-ITS-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real inbox sweep checks the done cell's receipt before closing."
+    }
+  }
+}

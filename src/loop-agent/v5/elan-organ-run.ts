@@ -4,9 +4,10 @@ import { join, resolve } from 'node:path';
 import type { Command } from 'commander';
 import { core, elanTemplateDir, REPO } from './elan-template-run.js';
 
-export async function selectLiveOrganGeneration(stateRoot: string, id: string, mission: { line?: string; resume?: boolean; supersedeStaleOnly?: boolean }, now: Date, stop: import('../../kit/elan-organ/store.js').OrganGenerationStop) {
+export async function selectLiveOrganGeneration(stateRoot: string, id: string, mission: { line?: string; resume?: boolean; supersedeStaleOnly?: boolean }, now: Date, stop: import('../../kit/elan-organ/store.js').OrganGenerationStop,
+  selectedOwner?: Omit<import('../../kit/elan-organ/tick.js').OrganGenerationOwner, 'runId'> & { runId?: string }) {
   const { selectOrganGeneration } = await import('../../kit/elan-organ/store.js');
-  return selectOrganGeneration(stateRoot, id, mission.resume === true || !mission.line, now, stop, undefined, mission.supersedeStaleOnly);
+  return selectOrganGeneration(stateRoot, id, mission.resume === true || !mission.line, now, stop, undefined, mission.supersedeStaleOnly, selectedOwner);
 }
 
 export function requestExpiredOrganStops(moves: readonly import('../../kit/elan-organ/tick.js').OrganMove[], request: (id: string, reason: string) => unknown): void {
@@ -283,6 +284,9 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   }
   const cwd = mission.context ? resolve(mission.context) : mission.stageRef ? mission.folder : (!unitsFile ? repo.root ?? undefined : undefined);
   const deps = await (ports.deps ?? liveOrganDeps)(spec, stateRoot, { ...(cwd ? { cwd } : {}), print: (l) => (json ? console.error : console.log)(l) });
+  const { processBirthId } = await import('../../self-dev/run-store.js');
+  const start = processBirthId(process.pid);
+  const owner = { pid: process.pid, host: hostname(), ...(start ? { start } : {}) };
   {
     const { confirmOrganSlotStopped, organOwnerGone, STALE_ORGAN_OWNER } = await import('../../kit/elan-organ/store.js');
     const { ledger } = await core(stateRoot, process.cwd());
@@ -299,7 +303,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
         }
         confirmOrganSlotStopped(slot, id, rows, (elan, why) => ledger.requestStop(elan, why), reason);
         deps.door.release(id, slot.id, slot.body ?? undefined);
-      });
+      }, { ...owner, ...(mission.stageRef ? { runId: mission.stageRef } : {}) });
       if (selected) (json ? console.error : console.log)(`${selected.seq} ${selected.type} — ${selected.say}`);
     } catch (e) { return fail(1, e instanceof Error ? e.message : String(e)); }
   }
@@ -311,9 +315,6 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   const { loadOrganRetryPolicy } = await import('../../kit/elan-organ/retry.js');
   const { stop: stopPolicy } = loadOrganRetryPolicy();
   const packFolder = organ.source.startsWith('plugin:') ? resolve(organ.dir, '../../../..') : undefined;
-  const { processBirthId } = await import('../../self-dev/run-store.js');
-  const start = processBirthId(process.pid);
-  const owner = { pid: process.pid, host: hostname(), ...(start ? { start } : {}) };
   const tracked: typeof deps = { ...deps, emit: mf.wrap(recordStartedUnits(stateRoot, id, heads, deps.emit)),
     ...(packFolder ? { start: async (req: import('../../kit/elan-organ/live.js').LiveElanRequest) => {
       const department = resolve(elanTemplateDir(req.template));

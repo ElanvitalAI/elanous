@@ -90,8 +90,46 @@ test('whole-repository promotion: the base baseline is read lazily with tsgo —
     });
   } finally { rmSync(cwd, { recursive: true, force: true }); }
   expect(calls).toEqual(['tsgo', 'tsgo', 'tsgo']);
-  expect(baselines).toEqual(['tsgo', 'tsgo', 'tsgo']);
+  expect(baselines).toEqual([]);   // BASE-ONLY-WHEN-RED: a head without an error needs no base
   expect(exits).toEqual([]);
+});
+
+// BASE-ONLY-WHEN-RED. `affected` = the small program of one changed file and its importers.
+function affected(answer: (compiler: 'tsgo' | 'tsc') => string, base = '') {
+  const cwd = tree(); const calls: string[] = []; const logs: string[] = []; const exits: number[] = [];
+  mkdirSync(join(cwd, 'src/other'), { recursive: true });
+  writeFileSync(join(cwd, 'src/other/far.ts'), 'export const far = 1;\n');
+  writeFileSync(join(cwd, 'tsconfig.gate.json'), JSON.stringify({ include: ['src/**/*.ts'] }));
+  try {
+    runGate({
+      cwd, env: {}, changedTsFiles: () => new Set(['src/model.ts']), requiredExportFields: () => [], literalUnionMembers: () => [],
+      resolveTscScript: () => '/fake/typescript/bin/tsc', tsgoScript: '/fake/native-preview/bin/tsgo',
+      readBaselineDiagnostics: (_base, command) => { calls.push(`base ${command.includes('/fake/native-preview/bin/tsgo') ? 'tsgo' : 'tsc'}`); return { diagnostics: base ? [{ file: base.split('(')[0]!, line: base, code: /TS\d+/.exec(base)?.[0] }] : [] } as never; },
+      runTscCmd: (command) => { const c = command.includes('/fake/native-preview/bin/tsgo') ? 'tsgo' : 'tsc'; calls.push(c); return { ran: true, out: answer(c) }; },
+      log: (m) => logs.push(m), warn: () => {}, error: () => {}, exit: ((code: number) => { exits.push(code); return undefined as never; }) as never,
+    });
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+  return { calls, exits, plan: logs.find((l) => l.includes('root-plan')) ?? '', said: logs.filter((l) => l.includes('tsgo 진단')) };
+}
+
+test('an error in a file this change does not touch: the fast check is the verdict, no tsc and no base (12-24: 15 minutes for two files)', () => {
+  const r = affected(() => "src/other/far.ts(1,14): error TS2322: Type 'number' is not assignable to type 'string'.\n");
+  expect(r.plan).toContain('"mode":"affected"');
+  expect(r.calls).toEqual(['tsgo', 'tsgo']);
+  expect(r.exits).toEqual([]);
+});
+
+test('an error only the fast check sees: tsc reads the head and finds none, so the base is not measured with tsc', () => {
+  const r = affected((c) => (c === 'tsgo' ? 'src/model.ts(1,7): error TS2871: This expression is always nullish.\n' : ''));
+  expect(r.calls.filter((c) => c === 'base tsc')).toEqual([]);
+  expect(r.exits).toEqual([]);
+  expect(r.said[0]).toContain('TS2871');
+});
+
+test('an error of this change stays red, and the base is measured then', () => {
+  const r = affected(() => "src/model.ts(1,14): error TS2322: Type 'number' is not assignable to type 'string'.\n");
+  expect(r.calls).toContain('base tsc');
+  expect(r.exits).toEqual([1]);
 });
 
 test('tsc-only error (tsgo misses it) → the gate passes on tsgo; the daily main full-tsc safety net is the catch', () => {

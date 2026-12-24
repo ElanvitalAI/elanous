@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREVIEW-WRITES-NOTHING": {
+      "expect": "green",
+      "reason": "A preview of either clean-up leaves the state folder as it was, and only a pass names a folder.",
+      "greenSince": "2026-12-24 PREVIEW-WRITES-NOTHING"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HOLD-SAYS-WHAT-IT-STOPS, module: src/ux-sim/sim-world/supervisors/HOLD-SAYS-WHAT-IT-STOPS.ts }

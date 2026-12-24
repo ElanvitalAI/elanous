@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-472647": {
+      "expect": "green",
+      "reason": "Synthetic mail intake retains the investigation and OP boundary once; the real registration door refuses a synthetic missing owner. This does not establish the historical HQ incident cause.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

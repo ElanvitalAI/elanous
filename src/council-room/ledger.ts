@@ -32,8 +32,18 @@ const isRow = (v: unknown): v is CouncilRow => {
 /** Rows in ledger order. A missing file is an empty ledger; a torn or foreign line is skipped, never repaired or invented. */
 export function readCouncilRows(path: string): CouncilRow[] {
   let text = '';
-  try { text = readFileSync(path, 'utf8'); } catch { return []; }
+  try { text = readFileSync(path, 'utf8'); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
   return text.split('\n').flatMap(line => {
-    try { const row: unknown = JSON.parse(line); return isRow(row) ? [row] : []; } catch { return []; }
+    try {
+      const row: unknown = JSON.parse(line);
+      if (row && typeof row === 'object' && typeof (row as Partial<CouncilRow>).speaker !== 'string') {
+        const unnamed = { ...row, speaker: '' };
+        return isRow(unnamed) ? [unnamed] : [];
+      }
+      return isRow(row) ? [row] : [];
+    } catch { return []; }
   });
 }

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DESKTOP-SCENARIO-DRIVER
+    module: src/ux-sim/sim-world/supervisors/desktop-scenario-driver.ts

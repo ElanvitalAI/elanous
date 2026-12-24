@@ -25,8 +25,8 @@ open_pr_snapshot:
   # 12-23 06:0x: 1,010 PRs were open and the copy ended at 1,000, so the ten oldest were in no reader's list. gh stops at the last page.
   list_limit: 3000            # gh pr list --limit (gh pages by 100 itself)
   files_batch: 25             # PRs per files GraphQL request (only heads the files cache has not seen)
-  # LAND-TICK-COMPLETES: merge state is an optional hint, one rotating batch per refresh. 12-22: 100 PRs with it took 9–10 s
-  # (GitHub's wall → HTTP 502), 50 took 2–6 s.
+  # LAND-TICK-COMPLETES: merge state is an optional hint, one batch per refresh, of the heads that are not in the synced refs (the refs answer the others,
+  # MARKS-STAY 12-24). 12-22: 100 PRs with it took 9–10 s (GitHub's wall → HTTP 502), 50 took 2–6 s.
   merge_batch: 50
   merge_timeout_sec: 15
   # WORK-NEXT-KNOWN-PR-COPY: right before a claim made on an old copy, the newest open PRs are read once. 12-23: 50 took 0.7 s;

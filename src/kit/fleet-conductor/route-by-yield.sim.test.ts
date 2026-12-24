@@ -5,13 +5,13 @@ import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodeHarvest, nodePlace, nodeReport, readLedger, runConductorNode, takesSlot, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
 
 // FLEET-ROUTE-MISSION-FIRST: exploration 0.05 → 1 goal in 20 takes the other path · forced_capsule false → a host with no mission
-// door (or a limited class) places nothing; `forced: true` is the revert (the old capsule fallback).
+// door (or missions HQ cannot hear) places nothing; `forced: true` is the revert (the old capsule fallback).
 const scenarios = [
   { name: 'local favors missions and explores capsules', spot: false, flip: false, silent: false, forced: false, wantMission: 95, wantCapsule: 5 },
   { name: 'spot without a mission door waits instead of a capsule', spot: true, flip: false, silent: false, forced: false, wantMission: 0, wantCapsule: 0 },
   { name: 'reverted: spot without a mission door uses capsules', spot: true, flip: false, silent: false, forced: true, wantMission: 0, wantCapsule: 100 },
   { name: 'inspector flips deteriorating mission yield', spot: false, flip: true, silent: false, forced: false, wantMission: 5, wantCapsule: 95 },
-  { name: 'inspector stops mission placement when replies pile up', spot: false, flip: false, silent: true, forced: false, wantMission: 0, wantCapsule: 0 },
+  { name: 'inspector stops mission placement on the host whose missions are silent', spot: false, flip: false, silent: true, forced: false, wantMission: 95, wantCapsule: 4 },
 ];
 
 for (const scene of scenarios) test(scene.name, async () => {
@@ -45,7 +45,7 @@ for (const scene of scenarios) test(scene.name, async () => {
     }
     if (scene.silent) for (let i = 0; i < policy.yield.maxSilentMissions; i++) {
       const id = `silent-${i}`;
-      batches[id] = { id, host: id, at: new Date(now.getTime() - policy.yield.noReplyMin * 60_000).toISOString(),
+      batches[id] = { id, host: 'host-0', at: new Date(now.getTime() - policy.yield.noReplyMin * 60_000).toISOString(),
         state: 'placed', account: null, goals: [], executionPath: 'mission', hostClass };
     }
     const hosts = Array.from({ length: 100 }, (_, i) => `host-${i}`);
@@ -73,7 +73,7 @@ for (const scene of scenarios) test(scene.name, async () => {
       const events = readFileSync(join(dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
       expect(events).toContainEqual(scene.flip
         ? expect.objectContaining({ kind: 'execution-preference', from: 'mission', path: 'capsule', hostClass: 'local' })
-        : expect.objectContaining({ kind: 'execution-inspector', limited: true, hostClass: 'local' }));
+        : expect.objectContaining({ kind: 'execution-inspector', limited: true, host: 'host-0' }));
     }
     const placed = Object.values(readLedger(d).goals).filter(g => g.status !== 'verified').length;
     expect(placed).toBe(scene.wantMission + scene.wantCapsule);

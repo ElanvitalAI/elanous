@@ -10,6 +10,11 @@
       "expect": "green",
       "reason": "A spot's own key opens one question about its own running goal and nothing else.",
       "greenSince": "2026-12-23 SPOT-ASKS-THE-DOCTOR"
+    },
+    "supervisors/BLOCKED-IN-OWN-WORDS-ASKS": {
+      "expect": "green",
+      "reason": "A subagent that ends with BLOCKED in its own words and undelivered work asks once and goes on.",
+      "greenSince": "2026-12-24 BLOCKED-IN-OWN-WORDS-ASKS"
     }
   }
 }

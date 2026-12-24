@@ -120,6 +120,7 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   # ── 연료관 · 열쇠지기 ──
   fuel_pace_min_window_min: 15   # minimum observation window for credit spend trend
   fuel_pace_trend_multiple: 2   # spend/hour limit relative to daily budget / 24
+  fuel_spend_unread_min: 15   # today's paid spend unread this long (balance and key both) = one incident; calls are not stopped
   fuel_pace_history_rows: 16   # recent llm-state rows the pace trend reads (one sample per observation)
   fuel_alert_every_min: 60   # one ≥ 90 % card per account per this window
   key_stale_days: 7   # a credential that has not refreshed this long (and expired) is stale
@@ -421,6 +422,13 @@ soul:   # 영혼 (lint requires it) — the pulse plan and the voice load it · 
 # for each; every graph names loop:guardian@1 back in its supervisors: (lint checks the pair). The KPI values are read by the
 # subs' kpi_rollup (patrol · post) from each graph's own goal file — one owner per outcome.
 supervises:
+  - { graph: browser-device-daily, file: triggers/browser-device-daily.yaml, kpis: [] }
+  - { graph: hq-backup-chain-full, file: triggers/hq-backup-chain-full.yaml, kpis: [] }
+  - { graph: hq-backup-chain-incr, file: triggers/hq-backup-chain-incr.yaml, kpis: [] }
+  - { graph: hq-backup-chain-status, file: triggers/hq-backup-chain-status.yaml, kpis: [] }
+  - { graph: hq-backup-chain-tail, file: triggers/hq-backup-chain-tail.yaml, kpis: [] }
+  - { graph: latest-refresh, file: triggers/latest-refresh.yaml, kpis: [] }
+  - { graph: member-signup-digest, file: triggers/member-signup-digest.yaml, kpis: [] }
   - { graph: rail-on-condition, kpis: [] }
   - { graph: spot-checkpoint, kpis: [] }
   - { graph: cos-capacity, file: ops/cos-capacity.yaml, kpis: [] } # Registers the COS inspector if absent.
@@ -454,6 +462,7 @@ supervises:
   - { graph: gh-budget-forecast, kpis: [subs_kpi_breached] }         # 연료(fuel) · GitHub API 예산 예측 고갈 (TRIGGER-PREDICATES-V2)
   - { graph: mirror-fresh-mismatch, kpis: [subs_kpi_breached] }      # 연료(fuel) · 미러 신선도
   # ── PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — remaining absent·mismatch consumers migrated off cron/launchd ──
+  - { graph: job-overrun-reaper-absent, kpis: [missing_heartbeats] } # Reaper heartbeat absence detector.
   - { graph: loop-status-notify-absent, kpis: [missing_heartbeats] } # 연방 맥박 · loop status --notify(승인 대기·MK)
   - { graph: feed-sync-absent, kpis: [subs_kpi_breached] }           # 연료(fuel) · feed-sync 부재 감시
   - { graph: queue-mirror-mismatch, kpis: [subs_kpi_breached] }      # 우체국(post) · queue-mirror 불일치 감시

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-REVISION-AFTER-DEVICE-EDIT": {
+      "expect": "green",
+      "reason": "A delayed save keeps the revision without overwriting another person's work",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

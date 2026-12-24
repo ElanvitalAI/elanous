@@ -332,6 +332,26 @@ function withoutReview(stateRoot: string, open: readonly OpenHead[] | null, land
   return new Set(open.filter(x => !x.draft && !gone.has(x.number) && !answered.has(`${x.number}@${x.head.slice(0, 12)}`)).map(x => `${x.number}@${x.head}`));
 }
 
+/** Judge sign events in the last hour, from the butler's decision ledger. A partial or broken ledger is not zero. */
+export function judgeSignsPerHour(stateRoot: string, nowMs: number): number | null {
+  const path = join(stateRoot, 'loop-agents/judge-butler/cases.jsonl');
+  try {
+    // Without the rotated history we cannot establish that this file covers the window.
+    if (existsSync(`${path}.1`)) return null;
+    const lines = readFileSync(path, 'utf8').split('\n').filter(line => line.trim());
+    if (!lines.length) return null;
+    let count = 0;
+    for (const line of lines) {
+      const row = JSON.parse(line);
+      if (!row || typeof row !== 'object' || typeof row.kind !== 'string' || typeof row.at !== 'string') return null;
+      const at = Date.parse(row.at);
+      if (!Number.isFinite(at)) return null;
+      if (row.kind === 'sign' && at > nowMs - HOUR && at <= nowMs) count++;
+    }
+    return count;
+  } catch { return null; }
+}
+
 export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy, base: DoctorBase): StageReadings {
   const desk = deskReadings(stateRoot, nowMs, p); const rv = reviewReadings(stateRoot, nowMs, p); const tr = trainReadings(stateRoot, nowMs, p, base.output);
   const tail = handTail(stateRoot, nowMs, p);
@@ -345,7 +365,6 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
     } catch { /* missing sample */ }
   };
   const slots = fresh('loop-agents/guardian/stage-slots.json')?.stages;
-  const judge = fresh('loop-agents/judge-butler/last-tick.json');
   const lanes = fresh('gate-desk/last-scale.json')?.lanes;
   const lane = Array.isArray(lanes) ? lanes.find(l => l?.lane === 'pregate' && !l.jobKind)
     ?? lanes.find(l => l?.lane === 'pregate' && l.jobKind === p.sources.pregateKind) : null;
@@ -356,8 +375,12 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
       const kinds = loadRailPolicy().policy?.installKinds;
       const rows = projectRail(readRailRows(stateRoot)).entries.filter(e => kinds?.includes(e.kind) && Date.parse(e.requestedAt) <= nowMs);
       if (!rows.length) return;
-      const waits = rows.filter(e => e.outcome === 'open').map(e => (nowMs - Date.parse(e.requestedAt)) / MIN).filter(m => m <= p.board.railOpenMaxMin);
-      return { waits, queue: waits.length, throughput: rows.filter(e => e.outcome === 'ok' && e.endedAt && Date.parse(e.endedAt) >= nowMs - HOUR && Date.parse(e.endedAt) <= nowMs).length };
+      const open = rows.filter(e => e.outcome === 'open');
+      const unknown = open.filter(e => nowMs - Date.parse(e.requestedAt) >= p.board.railOpenMaxMin * MIN ||
+        rows.some(later => later.kind === e.kind && later.requestedAt > e.requestedAt && later.endedAt && Date.parse(later.endedAt) <= nowMs));
+      const dead = new Set(unknown.map(e => e.id));
+      const waits = open.filter(e => !dead.has(e.id)).map(e => (nowMs - Date.parse(e.requestedAt)) / MIN);
+      return { waits, queue: waits.length, endUnknown: unknown.length, throughput: rows.filter(e => e.outcome === 'ok' && e.endedAt && Date.parse(e.endedAt) >= nowMs - HOUR && Date.parse(e.endedAt) <= nowMs).length };
     } catch { return; }
   })();
   const signals = tailSince(join(stateRoot, 'loop-agents/guardian/stage-signals.jsonl'), p.sources.deskTailBytes, nowMs - HOUR);
@@ -389,7 +412,7 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
         waits: review.waits ?? [...(rv.queued?.values() ?? [])].map(t => (nowMs - t) / MIN) },
       pregate: { running: n(lane?.running), waits: desk.waits },
       judge: { queue: evidence?.wholeQueue, waits: evidence?.waitMinutes,
-        room: evidence?.cap, throughput: n(judge?.kpi?.greensLastHour), median: evidence?.waitP50Min,
+        room: evidence?.cap, throughput: judgeSignsPerHour(stateRoot, nowMs), median: evidence?.waitP50Min,
         hourlyTarget: (require('../stage-slots/live.js') as typeof import('../stage-slots/live.js')).liveThroughputTargets().greensPerHour },
       train: land, land, 'rail-install': rail,
     },
@@ -402,6 +425,7 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
     reviewRequestsPerHour: rv.requestsPerHour, reviewResultsPerHour: rv.resultsPerHour,
     trainTakenPerHour: tr.takenPerHour, trainQueue: base.trainQueue ?? land.queue,
     landsPerHour: base.output ? tr.main : (base.landsSource ? base.landsPerHour : base.landsPerHour ?? tr.landedPerHour),
+    systemLandsPerHour: tr.landedPerHour,
     ...reviewQueue(rv, tr, nowMs, base, unread),
     pregateOldestMin: desk.oldestMin, ...(base.refusalTop ? { refusalTop: base.refusalTop } : {}),
     window: { taken: tr.taken, landed: tr.landed, reviewResults: rv.results, reviewPassed: rv.passed, reviewRework: rv.rework, pregateDone: desk.done, pregateGreen: desk.green,

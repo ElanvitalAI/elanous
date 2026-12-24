@@ -32,7 +32,8 @@ import { McpAppBlock } from './blocks/McpAppBlock';
 import { CreativeWidgetCard } from './blocks/CreativeWidgetCard';
 import { AppCardWidget } from './blocks/AppCardWidget';
 import { ScheduleCard } from './blocks/ScheduleCard';
-import { WeaveDraftCard } from './blocks/WeaveDraftCard';
+import { FeatureCard } from './blocks/FeatureCard';
+import { WeaveCardChoice, WeaveDraftCard } from './blocks/WeaveDraftCard';
 import { ImageGallery, type GalleryImage } from './blocks/ImageGallery';
 import { SheetWidget } from './blocks/SheetWidget';
 import { FoundValuesCard } from './blocks/FoundValues';
@@ -43,11 +44,15 @@ import { chatLinkHref, parseDecisionBlock, projectFileSrc, pdfHref, sheetSourceO
 import { isDesktopUserAgent } from '@/lib/desktop-menu-tree';
 import { InlineDecisionCard } from './blocks/InlineDecisionCard';
 import { PdfCard } from './blocks/PdfCard';
+import { AnswerPage, wholePage } from './blocks/ChatPageCard';
 import { HtmlArtifactCard } from './blocks/HtmlArtifactCard';
 import { paragraphHtmlHref } from '@/lib/html-artifact';
 import { browserWidget, durationWords, workedForMs } from '@/lib/browser-activity';
 import { BrowserWidget } from './BrowserWidget';
 import { terminalWidget } from '@/lib/terminal-activity';
+import { useKorean, useWords } from '@/lib/screen-words';
+import { answerFailureWords } from '@/lib/answer-failure';
+import { TOOL_FAILURE_WORDS } from '../../../../../src/acp/tool-outcome';
 import { TerminalRunWidget } from './blocks/TerminalRunWidget';
 
 // 근거 URL 인용은 새 탭으로 연다 — 같은 탭 이동이면 bare 웹채팅(대화 상태 메모리뿐)이 사라진다.
@@ -94,7 +99,17 @@ function RichPre({ children }: { children?: ReactNode }) {
   }
   const source = sheetSourceOfLanguage(language);
   if (source) return <SheetWidget text={extractText(children)} source={source} />;
+  const page = wholePage(language, extractText(children));
+  if (page) return <AnswerPage html={page} drawn={language === 'html-page'} code={<CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>} />;
+  if (language === 'html-page') return <PageBeingWritten>{children}</PageBeingWritten>;
   return <CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>;
+}
+/** A page still arriving (or cut off): never half a page, only its code. */
+function PageBeingWritten({ children }: { children?: ReactNode }) {
+  const t = useWords();
+  return <details data-elanous-chat-page-writing className="not-prose my-2 rounded-lg border border-border px-3 py-2 text-xs">
+    <summary className="cursor-pointer text-muted-foreground">{t('The page is being written. It shows here when all of it is there.')}</summary>
+    <CollapsibleCodeBlock>{children}</CollapsibleCodeBlock></details>;
 }
 /** DESKTOP-CHAT-RICH-WIDGETS — a markdown picture opens in the same viewer as a tool's picture. */
 function MarkdownImage({ src, alt }: { src?: string | Blob; alt?: string }) {
@@ -131,7 +146,8 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
 const MARKDOWN_COMPONENTS = { pre: RichPre, a: MarkdownLink, img: MarkdownImage, p: RichParagraph, table: MarkdownTable };
 // User-supplied card fences are source, not trusted assistant card output.
 function UserPre({ children }: { children?: ReactNode }) {
-  return extractLanguage(children) === 'chat-card' ? <pre>{children}</pre> : <RichPre>{children}</RichPre>;
+  const language = extractLanguage(children);
+  return language === 'chat-card' || language === 'html-page' || wholePage(language, extractText(children)) ? <pre>{children}</pre> : <RichPre>{children}</RichPre>;
 }
 const USER_MARKDOWN_COMPONENTS = { ...MARKDOWN_COMPONENTS, pre: UserPre };
 function CanvasWidgetPre({ children }: { children?: ReactNode }) {
@@ -154,6 +170,8 @@ interface Props {
   message: ChatMessageT;
   mobileSimple?: boolean;
   minimal?: boolean;
+  onWeaveDraft?: (choice: import('../../../../../src/graph-v2/author/chat-weave-types').WeaveCardChoice, draft: import('../../../../../src/graph-v2/author/chat-weave-types').WeaveDraftCard) => void;
+  onContinue?: () => void;
 }
 
 function SourcesUsedLine({ usage }: { usage: SourceUsage }) {
@@ -276,6 +294,7 @@ function ToolPill({
   mobileSimple?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const t = useWords();
   const icon =
     block.status === 'running' ? '⋯' : block.status === 'done' ? '✓' : '✗';
   const tone =
@@ -312,6 +331,7 @@ function ToolPill({
       >
         <span aria-hidden="true">{icon}</span>
         <span className="font-semibold">{block.name}</span>
+        {block.status === 'error' && <span data-elanous-tool-failure>{t(TOOL_FAILURE_WORDS[block.failure ?? 'failed'])}</span>}
         {block.summary && (
           <span className="ml-1 truncate text-muted-foreground">
             {block.summary}
@@ -341,7 +361,7 @@ function ToolPill({
 /** Phase B-2/B-3 (PWA chat streaming · 2026-05-06) — multimodal block
  *  renderer. text → markdown; image → inline `<img>`; tool_use →
  *  status pill with optional args expand. */
-function BlocksBody({ blocks, showCards, mobileSimple = false, previewDiff = false }: { blocks: ChatBlock[]; showCards: boolean; mobileSimple?: boolean; previewDiff?: boolean }) {
+function BlocksBody({ blocks, showCards, mobileSimple = false, previewDiff = false, onWeaveDraft }: { blocks: ChatBlock[]; showCards: boolean; mobileSimple?: boolean; previewDiff?: boolean; onWeaveDraft?: Props['onWeaveDraft'] }) {
   // DESKTOP-CHAT-RICH-WIDGETS — pictures next to each other become one gallery (thumbnail grid · click = full view).
   const galleryAt = new Map<number, GalleryImage[]>();
   const inGallery = new Set<number>();
@@ -374,9 +394,11 @@ function BlocksBody({ blocks, showCards, mobileSimple = false, previewDiff = fal
         if (block.kind === 'creative_widget') return <CreativeWidgetCard key={block.id} id={block.id} />;
         if (block.kind === 'found_values') return <FoundValuesCard key={`found-${block.toolId}`} found={block.found} />;
         if (block.kind === 'app_card') return <AppCardWidget key={`app-${block.app.id}`} app={block.app} />;
+        if (block.kind === 'feature') return <FeatureCard key={`feature-${block.toolId}`} card={block.card} />;
         if (block.kind === 'schedule') return <ScheduleCard key={`schedule-${block.proposal.id}`} initial={block.proposal} />;
         if (block.kind === 'output_card') return <OutputCardView key={`output-card-${block.card.ref.run}`} card={block.card} />;
         if (block.kind === 'weave_draft') return <WeaveDraftCard key={`weave-${block.draft.draftId}`} initial={block.draft} />;
+        if (block.kind === 'weave_card_choice') return <WeaveCardChoice key={`weave-choice-${idx}`} choice={block.choice} onDraft={onWeaveDraft ? draft => onWeaveDraft(block.choice, draft) : undefined} />;
         if (block.kind === 'weave_draft_error') return <p key={`weave-error-${idx}`} data-elanous-weave-draft-card role="alert" className="my-2 rounded-lg border border-destructive p-3 text-sm text-destructive">{block.reason}</p>;
         if (block.kind === 'schedule_error') return <p key={`schedule-error-${idx}`} data-elanous-schedule-card role="alert" className="my-2 rounded-lg border border-destructive p-3 text-sm text-destructive">Schedule not proposed: {block.reason}</p>;
         if (block.kind === 'sheet') {
@@ -454,16 +476,19 @@ function BlocksBody({ blocks, showCards, mobileSimple = false, previewDiff = fal
  * Display only — the blocks, the transcript and the TUI renderer are untouched.
  */
 function StepsSummary({ steps, running, streaming, workedMs = null }: { steps: number; running?: string; streaming: boolean; workedMs?: number | null }) {
+  const t = useWords();
+  const korean = useKorean();
+  const stepWords = t(steps === 1 ? '{count} step' : '{count} steps', { count: steps });
   // DESKTOP-DIRECTOR-CHAT quiet chat — while the turn runs: one calm phase line (a soft pulse that stops under «reduce
   // motion»), no tool names; the steps stay folded until the person opens them.
   if (streaming) return <span data-elanous-quiet-progress role="status" aria-live="polite"
-    className="animate-pulse motion-reduce:animate-none">{`${phaseWords(running)}…`}{steps > 0 && <span className="ml-1 text-muted-foreground/70">{`· ${steps} ${steps === 1 ? 'step' : 'steps'}`}</span>}</span>;
-  if (steps === 0) return <>Details</>;
+    className="animate-pulse motion-reduce:animate-none">{`${t(phaseWords(running))}…`}{steps > 0 && <span className="ml-1 text-muted-foreground/70">{`· ${stepWords}`}</span>}</span>;
+  if (steps === 0) return <>{t('Details')}</>;
   // DESKTOP-SIMPLE-MODE — a finished turn reads «Worked for 57s · 3 steps ▸» (the steps unfold below).
   return <>
     <span aria-hidden="true" className={cn('mr-1 inline-block', !streaming && 'transition-transform group-open:rotate-90')}>{streaming ? '⋯' : '▸'}</span>
-    {!streaming && workedMs !== null && <span data-elanous-worked-for>{`Worked for ${durationWords(workedMs)} · `}</span>}
-    {`${steps} ${steps === 1 ? 'step' : 'steps'}`}
+    {!streaming && workedMs !== null && <span data-elanous-worked-for>{`${t('Worked for {time}', { time: durationWords(workedMs, korean) })} · `}</span>}
+    {stepWords}
     {running && <span className="ml-1 text-muted-foreground/80">· {running}</span>}
   </>;
 }
@@ -481,7 +506,9 @@ function withoutBrowserCalls(blocks: ChatBlock[], browser: ReturnType<typeof bro
 }
 
 /** Keep the transcript intact while showing only speech, final prose, and result surfaces. */
-function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT; mobileSimple: boolean }) {
+function MinimalAssistantBody({ message, mobileSimple, onWeaveDraft }: { message: ChatMessageT; mobileSimple: boolean; onWeaveDraft?: Props['onWeaveDraft'] }) {
+  const t = useWords();
+  const korean = useKorean();
   const blocks = message.blocks ?? [];
   const completed = !message.streaming && !message.incomplete;
   // WEB-CHAT-ONE-SESSION-STABLE: while the answer streams, the text after the last tool call is shown as it is written
@@ -490,19 +517,21 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   // Only when the runtime says where the current segment starts (the ACP path, from the first delta): the SSE fallback
   // does not know whether text is narration before a tool call, so it keeps its streaming text folded as before.
   const liveKnown = !!message.streaming && message.finalTextStart !== undefined;
-  const split = completed || liveKnown;
+  // The answer ended while it was being read (the person stopped it, or the connection was cut): what was written stays on the screen.
+  const stoppedKnown = !!message.incomplete && message.finalTextStart !== undefined;
+  const split = completed || liveKnown || stoppedKnown;
   // DESKTOP-DIRECTOR-CHAT quiet chat — a reloaded answer carries its tool calls as `🔧 <name>` lines: fold them like a live turn.
   const persisted = completed && message.finalTextStart === undefined && !blocks.some((block) => block.kind === 'tool_use')
     ? foldPersistedToolMarkers(message.text) : null;
-  const finalText = persisted ? persisted.final : split ? message.text.slice(message.finalTextStart ?? 0) : '';
+  const finalText = message.halfAnswer ? message.text : persisted ? persisted.final : split ? message.text.slice(message.finalTextStart ?? 0) : '';
   const priorText = persisted ? persisted.prior : split ? message.text.slice(0, message.finalTextStart ?? 0) : message.text;
   // DESKTOP-HTML-WIDGET-INLINE-RENDER — an HTML report (and a PDF) a tool made is a result surface: it shows right under the
   // answer, never folded (it used to fall in neither list and vanish from the chat).
   const visible = blocks.filter((block) =>
     block.kind === 'html' || block.kind === 'pdf' || block.kind === 'organ_run' || block.kind === 'harness_ask' || block.kind === 'image' || block.kind === 'mcp_app' || block.kind === 'deploy_result'
-    || block.kind === 'tool_diff' || block.kind === 'citation' || block.kind === 'sheet' || block.kind === 'workbook' || block.kind === 'found_values' || block.kind === 'creative_widget' || block.kind === 'app_card' || block.kind === 'schedule' || block.kind === 'schedule_error' || block.kind === 'weave_draft' || block.kind === 'weave_draft_error' || block.kind === 'output_card',
+    || block.kind === 'tool_diff' || block.kind === 'citation' || block.kind === 'sheet' || block.kind === 'workbook' || block.kind === 'found_values' || block.kind === 'creative_widget' || block.kind === 'app_card' || block.kind === 'schedule' || block.kind === 'feature' || block.kind === 'schedule_error' || block.kind === 'weave_draft' || block.kind === 'weave_card_choice' || block.kind === 'weave_draft_error' || block.kind === 'output_card',
   );
-  const browser = browserWidget(blocks, !!message.streaming, Date.now());
+  const browser = browserWidget(blocks, !!message.streaming, Date.now(), t);
   const details = withoutBrowserCalls(blocks, browser);
   const hidden = details.filter((block) =>
     block.kind === 'tool_use' || block.kind === 'agent_thinking' || block.kind === 'agent_status'
@@ -527,34 +556,40 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
     .filter((block): block is Extract<ChatBlock, { kind: 'text' }> => block.kind === 'text' && block.text !== message.text)
     .map((block) => extractElanousCards(block.text).text)
     .filter((text) => text.trim().length > 0);
-  const hasDetails = (completed && !!browser) || hidden.length > 0 || priorText.trim().length > 0 || hiddenResultText.length > 0 || !!message.incomplete
+  const hasDetails = (completed && !!browser) || hidden.length > 0 || priorText.trim().length > 0 || hiddenResultText.length > 0
     || (persisted?.steps ?? 0) > 0;
   const toolSteps = blocks.filter((block): block is Extract<ChatBlock, { kind: 'tool_use' }> => block.kind === 'tool_use');
   const stepCount = toolSteps.length || persisted?.steps || 0;
   const running = message.streaming ? toolSteps.filter((block) => block.status === 'running').at(-1)?.name : undefined;
   const terminal = terminalWidget(blocks);
+  // Something of the answer is on the screen and nobody stopped it: say at its end that it was cut off.
+  const byPerson = message.meta?.stopReason === 'aborted' || message.meta?.stopReason === 'cancelled';
+  const cutOff = stoppedKnown && !message.halfAnswer && !!finalText.trim() && !byPerson;
   // CUSTOMER-A-WORKED-FOR (예행 3 D13) — a live turn carries its start; `timestamp` is then its end.
   const workedMs = completed ? (message.turnStartedAt !== undefined
     ? workedForMs(blocks, message.turnStartedAt, message.timestamp) : workedForMs(blocks, message.timestamp)) : null;
-  if (!finalText.trim() && visible.length === 0 && cards.length === 0 && !hasDetails && !terminal && !browser) return null;
+  // CHAT-FAILED-ANSWER-SAYS-WHY — why it failed and what to do, in the person's words. A half answer says it only when the reason is known.
+  const why = message.incomplete && !byPerson && (!(cutOff || message.halfAnswer) || message.meta?.failure) ? answerFailureWords(message.meta?.failure, korean) : null;
+  if (!finalText.trim() && visible.length === 0 && cards.length === 0 && !hasDetails && !terminal && !browser && !message.incomplete) return null;
   return (
     <div className="flex flex-col gap-2">
-      {message.incomplete && <span role="status" className="text-xs text-muted-foreground">
-        {message.meta?.stopReason === 'aborted' ? '응답 중단됨' : '응답 오류'}
+      {message.incomplete && !cutOff && !message.halfAnswer && <span role="status" className="text-xs text-muted-foreground">
+        {byPerson ? t('Answer stopped') : t('Answer failed')}
       </span>}
       {browser && <BrowserWidget data={browser} streaming={!!message.streaming} />}
       {terminal && <TerminalRunWidget key={terminal.sessionId} data={terminal} />}
       {finalText.trim() && <CardTextBody text={finalText} showCards />}
-      {visible.length > 0 && <BlocksBody blocks={visible} showCards mobileSimple={mobileSimple} previewDiff />}
+      {cutOff && <span role="status" className="text-xs text-muted-foreground">{t('The answer was cut off')}</span>}
+      {why && <p data-answer-failure={message.meta?.failure ?? 'unknown'} className="text-sm">{why}</p>}
+      {visible.length > 0 && <BlocksBody blocks={visible} showCards mobileSimple={mobileSimple} previewDiff onWeaveDraft={onWeaveDraft} />}
       {cards.map((card, index) => <ElanousCard key={`stream-card-${index}`} card={card} />)}
       {hasDetails && <details className="group text-xs text-muted-foreground" data-elanous-minimal-details
         {...(stepCount > 0 ? { 'data-elanous-steps-capsule': '', 'data-elanous-step-count': String(stepCount) } : {})}>
         <summary className={cn('cursor-pointer select-none', stepCount > 0
           && 'inline-flex w-fit list-none items-center rounded-full border border-border bg-muted/40 px-2 py-0.5 [&::-webkit-details-marker]:hidden')}>
-          {browser?.live ? 'Details' : <StepsSummary steps={stepCount} {...(running ? { running } : {})} streaming={!!message.streaming} workedMs={workedMs} />}
+          {browser?.live ? t('Details') : <StepsSummary steps={stepCount} {...(running ? { running } : {})} streaming={!!message.streaming} workedMs={workedMs} />}
         </summary>
         <div className="mt-2 flex flex-col gap-2">
-          {message.incomplete && message.meta?.stopReason && <p>{message.meta.stopReason}</p>}
           {/* In the steps capsule the steps come first, in order; interim text, plan and status follow. */}
           {browser?.steps.map(step => <span key={step.id}>{step.text}</span>)}
           {details.map((block, index) => {
@@ -579,7 +614,19 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   );
 }
 
-export function ChatMessageView({ message, mobileSimple = false, minimal = false }: Props) {
+/** The ordinary view's line under an answer that did not finish: stopped by the person, or why it failed and what to do. */
+function HowItEnded({ message }: { message: ChatMessageT }) {
+  const t = useWords();
+  const korean = useKorean();
+  const byPerson = message.meta?.stopReason === 'aborted' || message.meta?.stopReason === 'cancelled';
+  return <div className="mt-1 flex flex-col gap-1">
+    <span role="status" className="text-xs text-muted-foreground">{t(message.halfAnswer ? 'Stopped here' : byPerson ? 'Answer stopped' : 'Answer failed')}</span>
+    {!byPerson && (!message.halfAnswer || message.meta?.failure) && <p data-answer-failure={message.meta?.failure ?? 'unknown'}>{answerFailureWords(message.meta?.failure, korean)}</p>}
+  </div>;
+}
+
+export function ChatMessageView({ message, mobileSimple = false, minimal = false, onWeaveDraft, onContinue }: Props) {
+  const t = useWords();
   const isUser = message.role === 'user';
   const isMeta = message.role === 'meta';
   const isSystem = message.role === 'system';
@@ -590,7 +637,7 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
       {message.blocks?.some((block) => block.kind === 'harness_ask') &&
         <BlocksBody blocks={message.blocks.filter((block) => block.kind === 'harness_ask')} showCards={false} mobileSimple={mobileSimple} />}
       <details className="text-xs text-muted-foreground" data-elanous-minimal-details>
-        <summary className="cursor-pointer select-none">Details</summary>
+        <summary className="cursor-pointer select-none">{t('Details')}</summary>
         <pre className="mt-1 whitespace-pre-wrap font-mono">{message.text}</pre>
       </details>
     </div>;
@@ -611,7 +658,7 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
   if (isSystem) {
     if (minimal && message.meta?.systemLevel !== 'error') return <div className="px-4 py-1">
       <details className="text-xs text-muted-foreground" data-elanous-minimal-details>
-        <summary className="cursor-pointer select-none">Details</summary>
+        <summary className="cursor-pointer select-none">{t('Details')}</summary>
         <pre className="mt-1 whitespace-pre-wrap font-mono">{message.text}</pre>
       </details>
     </div>;
@@ -654,13 +701,15 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
       {/* Assistant text sits on the page, unboxed (DESKTOP-THEME-BRAND-POLISH). */}
       {/* DESKTOP-HTML-WIDGET-INLINE-RENDER W2 — a message carrying an HTML report spans the chat (globals.css · data-elanous-message-body). */}
       <div data-elanous-message-body="" className="w-full max-w-3xl text-sm text-foreground">
-        <MinimalAssistantBody message={message} mobileSimple={mobileSimple} />
+        {message.halfAnswer && <span role="status">{t('Stopped here')}</span>}
+        <MinimalAssistantBody message={message.halfAnswer && message.text === 'Try again' ? { ...message, text: t('Try again') } : message} mobileSimple={mobileSimple} onWeaveDraft={onWeaveDraft} />
+        {message.halfAnswer && onContinue && <button type="button" onClick={onContinue} className="rounded border px-2 py-1">{t('Go on')}</button>}
         {message.sourceUsage && !message.streaming && !message.incomplete && <SourcesUsedLine usage={message.sourceUsage} />}
       </div>
     </div>;
   }
 
-  const browser = !isUser ? browserWidget(message.blocks ?? [], !!message.streaming, Date.now()) : null;
+  const browser = !isUser ? browserWidget(message.blocks ?? [], !!message.streaming, Date.now(), t) : null;
   const terminal = !isUser ? terminalWidget(message.blocks ?? []) : null;
   return (
     <div className={cn('flex gap-3 px-4 py-3', isUser ? 'justify-end' : 'justify-start')} data-elanous-message={message.role} data-elanous-streaming={message.streaming ? 'true' : 'false'} data-elanous-incomplete={message.incomplete ? 'true' : 'false'}>
@@ -676,8 +725,9 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
         {terminal && <TerminalRunWidget key={terminal.sessionId} data={terminal} />}
         {browser && <BrowserWidget data={browser} streaming={!!message.streaming} />}
         {useBlocks
-          ? <BlocksBody blocks={withoutBrowserCalls(message.blocks!, browser)} showCards={!isUser} mobileSimple={mobileSimple} />
+          ? <BlocksBody blocks={withoutBrowserCalls(message.blocks!, browser)} showCards={!isUser} mobileSimple={mobileSimple} onWeaveDraft={onWeaveDraft} />
           : <CardTextBody text={message.text} showCards={!isUser} />}
+        {!isUser && message.incomplete && <HowItEnded message={message} />}
         {!isUser && message.sourceUsage && !message.streaming && !message.incomplete && <SourcesUsedLine usage={message.sourceUsage} />}
         <div className="mt-1 flex items-center gap-2 text-[10px] text-muted-foreground/80">
           <span>{time}</span>
@@ -697,7 +747,7 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
               {message.meta.model ? ` · ${message.meta.model}` : ''}
             </span>
           )}
-          {message.meta?.stopReason && <span>· {message.meta.stopReason}</span>}
+          {message.meta?.stopReason && !message.incomplete && <span>· {message.meta.stopReason}</span>}
         </div>
       </div>
     </div>

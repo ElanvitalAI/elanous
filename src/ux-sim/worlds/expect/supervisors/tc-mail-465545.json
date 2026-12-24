@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-465545": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Controlled detect policy ENOENT reproduction and present-day ownership; historical incident remains unproven."
+    }
+  }
+}

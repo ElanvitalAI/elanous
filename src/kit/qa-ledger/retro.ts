@@ -34,6 +34,8 @@ export interface QaPattern {
 
 export interface QaKpi {
   readonly questions: number;
+  /** Hand questions only; null when the hand source could not be read. */
+  readonly handQuestions: number | null;
   readonly lands: number | null;
   readonly questionsPerLand: number | null;
   readonly waitP50: number | null;
@@ -103,8 +105,10 @@ export function patternsOf(rows: readonly QaRow[]): QaPattern[] {
 export function kpiOf(ledger: QaLedger, lands: number | null, promotedRules: number): QaKpi {
   const rows = ledger.rows; const n = rows.length;
   const un = rows.filter(r => r.unanswered).length; const cw = rows.filter(r => r.closedWithout).length;
+  const handSource = ledger.sources.find(s => s.source === 'hand');
+  const handQuestions = !handSource || handSource.error ? null : rows.filter(r => r.source === 'hand').length;
   return {
-    questions: n, lands, questionsPerLand: lands && lands > 0 ? Math.round((n / lands) * 10) / 10 : null,
+    questions: n, handQuestions, lands, questionsPerLand: handQuestions !== null && lands !== null && Number.isFinite(lands) && lands > 0 ? Math.round((handQuestions / lands) * 10) / 10 : null,
     waitP50: p50(rows.flatMap(r => r.waitMin === null ? [] : [r.waitMin])),
     unansweredShare: n ? un / n : null, noAnswerShare: n ? (un + cw) / n : null, promotedRules,
   };
@@ -185,7 +189,7 @@ export function meetingOf(input: { kpi: QaKpi; breaches: readonly string[]; pats
   const cosAns = pats.reduce((s, x) => s + x.answerers.filter(([by]) => input.cos.includes(by)).reduce((a, [, v]) => a + v, 0), 0);
   const seatAns = pats.reduce((s, x) => s + x.answerers.filter(([by]) => !input.cos.includes(by)).reduce((a, [, v]) => a + v, 0), 0);
   return [
-    `① KPI — 질문 ${kpi.questions} · 질문/착지 ${kpi.questionsPerLand ?? '모름'} · 답 p50 ${kpi.waitP50 ?? '—'}분 · 미답 ${kpi.unansweredShare === null ? '—' : pct(kpi.unansweredShare, 1)}(무답 종결 포함 ${kpi.noAnswerShare === null ? '—' : pct(kpi.noAnswerShare, 1)}) · 승격 ${kpi.promotedRules}${input.breaches.length ? ` · 기준 밖: ${input.breaches.join(' · ')}` : ''}`,
+    `① KPI — 질문 ${kpi.questions} · ✋ 질문 ${kpi.handQuestions ?? '모름'} · 질문/착지 ${kpi.questionsPerLand ?? '모름'} · 답 p50 ${kpi.waitP50 ?? '—'}분 · 미답 ${kpi.unansweredShare === null ? '—' : pct(kpi.unansweredShare, 1)}(무답 종결 포함 ${kpi.noAnswerShare === null ? '—' : pct(kpi.noAnswerShare, 1)}) · 승격 ${kpi.promotedRules}${input.breaches.length ? ` · 기준 밖: ${input.breaches.join(' · ')}` : ''}`,
     `② 새 루프 에이전트 — ${input.upstream.length ? `주인 없는 꼴 ${input.upstream.length}(${input.upstream.map(u => u.cause).join(' · ')}) → 기존 에이전트 확장 우선 · 상류 칸 제안` : '필요 없음(주인 없는 반복 꼴 0)'}`,
     `③ 중복 — ${dup.length ? dup.map(x => `\`${x.cause}\` 답을 ${x.answerers.length}곳이 따로 씀(${top(x.answerers, 4)})`).join(' · ') : '같은 꼴을 여러 곳이 답한 것 없음'}`,
     `④ 조직 노이즈 — ${hq} 직행 질문 ${direct} · 반복 질문(승격 후보) ${repeat} · 받는 이 없음 ${noOwner} · 답 없이 시계·닫힘으로 끝남 ${clock} · 답 주체 COS ${cosAns} 대 자리 ${seatAns}`,
@@ -253,7 +257,7 @@ export function renderRetro(rt: QaRetro, prose: { leverage?: readonly string[]; 
     `- 원장(기존 원장의 보기): ${src}`,
     '',
     '## S — 상황',
-    `질문 ${k.questions} · 착지 ${k.lands ?? '모름'} · 질문/착지 ${k.questionsPerLand ?? '모름'} · 답 p50 ${k.waitP50 ?? '—'}분 · 미답 ${k.unansweredShare === null ? '—' : pct(k.unansweredShare, 1)} · 무답 종결 포함 ${k.noAnswerShare === null ? '—' : pct(k.noAnswerShare, 1)} · 승격된 규칙 ${k.promotedRules}`,
+    `질문 ${k.questions} · ✋ 질문 ${k.handQuestions ?? '모름'} · 착지 ${k.lands ?? '모름'} · 질문/착지 ${k.questionsPerLand ?? '모름'} · 답 p50 ${k.waitP50 ?? '—'}분 · 미답 ${k.unansweredShare === null ? '—' : pct(k.unansweredShare, 1)} · 무답 종결 포함 ${k.noAnswerShare === null ? '—' : pct(k.noAnswerShare, 1)} · 승격된 규칙 ${k.promotedRules}`,
     '',
     '## C — 문제',
     rt.kpiBreaches.length ? `기준 밖: ${rt.kpiBreaches.join(' · ')}.` : 'KPI 는 기준 안 — 반복 꼴만 본다.',
@@ -309,7 +313,7 @@ export function renderDaily(d: DailyInput): string {
     `- 입력: 그날 4시간 회고 ${d.retros.length}장(${d.retros.map(r => r.slot.slice(-2)).join(' · ') || '없음'}) ⊕ 안건 ${d.agenda.length} ⊕ KPI 원장 24h`,
     '',
     '## S — 24h KPI',
-    `질문 ${d.kpi24.questions} · 착지 ${d.kpi24.lands ?? '모름'} · 질문/착지 ${d.kpi24.questionsPerLand ?? '모름'} · 답 p50 ${d.kpi24.waitP50 ?? '—'}분 · 미답 ${d.kpi24.unansweredShare === null ? '—' : pct(d.kpi24.unansweredShare, 1)} · 무답 종결 포함 ${d.kpi24.noAnswerShare === null ? '—' : pct(d.kpi24.noAnswerShare, 1)} · 승격된 규칙 ${d.kpi24.promotedRules}`,
+    `질문 ${d.kpi24.questions} · ✋ 질문 ${d.kpi24.handQuestions ?? '모름'} · 착지 ${d.kpi24.lands ?? '모름'} · 질문/착지 ${d.kpi24.questionsPerLand ?? '모름'} · 답 p50 ${d.kpi24.waitP50 ?? '—'}분 · 미답 ${d.kpi24.unansweredShare === null ? '—' : pct(d.kpi24.unansweredShare, 1)} · 무답 종결 포함 ${d.kpi24.noAnswerShare === null ? '—' : pct(d.kpi24.noAnswerShare, 1)} · 승격된 규칙 ${d.kpi24.promotedRules}`,
     d.breaches24.length ? `기준 밖: ${d.breaches24.join(' · ')}` : 'KPI 기준 안',
     '',
     '## C — 하루 반복 꼴 상위',

@@ -38,6 +38,11 @@ test('strips OPENAI_API_KEY, CODEX_API_KEY and OPENAI_BASE_URL without mutating 
   expect(input.OPENAI_API_KEY).toBe('secret-openai');
 });
 
+test('removes catalog and provider-pick keys while preserving process settings', () => {
+  const env = sanitizeCodexEnv({ openrouter_api_key: 'x', HIGGSFIELD_API_KEY: 'x', ANTHROPIC_API_KEY: 'x', RUNPOD_API_KEY: 'x', PATH: 'p', HOME: 'h', CODEX_HOME: 'c', LANG: 'l', HTTPS_PROXY: 'proxy', ELANOUS_TELEGRAM_BOT_TOKEN: 'keep', KEEP_ME: 'yes' });
+  expect(env).toEqual({ PATH: 'p', HOME: 'h', CODEX_HOME: 'c', LANG: 'l', HTTPS_PROXY: 'proxy', ELANOUS_TELEGRAM_BOT_TOKEN: 'keep', KEEP_ME: 'yes' });
+});
+
 test('enforces ChatGPT subscription config flags and login status detection', async () => {
   expect(CODEX_CHATGPT_CONFIG_ARGS).toEqual([
     '-c',

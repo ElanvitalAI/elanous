@@ -14,9 +14,10 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MsgStore } from '../msg/msg-store.js';
 import { proxyLessonReport, rescanProxyLessons } from '../msg/op-proxy-lesson.js';
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { retroDraft, unfilledRetroSections } from './trigger-nodes.js';
 
 export interface LessonLoopScenario { readonly id: string; readonly required: boolean; readonly pass: boolean; readonly observed: Record<string, unknown> }
@@ -25,11 +26,11 @@ export interface LessonLoopReceipt { readonly universe: 'test'; readonly at: str
 const PROXY = '[Claude OP 대행]';
 const OP_EVAL_FIRST = 'op-eval 합성 첫 줄';
 /** The graph that declares the hourly retro node (op-hourly-retro) — its id, read from the declaration. */
-const RETRO_GRAPH = new URL('../../graphs/triggers/op-hourly-retro.yaml', import.meta.url);
+const RETRO_GRAPH = fileURLToPath(new URL('../../graphs/triggers/op-hourly-retro.yaml', import.meta.url));
 function retroGraphId(): string {
-  const doc = parseYaml(readFileSync(RETRO_GRAPH, 'utf8')) as { graph_id?: unknown; nodes?: { recipe?: unknown }[] } | null;
+  const doc = readGraphFile(RETRO_GRAPH) as { graph_id?: unknown; nodes?: { recipe?: unknown }[] } | null;
   if (typeof doc?.graph_id !== 'string' || !Array.isArray(doc.nodes) || !doc.nodes.some(n => n?.recipe === 'cmd:trigger-retro-draft'))
-    throw new Error(`no retro-draft node declared in ${RETRO_GRAPH.pathname}`);
+    throw new Error(`no retro-draft node declared in ${RETRO_GRAPH}`);
   return doc.graph_id;
 }
 

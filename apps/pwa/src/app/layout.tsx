@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import './geist.css';
+import './pretendard.css';
 import './globals.css';
 import { DaemonProvider } from '@/components/providers/DaemonProvider';
 import { OperatorRoleDefault } from '@/components/providers/OperatorRoleDefault';
@@ -8,6 +9,7 @@ import { ThemeProvider } from '@/components/providers/ThemeProvider';
 import { ToastProvider } from '@/components/providers/ToastProvider';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AppShell } from '@/components/shell/AppShell';
+import { TypedTextWatch } from '@/lib/unsaved-edit';
 import { DeviceConnectGate } from '@/components/shell/DeviceConnectGate';
 import { MaturityBanner } from '@/components/shell/MaturityBanner';
 import { LimitedModeBanner, WslRequiredGate } from '@/components/shell/LimitedModeBanner';
@@ -58,6 +60,7 @@ export default function RootLayout({
         <ServiceWorkerRegister />
         <NewBuildBanner />
         <UiScaleBoot />
+        <TypedTextWatch />
         <DaemonProvider>
           {/* WEB-FIRST-CONNECT-ONBOARDING: nothing below asks the Nexus until this device is known to be connected. */}
           <DeviceConnectGate>

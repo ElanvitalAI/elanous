@@ -12,7 +12,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkPluginFeature, type FeatureGrant } from '../core/feature-entitlements.js';
-import type { MembershipResolver } from '../smart-router/consumer.js';
+import { paidPlansOpen } from '../../members/paid-plans.js';
+import { openToEveryone, type MembershipResolver } from '../smart-router/consumer.js';
 
 export const SIM_PRODUCT_TIERS = ['free', 'pro', 'advanced'] as const;
 export type SimProductTier = (typeof SIM_PRODUCT_TIERS)[number];
@@ -84,7 +85,10 @@ export function authorizeSimFeature(
   tablePath = DEFAULT_SIM_ENTITLEMENTS_TABLE,
 ): FeatureGrant {
   try {
-    return checkPluginFeature(JSON.parse(readFileSync(tablePath, 'utf8')), feature, member.currentTier());
+    const table = JSON.parse(readFileSync(tablePath, 'utf8'));
+    const grant = checkPluginFeature(table, feature, member.currentTier());
+    if (grant.allowed || grant.reason === 'invalid-table' || grant.reason === 'unknown-feature') return grant;
+    return openToEveryone(member, table.features.find((row: { key: string }) => row.key === feature)) ? { allowed: true, reason: 'granted' } : grant;
   } catch {
     return { allowed: false, reason: 'invalid-table' };
   }
@@ -92,7 +96,7 @@ export function authorizeSimFeature(
 
 /** Resolve host-supplied membership tier via ELANOUS_SIM_TIER fallback to free (fail-closed). */
 export function envSimMembershipResolver(env: NodeJS.ProcessEnv = process.env): MembershipResolver {
-  return { currentTier: () => env.ELANOUS_SIM_TIER ?? env.ELANOUS_ROUTER_TIER ?? 'free' };
+  return { currentTier: () => env.ELANOUS_SIM_TIER ?? env.ELANOUS_ROUTER_TIER ?? 'free', paidOpen: paidPlansOpen() };
 }
 
 /** Pricing disclosure gate — closed until pricingStatus==='decided' with a non-empty pricingDecisionId. */
@@ -125,13 +129,13 @@ export function summarizeSimTier(
   const grantedFeatures: string[] = [];
   const deniedFeatures: string[] = [];
   for (const row of table.features) {
-    if (row.grant[tier] === true) grantedFeatures.push(row.key);
+    if (row.grant[tier] === true || openToEveryone(member, row)) grantedFeatures.push(row.key);
     else deniedFeatures.push(row.key);
   }
   grantedFeatures.sort();
   deniedFeatures.sort();
   const rawRetention = table.retentionDays?.[tier];
-  const retentionDays = typeof rawRetention === 'number' ? rawRetention : Number.POSITIVE_INFINITY;
+  const retentionDays = member.paidOpen !== false && typeof rawRetention === 'number' ? rawRetention : Number.POSITIVE_INFINITY;
   const pricing = canDiscloseSimPricing(tablePath);
   return {
     tier,

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50192": {
+      "expect": "green",
+      "greenSince": "COREFIX-50192",
+      "reason": "A failed repeat promotion does not block other rows and retries on the next sweep."
+    }
+  }
+}

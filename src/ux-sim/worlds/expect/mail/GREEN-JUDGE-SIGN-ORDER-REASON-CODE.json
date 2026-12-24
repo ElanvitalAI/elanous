@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/GREEN-JUDGE-SIGN-ORDER-REASON-CODE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Judge sign orders return coded refusals and register ownerless upstream cells by code."
+    }
+  }
+}

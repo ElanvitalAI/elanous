@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-IMMUNE-RECOVERY-TRIAGE-ROUTE-C1-CELL": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "C1-CELL recovery routing and failure identity"
+    }
+  }
+}

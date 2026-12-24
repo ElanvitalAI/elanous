@@ -3,7 +3,12 @@
 
 import { isSeatCoordinator } from '../kit/seat-area/index.js';
 import { spawnSync } from 'node:child_process';
-import { statSync } from 'node:fs';
+import { statSync, readFileSync } from 'node:fs';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { liveWorkNextContext } from '../kit/work-pull/board-walk-live.js';
+import { cellBusyWhy, openPrCellMap, loadCellBusyPolicy, evidencePrNumbers } from '../kit/cell-busy/index.js';
+import { prCellBinding } from '../land-graph/cell-link.js';
+import type { ChecklistItem } from '../release-loop/checklist.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readBoardPointer, readRawConfig, resolveCurrentVersion } from '../ops-dashboard/current-version.js';
@@ -25,6 +30,50 @@ import { boardVersion } from '../release-loop/board-version.js';
 import { workingBoardVersion } from '../release-loop/working-version.js';
 
 const WRITER_TIMEOUT_MS = 20_000;
+
+function localOpenPrs() {
+  return liveWorkNextContext(Date.now(), { localPrsOnly: true }).openPrs();
+}
+
+function liveCellPrLink(item: ChecklistItem, version: string, continuingPr?: number): { reason?: string; unchecked?: string } {
+  const errors: string[] = [];
+  let ledgerPr: number | undefined;
+  let ledgerLanded = false;
+  try {
+    const ledger = JSON.parse(readFileSync(join(effectiveInstanceRoot(), 'loop-agents', 'fleet-conductor', 'ledger.json'), 'utf8')) as { goals: Record<string, { id?: string; version?: string; status?: string; pr?: number }> };
+    if (!ledger.goals || typeof ledger.goals !== 'object') throw new Error('invalid fleet ledger');
+    const goal = Object.entries(ledger.goals).find(([id, row]) => (row.id ?? id) === item.id && row.version === version)?.[1];
+    if (typeof goal?.pr === 'number') { ledgerPr = goal.pr; ledgerLanded = goal.status === 'done'; }
+  } catch (error) {
+    errors.push(`fleet ledger: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  let reason: string | undefined;
+  let openReadable = false;
+  const context = liveWorkNextContext(Date.now(), { localPrsOnly: true });
+  try {
+    const policy = loadCellBusyPolicy();
+    // Only the explicitly named open PR may be continued; other linked PRs still hold the cell.
+    const allPrs = context.openPrs();
+    openReadable = true;
+    const prs = allPrs.filter(pr => pr.number !== continuingPr);
+    const mapped = prs.map(pr => ({ ...pr, cell: prCellBinding({ title: pr.title, body: pr.body, headRef: pr.branch }, [item]).branch[0] }));
+    const openByCell = openPrCellMap(mapped);
+    const openNumbers = new Set(prs.map(pr => pr.number));
+    reason = cellBusyWhy({ id: item.id, evidence: item.evidence }, { nowMs: Date.now(), openByCell, openNumbers }, { ...policy, exemptCells: null, evidencePr: true }) ?? undefined;
+    if (!reason && ledgerPr && openNumbers.has(ledgerPr)) reason = `open PR #${ledgerPr}`;
+  } catch (error) { errors.push(`open PR list: ${error instanceof Error ? error.message : String(error)}`); }
+  if (!reason && ledgerPr && ledgerLanded) reason = `landed PR #${ledgerPr}`;
+  if (!reason && ledgerPr && ledgerPr !== continuingPr && openReadable && !ledgerLanded) {
+    const merged = context.mergedPrs?.();
+    if (merged?.prs.has(ledgerPr)) reason = `landed PR #${ledgerPr}`;
+    else if (!merged?.complete) errors.push(`main history: cannot determine whether PR #${ledgerPr} landed`);
+  }
+  if (!reason && /\b(?:merged|landed)\b/i.test(item.evidence ?? '')) {
+    const pr = evidencePrNumbers(item.evidence)[0];
+    if (pr) reason = `landed PR #${pr}`;
+  }
+  return { ...(reason ? { reason } : {}), ...(errors.length ? { unchecked: errors.join('; ') } : {}) };
+}
 
 /** MODEL-BY-DIFFICULTY: earlier assignment mails for this cell in 48 h (each = an attempt that did not finish it). */
 export function priorAttempts(cellId: string, nowMs = Date.now()): number {
@@ -61,14 +110,11 @@ function liveStewardScope(seat: string): string | null {
 
 /** Open PRs (gh) ⊕ main commits of the last 6 h (git) that touch the paths. A failure throws: «check unavailable». */
 export function liveWriters(paths: readonly string[], cwd: string = process.cwd()): WriterRow[] {
-  const gh = spawnSync('gh', ['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title,headRefName,updatedAt,files'],
-    { cwd, encoding: 'utf8', timeout: WRITER_TIMEOUT_MS });
-  if (gh.status !== 0) throw new Error(`gh pr list failed: ${(gh.stderr || gh.error?.message || '').trim().slice(0, 120)}`);
-  const prs = JSON.parse(gh.stdout) as { number: number; title: string; headRefName: string; updatedAt: string; files?: { path: string }[] }[];
+  const prs = localOpenPrs();
   const rows: WriterRow[] = [];
   for (const pr of prs) {
-    const touched = (pr.files ?? []).map(f => f.path).filter(file => paths.some(p => pathTouches(file, p)));
-    if (touched.length) rows.push({ kind: 'pr', ref: `#${pr.number}`, title: pr.title, updatedAt: pr.updatedAt, branch: pr.headRefName, paths: touched });
+    const touched = (pr.files ?? []).filter(file => paths.some(p => pathTouches(file, p)));
+    if (touched.length) rows.push({ kind: 'pr', ref: `#${pr.number}`, title: pr.title, updatedAt: pr.updatedAt, branch: pr.branch, paths: touched });
   }
   const git = spawnSync('git', ['log', 'origin/main', '--since=6.hours', '--format=%h%x09%cI%x09%s', '--', ...paths], { cwd, encoding: 'utf8', timeout: WRITER_TIMEOUT_MS });
   if (git.status === 0) {
@@ -117,10 +163,8 @@ export function liveCellActivity(seat: string, cellId: string, sinceMs: number, 
   const seen = (atMs: number, signal: string) => { if (Number.isFinite(atMs) && atMs >= sinceMs && (!best || atMs > best.atMs)) best = { atMs, signal }; };
   let failures = 0;
   try {
-    const gh = spawnSync('gh', ['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title,headRefName,updatedAt'], { cwd: repo, encoding: 'utf8', timeout: WRITER_TIMEOUT_MS });
-    if (gh.status !== 0) throw new Error('gh');
-    for (const pr of JSON.parse(gh.stdout) as { number: number; title: string; headRefName: string; updatedAt: string }[]) {
-      if (names(`${pr.headRefName} ${pr.title}`)) seen(Date.parse(pr.updatedAt), `push PR #${pr.number}`);
+    for (const pr of localOpenPrs()) {
+      if (names(`${pr.branch} ${pr.title}`)) seen(Date.parse(pr.updatedAt), `push PR #${pr.number}`);
     }
   } catch { failures += 1; }
   try {
@@ -153,6 +197,7 @@ export function liveSeatAssignDeps(): SeatAssignDeps {
     federationSeats: () => declaredFederationSeats({ stateRoot: resolveSeatStateRoot() }),
     isDynamicHand: seat => isDeclaredDynamicHandSeat(seat),
     findCell: liveFindCell,
+    cellPrLink: liveCellPrLink,
     writers: paths => liveWriters(paths),
     assign: (version, cellId, seat, options) => { const done = assignItem(version, cellId, seat, options); return { from: done.from, outcome: done.outcome }; },
     post: mail => {

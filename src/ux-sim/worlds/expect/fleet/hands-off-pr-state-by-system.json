@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HANDS-OFF-PR-STATE-BY-THE-SYSTEM": {
+      "expect": "green",
+      "greenSince": "0.4.27",
+      "reason": "The cell scene composes the existing ready/draft and single-conflict-repair fleet proofs under the cell's own registered id."
+    }
+  }
+}

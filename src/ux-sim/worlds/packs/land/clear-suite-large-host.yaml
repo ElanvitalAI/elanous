@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: CLEAR-SUITE-LARGE-HOST
+    module: src/ux-sim/sim-world/land/clear-suite-large-host.ts

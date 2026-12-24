@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-LINE-BUMP": {
+      "expect": "green",
+      "greenSince": "RED-SCENES-ELAN-AND-UNION",
+      "reason": "Each release board bump door updates the release line and its consumers together."
+    }
+  }
+}

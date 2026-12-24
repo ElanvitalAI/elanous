@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-492186": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-492186",
+      "reason": "The proof and registration are checked, the pinned synthetic mail is filed, and E4 reopens on a new head or supplied scene. Live board registration is not established."
+    }
+  }
+}

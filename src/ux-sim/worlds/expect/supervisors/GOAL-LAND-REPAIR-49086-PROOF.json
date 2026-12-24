@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49086-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-49086",
+      "reason": "The repaired behavior holds, and a landing tick pins conflicts and failing or stale evidence while accepting a same-head green receipt."
+    }
+  }
+}

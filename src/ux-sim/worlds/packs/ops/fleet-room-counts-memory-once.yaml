@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: FLEET-ROOM-COUNTS-MEMORY-ONCE
+    module: src/ux-sim/sim-world/ops/fleet-room-counts-memory-once.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CHAT-SCHEDULE-OWN-CLOCK
+    module: src/ux-sim/sim-world/supervisors/CHAT-SCHEDULE-OWN-CLOCK.ts

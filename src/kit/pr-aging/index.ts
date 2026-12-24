@@ -229,12 +229,14 @@ export interface PrTriagePolicy {
   /** PR-TRIAGE-DRAFT-HARVEST: agent drafts whose keep label was put there by the opening agent (not a person) are harvested —
    *  absent = off (every keep label keeps, as before). */
   readonly harvest?: DraftHarvestPolicy;
+  /** FLEET-ELANOUS-KEEP-LABEL: the fleet's own draft mark (`elanous:fleet`). Not a keep label — triage counts, pregates and readies it. */
+  readonly fleetLabels: readonly string[];
 }
 
-/** PR-TRIAGE-DRAFT-HARVEST (12-19 15:2x KST): 499 open drafts · the fleet opens every draft with `--label elanous:keep`
- *  (graphs/policies/fleet-conductor.yaml) and this triage read that label as «a person asked to keep it» — 283 drafts were
- *  kept forever, never pregated, never readied, never closed. A keep label on a draft whose head branch starts with one of
- *  `agentBranchPrefixes` is the agent's own mark: the draft is sorted by its shape instead —
+/** PR-TRIAGE-DRAFT-HARVEST (12-19 15:2x KST): 499 open drafts · the fleet used to open every draft with `--label elanous:keep`
+ *  and this triage read that label as «a person asked to keep it». FLEET-ELANOUS-KEEP-LABEL: new fleet drafts carry
+ *  `triage.fleet_labels` (`elanous:fleet`) instead, which is not a keep. A leftover keep label on a draft whose head branch
+ *  starts with one of `agentBranchPrefixes` is still the agent's own mark: the draft is sorted by its shape —
  *  working (pushed < idleHours ago) → keep · done (idle · touches a proof file · no RED) → pregate, or ready on a same-head GREEN ·
  *  abandoned (idle ≥ abandonedHours ⊕ cell done / newer same-cell PR) → close proposal (a ledger row, never closed here). */
 export interface DraftHarvestPolicy {
@@ -283,6 +285,7 @@ export function parsePrTriagePolicy(text: string): PrTriagePolicy {
     kpi: { greenDraftPrsMax: num(kpi, 'triage.kpi.', 'green_draft_prs_max'), inactivePrsMax: num(kpi, 'triage.kpi.', 'inactive_prs_max'), openPrsMax: num(kpi, 'triage.kpi.', 'open_prs_max') },
     readyHold: { bodyChars: num(rh, 'triage.ready_hold.', 'body_chars', 1), markers },
     ...(t?.harvest === undefined ? {} : { harvest: parseHarvest(sec('harvest'), num, names) }),
+    fleetLabels: names(s, 'triage.', 'fleet_labels'),
   };
 }
 
@@ -299,8 +302,19 @@ function parseHarvest(h: Record<string, unknown>, num: (o: Record<string, unknow
   };
 }
 
-/** PR-TRIAGE-DRAFT-HARVEST: true when this PR's only keep is an agent's own keep label on its draft (harvest on · agent branch). */
-export function agentKept(p: Pick<TriagePr, 'draft' | 'labels' | 'headRef'>, pol: Pick<PrTriagePolicy, 'keepLabels' | 'harvest'>): boolean {
+/** FLEET-ELANOUS-KEEP-LABEL: a fleet-opened draft (its own label, not a human keep). Eligible for ready / pregate / duplicate close. */
+export function fleetLabeled(p: Pick<TriagePr, 'labels'>, pol: Pick<PrTriagePolicy, 'fleetLabels'>): boolean {
+  return pol.fleetLabels.some(l => p.labels.includes(l));
+}
+/** A fleet mark never cancels a separate human keep label. */
+export function effectiveKeepLabels(pol: Pick<PrTriagePolicy, 'keepLabels' | 'harvest' | 'fleetLabels'>, _fleet: boolean): readonly string[] {
+  return pol.keepLabels;
+}
+
+/** PR-TRIAGE-DRAFT-HARVEST: true when this PR's only keep is an agent's own keep label on its draft (harvest on · agent branch).
+ *  A fleet label is not a keep, so it never makes this true and never shields the draft. */
+export function agentKept(p: Pick<TriagePr, 'draft' | 'labels' | 'headRef'>, pol: Pick<PrTriagePolicy, 'keepLabels' | 'harvest' | 'fleetLabels'>): boolean {
+  if (fleetLabeled(p, pol)) return false;
   const h = pol.harvest;
   if (!h || !p.draft || !p.headRef || !h.agentBranchPrefixes.some(x => p.headRef!.startsWith(x))) return false;
   const keeps = p.labels.filter(l => pol.keepLabels.includes(l));
@@ -389,10 +403,11 @@ export function readyHoldMarker(p: Pick<TriagePr, 'title' | 'body'>, pol: Pick<P
 }
 /** PREGATE-AUTO-READY-RESPECTS-REVIEW C9: why this draft is never readied by the triage (a hold marker · the current head's open
  *  review must) · null = it may be readied. The one judgement of the `ready` class, the smart-merge ready step and the KPI. */
-export function readyHoldOf(p: Pick<TriagePr, 'title' | 'body' | 'reviewMust'>, pol: Pick<PrTriagePolicy, 'readyHold'>): string | null {
+export function readyHoldOf(p: Pick<TriagePr, 'title' | 'body' | 'reviewMust' | 'reviewFail'>, pol: Pick<PrTriagePolicy, 'readyHold'>): string | null {
   const marker = readyHoldMarker(p, pol);
   if (marker) return `hold marker «${marker}» (title/body)`;
-  return p.reviewMust ? `open review must on this head — ${p.reviewMust}` : null;
+  if (p.reviewMust) return `open review must on this head — ${p.reviewMust}`;
+  return p.reviewFail === true ? 'review FAIL on this head' : null;
 }
 
 /** Exactly one row per open PR (numbers ascending · a PR listed twice is classified once). Order of the classes: policy header. */
@@ -424,9 +439,11 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
       ...(incident ? { incident } : {}), ...(dupOf !== undefined ? { dupOf } : {}), ...(readyHold ? { readyHold } : {}) });
     const age = ageHours(p, nowMs);
     const green = greenOf(p, pol);
-    const keepLabel = p.labels.find(l => pol.keepLabels.includes(l));
+    const fleet = fleetLabeled(p, pol);
+    const keepLabel = p.labels.find(l => effectiveKeepLabels(pol, fleet).includes(l));
     const keepTitle = pol.keepTitleMarkers.find(m => p.title.toLowerCase().includes(m));
-    const harvest = pol.harvest && !keepTitle && !p.held && agentKept(p, pol) ? pol.harvest : null;
+    // A fleet label does not override any separate keep label.
+    const harvest = pol.harvest && !keepTitle && !p.held && !fleet && agentKept(p, pol) ? pol.harvest : null;
     if (harvest) { harvestRow(p, pol, harvest, age, green, supersededBy.get(p.pr)?.by, row); continue; }
     if (keepLabel || keepTitle || p.held) { row('keep', keepLabel ? `label ${keepLabel}` : keepTitle ? `title ${keepTitle}` : 'land hold'); continue; }
     const dup = supersededBy.get(p.pr);
@@ -510,8 +527,13 @@ export function triageKpi(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: 
   const closed = new Set(minus.closed ?? []); const readied = new Set(minus.readied ?? []);
   const open = [...new Map(prs.map(p => [p.pr, p] as const)).values()].filter(p => !closed.has(p.pr));
   const working = (p: TriagePr) => { const a = ageHours(p, nowMs); return a === null || a < pol.harvest!.idleHours; }; // harvest: a hand still pushing
-  const kept = (p: TriagePr) => p.held || (p.labels.some(l => pol.keepLabels.includes(l)) && (!agentKept(p, pol) || working(p))) || pol.keepTitleMarkers.some(m => p.title.toLowerCase().includes(m))
-    || readyHoldOf(p, pol) !== null; // a kept PR is never acted on — not counted as waiting (C9: a ready-held draft is not «waiting for ready»)
+  // A fleet label does not override any separate keep label.
+  const kept = (p: TriagePr) => {
+    const fleet = fleetLabeled(p, pol);
+    const keep = p.labels.some(l => effectiveKeepLabels(pol, fleet).includes(l));
+    return p.held || (keep && (fleet || !agentKept(p, pol) || working(p))) || pol.keepTitleMarkers.some(m => p.title.toLowerCase().includes(m))
+      || readyHoldOf(p, pol) !== null; // a kept PR is never acted on — not counted as waiting (C9: a ready-held draft is not «waiting for ready»)
+  };
   const greenDrafts = open.filter(p => p.draft && !kept(p) && !readied.has(p.pr) && greenOf(p, pol) && p.base === pol.readyBase && !triageSignal(p, pol)).length;
   const inactive = open.filter(p => { const a = ageHours(p, nowMs); return a !== null && a >= pol.inactiveDays * 24; }).length;
   const k = { green_draft_prs: greenDrafts, inactive_prs: inactive, open_prs: open.length + unanswered };
@@ -609,7 +631,7 @@ export interface TriageSmartMergeSummary {
  * One action per PR (the rows are one per PR). A pregate is launched once per head (jobs = the previous runs' book · returned
  * pruned to the open heads). An effect that throws counts as failed and is retried by the next run.
  */
-export function applyTriage(rows: readonly TriageRow[], pol: PrTriagePolicy, fx: TriageEffects, jobs: Readonly<Record<string, TriageJob>>, now: Date): { acts: TriageAct[]; jobs: Record<string, TriageJob>; incidents: { opened: readonly string[]; open: number } | null } {
+export function applyTriage(rows: readonly TriageRow[], pol: PrTriagePolicy, fx: TriageEffects, jobs: Readonly<Record<string, TriageJob>>, now: Date, roomWhy?: string, roomAlreadyFree = false): { acts: TriageAct[]; jobs: Record<string, TriageJob>; incidents: { opened: readonly string[]; open: number } | null } {
   const acts: TriageAct[] = [];
   const key = (pr: number, head: string) => `${pr}@${head}`;
   const book: Record<string, TriageJob> = {};
@@ -618,10 +640,11 @@ export function applyTriage(rows: readonly TriageRow[], pol: PrTriagePolicy, fx:
   const tryFx = <T extends { ok: boolean; why?: string }>(f: () => T): T | { ok: false; why: string } => { try { return f(); } catch (e) { return { ok: false, why: String(e).slice(0, 160) }; } };
   const done = { ready: 0, close: 0, pregate: 0 };
   const running = () => Object.values(book).filter(j => j.pid !== undefined && fx.alive(j.pid) && now.getTime() - Date.parse(j.at) < pol.pregateJobMaxMin * 60_000).length;
+  const busy = roomAlreadyFree ? 0 : running(); // before this run: what it launches itself is counted in done
   for (const r of rows) {
     const act = (state: TriageActState, why: string) => acts.push({ pr: r.pr, head: r.head, cls: r.cls, state, why });
     if (fx.expired?.() && (r.cls === 'ready' || r.cls === 'close' || r.cls === 'pregate')) {
-      act('deferred', 'Run budget reached'); continue;
+      act('deferred', 'No time left (0)'); continue;
     }
     if (r.cls === 'ready' || r.cls === 'close') {
       if (done[r.cls] >= pol.perRun[r.cls]) { act('deferred', `${r.why} · per-run cap ${pol.perRun[r.cls]}`); continue; }
@@ -635,13 +658,13 @@ export function applyTriage(rows: readonly TriageRow[], pol: PrTriagePolicy, fx:
     if (r.cls === 'pregate') {
       const prev = book[key(r.pr, r.head)];
       if (prev) { act(prev.pid !== undefined && fx.alive(prev.pid) ? 'running' : 'launched-before', `pregate launched ${prev.at}${prev.log ? ` · ${prev.log}` : ''}`); continue; }
-      if (done.pregate >= pol.perRun.pregate || running() >= pol.perRun.pregate) { act('deferred', `${r.why} · pregate cap ${pol.perRun.pregate}`); continue; }
+      if (done.pregate + busy >= pol.perRun.pregate) { act('deferred', `${r.why} · ${roomWhy ?? `pregate cap ${pol.perRun.pregate}`}`); continue; }
       const res = tryFx(() => fx.launchPregate(r.pr));
       if (!res.ok) { act('failed', `${r.why} · ${res.why ?? 'launch failed'}`); continue; }
       const l = res as { pid?: number; log?: string };
       book[key(r.pr, r.head)] = { pr: r.pr, head: r.head, at: now.toISOString(), ...(l.pid !== undefined ? { pid: l.pid } : {}), ...(l.log ? { log: l.log } : {}) };
       done.pregate += 1;
-      act('launched', r.why);
+      act('launched', roomWhy?.includes('room not measured') ? `${r.why} · ${roomWhy}` : r.why);
     }
   }
   const inc = rows.filter(r => r.cls === 'incident');

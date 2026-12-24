@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-54058-PROOF": {
+      "expect": "green",
+      "reason": "Checks the real QA retro scene KPI for known and out-of-range seeds against independent literals",
+      "greenSince": "2026-12-24 POST-LAND-CORE-54058"
+    }
+  }
+}

@@ -3,12 +3,13 @@
 import { Database } from 'bun:sqlite';
 import { triggerRegistryPath } from './trigger-ledger-read.js';
 
-export interface Held { key: string; text: string }
+export interface Held { key: string; text: string; to?: string }
 interface Trigger { stage: string; window: string | null; error: string | null; next: string | null }
 const clock = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit' });
 
 /** Only asked while a GREEN build newer than the installed one waits. `null` = nothing holds it for `sayMin` or longer. */
-export function railHeld(root: string, base: string, now: number, c: { due: number; spacingMin: number; sayMin: number }): Held | null {
+export function railHeld(root: string, base: string, now: number, c: { due: number; spacingMin: number; sayMin: number; ask?: { id: string; actor: string; why: string } }): Held | null {
+  if (c.ask) return { key: `${base}/ask-${c.ask.id}`, text: c.ask.why, to: c.ask.actor };
   const long = c.sayMin * 60_000;
   let t: Trigger | null = null;
   try {

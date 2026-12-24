@@ -5,7 +5,7 @@ import type { Command } from 'commander';
 import { inferSeatFromCwdOrEnv } from '../../instance/work-root.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { collect, TERMINAL, type Job } from './index.js';
-import { liveDeskStore, liveDispatch, liveSubmitAsk, loadRunnerGrace, loadJobKinds, runJobOnce } from './live.js';
+import { liveDeskStore, liveDispatch, liveSubmitAsk, loadRunnerGrace, loadJobKinds, parseJobRunAttempt, runJobOnce } from './live.js';
 import { formatReclaimLosses, kstDay, readReclaimLosses } from './reclaim-loss.js';
 import { runProbe } from '../host-readiness/receipt-roundtrip.js';
 
@@ -91,8 +91,7 @@ export function registerJobCommands(program: Command): void {
     });
   job.command('run <key>').description('(desk-launched runner) run one running job once on its host and finish it').option('--attempt <number>', 'attempt assigned by dispatch').option('--json')
     .action(async (key: string, o: { json?: boolean; attempt?: string }) => {
-      const attempt = o.attempt === undefined ? undefined : Number(o.attempt);
-      if (attempt !== undefined && (!Number.isSafeInteger(attempt) || attempt < 1)) throw new Error('Invalid job attempt');
+      const attempt = parseJobRunAttempt(o.attempt);
       const root = effectiveInstanceRoot();
       const j = liveDeskStore(root).read(key)?.kind === 'review-repair'
         ? await (await import('./review-repair.js')).runReviewRepair(root, key, attempt)

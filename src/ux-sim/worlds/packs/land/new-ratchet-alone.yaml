@@ -1,0 +1,9 @@
+schema: 1
+world: land
+scenarios:
+  - id: NEW-RATCHET-ALONE
+    module: src/ux-sim/sim-world/land/new-ratchet-alone.ts
+  - id: NEW-RATCHET-NO-ANSWER
+    module: src/ux-sim/sim-world/land/new-ratchet-alone.ts
+  - id: NEW-RATCHET-GUARDED-FIRST
+    module: src/ux-sim/sim-world/land/new-ratchet-alone.ts

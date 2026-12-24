@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49412": {
+      "expect": "green",
+      "reason": "Unknown lever refs are refused before a valid lever is executed, independently of acknowledgement.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

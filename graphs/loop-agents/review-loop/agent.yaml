@@ -239,6 +239,10 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { from: finish, on: outcome, map: { ok: done } }
 voice:   # «리뷰 뭐 밀렸어?» — one LLM turn when spoken to · facts = PR ids and counts only
   channel: loop:review-loop
+  # REVIEW-MAIL-ON-SUBSCRIPTION (12-24): grade super put 52 of 103 mail answers of one day on OpenRouter, 14 of them on GLM. This agent
+  # records review results, so its voice stays on the subscriptions of brain-high-voice (terra first · no OpenRouter · no GLM) and
+  # never leaves that list (uses.yaml loop-voice declared_chain_only). Every step out = the facts-only answer, not a paid one.
+  model: brain-high-voice
   speak_on: [kpi-breach, kpi-recovered, subject-lost]
   mail: l0-only
   per_hour_max: 4

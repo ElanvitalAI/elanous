@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { debug, redactSecretText } from '../../debug/log.js';
 import { effectiveInstanceRoot, releaseLedgerRoot } from '../../instance/resolve.js';
 import { gateShardsPath, readGateShards, summarizeShards, type GateShardsFile, type GateShardsSummary } from '../../release-loop/gate-shards.js';
@@ -187,7 +187,7 @@ let cachedReleaseRunGraph: ReleaseRunGraph | null | undefined;
 function releaseRunGraph(): ReleaseRunGraph | undefined {
   if (cachedReleaseRunGraph !== undefined) return cachedReleaseRunGraph ?? undefined;
   try {
-    const raw = parseYaml(readFileSync(join(import.meta.dir, '../../../graphs/release/release-loop.yaml'), 'utf8')) as unknown;
+    const raw = readGraphFile(join(import.meta.dir, '../../../graphs/release/release-loop.yaml')) as unknown;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { cachedReleaseRunGraph = null; return undefined; }
     const nodes = (raw as Record<string, unknown>).nodes;
     if (!Array.isArray(nodes)) { cachedReleaseRunGraph = null; return undefined; }

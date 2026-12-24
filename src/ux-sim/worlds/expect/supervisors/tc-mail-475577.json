@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-475577": {
+      "expect": "green",
+      "reason": "The synthetic blocked request is filed once with its original content.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

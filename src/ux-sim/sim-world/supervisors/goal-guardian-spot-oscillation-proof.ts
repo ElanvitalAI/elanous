@@ -12,7 +12,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Warm for 43 upcoming pregates and release idle capacity in steps',
   async run(ctx) {
     let queued = 0;
-    const w = spotWorld(ctx.universeRoot, { now: new Date('2026-12-18T22:14:00+09:00'), gateMinutes: 5,
+    const w = spotWorld(ctx.universeRoot, { now: new Date('2026-12-18T22:14:00+09:00'), gateMinutes: 5, firstTries: 14,
       deskRows: () => queued === 1 ? [{
         v: 1, id: 'surplus', type: 'request', kind: 'scale-down', lane: 'pregate', slots: 1,
         at: '2026-12-18T23:15:00+09:00', by: 'desk', why: 'surplus room',
@@ -87,7 +87,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       equal(w.calls.filter(c => c.startsWith('launch:')).length, 8);
       return { ok: true };
     } catch (error) {
-      if (error instanceof AssertionError) return simWorldFailure(error.message + ' · got ' + error.actual + ', expected ' + error.expected);
+      if (error instanceof AssertionError) return simWorldFailure(`Spot-worker assertion failed: expected ${JSON.stringify(error.expected)}, observed ${JSON.stringify(error.actual)} (${error.message.split('\n')[0]}).`);
       throw error;
     } finally { w.restoreEnv(); }
   },

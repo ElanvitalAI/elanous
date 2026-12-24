@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GATE-KNOWS-TODAYS-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24 GATE-KNOWS-TODAYS-MAIN",
+      "reason": "A gate on a spot checks a pull request against the main of now, and a gate whose main cannot be moved is no fault of the pull request."
+    }
+  }
+}

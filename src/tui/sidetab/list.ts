@@ -9,18 +9,49 @@ import {
 import { listPtyManifestRowsWithoutScreens, readPtyManifestScreens } from '../../pty-shell/pty-manifest.js';
 import { formatSidetabPeekLines } from './peek.js';
 import { isAgentSidetabRow, withAgentStates } from './agent-state.js';
+import { formatSidetabSectionFrame, type SidetabSectionId } from './sections.js';
 
 type PreviewSidetabRow = SidetabRow & { readonly previewSource?: string };
 
 /** Attach the latest manifest snapshot without changing the shared row contract. */
 export function loadSidetabRows(all = false, currentSessionId?: string, scopeOverrides?: Partial<SidetabScope>): SidetabRow[] {
-  // One read per refresh, and stored screens only for the rows on the list (TUI-BUSY-CPU).
   const manifest = listPtyManifestRowsWithoutScreens();
-  const rows = loadCoreSidetabRows(all, currentSessionId, scopeOverrides, manifest);
-  const screens = readPtyManifestScreens(rows.map((row) => row.ptyId ?? row.id));
+  return loadCoreSidetabRows(all, currentSessionId, scopeOverrides, manifest);
+}
+
+/** Enrich exactly the rows in the section viewport, without changing its selectable list. */
+export function readVisibleSidetabRows(
+  rows: readonly SidetabRow[], selected: number, width: number, height: number,
+  order: readonly SidetabSectionId[], scrollStart?: number,
+): SidetabRow[] {
+  // Strip old previews before projecting: a stale preview must not move the viewport.
+  const plain: PreviewSidetabRow[] = rows.map((row) => {
+    const { agentState: _agentState, ...rest } = row;
+    return { ...rest, previewSource: '' };
+  });
+  const visibleIndexes = () => [...formatSidetabSectionFrame(plain, selected, width, height, order, scrollStart).targets.values()]
+    .flatMap((target) => target.kind === 'row' ? [target.index] : []);
+  const ptyId = (row: SidetabRow) => !row.virtual && !row.remoteHost ? row.ptyId : undefined;
+  // The selected preview consumes viewport space. Read it first only if its row is visible,
+  // then project again before requesting any of the remaining screens.
+  const selectedRow = plain[selected];
+  const selectedId = selectedRow && visibleIndexes().includes(selected) ? ptyId(selectedRow) : undefined;
+  const selectedScreens = readPtyManifestScreens(selectedId ? [selectedId] : []);
+  const selectedScreen = selectedId ? selectedScreens.get(selectedId) : undefined;
+  if (selectedRow && selectedScreen && !selectedRow.currentProcess) {
+    plain[selected] = { ...selectedRow, previewSource: selectedScreen.snapshot || selectedScreen.frame };
+  }
+  const indexes = visibleIndexes();
+  const visible = indexes.map((index) => plain[index]!);
+  const screens = new Map([...selectedScreens, ...readPtyManifestScreens(visible.flatMap((row) => {
+    const id = ptyId(row); return id && id !== selectedId ? [id] : [];
+  }))]);
+  const manifest = listPtyManifestRowsWithoutScreens();
   const shown = new Map(manifest.flatMap((row) => { const screen = screens.get(row.id); return screen ? [[row.id, { ...row, ...screen }] as const] : []; }));
   const snapshots = new Map([...screens].map(([id, screen]) => [id, screen.snapshot || screen.frame] as const));
-  return withAgentStates(withSidetabPreviewSources(rows, snapshots), shown);
+  const enriched = withAgentStates(withSidetabPreviewSources(visible, snapshots), shown);
+  indexes.forEach((index, i) => { plain[index] = enriched[i]!; });
+  return plain;
 }
 
 /** Pair rows with their PTY snapshot tail. */
@@ -28,7 +59,7 @@ export function withSidetabPreviewSources(rows: readonly SidetabRow[], snapshots
   return rows.map((row) => ({
     ...row,
     // The current TUI's own snapshot is this screen, sidetab included: peeking it only mirrors the sidebar.
-    previewSource: row.currentProcess ? '' : snapshots.get(row.id) ?? '',
+    previewSource: row.currentProcess ? '' : snapshots.get(row.ptyId ?? row.id) ?? '',
   }));
 }
 

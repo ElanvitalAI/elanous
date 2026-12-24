@@ -1536,11 +1536,14 @@ export function resolveActiveProvider(config: UserConfig): LLMProviderName {
   if (config.llm.provider !== 'auto') return config.llm.provider;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { decideProviderForConfig, getProvider } = require(LLM_MODULE) as {
-    decideProviderForConfig: (config: UserConfig) => { provider: LLMProviderName | `auto:${string}` };
+    decideProviderForConfig: (config: UserConfig) => { provider: LLMProviderName | `auto:${string}`; grantRelay?: true };
     getProvider: () => { name: string };
   };
   // ⭐ 2026-09-24 — 런타임이 실제로 보내는 곳과 같은 결정을 쓴다(종전 `getProvider()` 는 auto 에서 codex 를 건너뛰었다).
-  const decided = decideProviderForConfig(config).provider;
+  const decision = decideProviderForConfig(config);
+  // A computer whose only AI is a class code: the relay answers its chat, so it answers its roles too (getProvider() does not know the relay).
+  if (decision.grantRelay) return decision.provider as LLMProviderName;
+  const decided = decision.provider;
   if (typeof decided === 'string' && decided.startsWith('auto:')) return decided.slice('auto:'.length) as LLMProviderName;
   return getProvider().name as LLMProviderName;
 }

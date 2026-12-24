@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GREEN-UNION-REVIEW-COMPARES-TO-FIXED-BASE-U1-6": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real union posts: U1-6 endpoints."
+    }
+  }
+}

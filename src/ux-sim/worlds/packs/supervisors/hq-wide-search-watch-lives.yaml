@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HQ-WIDE-SEARCH-WATCH-LIVES
+    module: src/ux-sim/sim-world/supervisors/hq-wide-search-watch-lives.ts

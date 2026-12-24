@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: INSTALL-RED-IS-THE-SERVERS
+    module: src/ux-sim/sim-world/fleet/install-red-is-the-servers.ts

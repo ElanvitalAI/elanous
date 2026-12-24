@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "elan-organ/COREFIX-49944": {
+      "expect": "green",
+      "reason": "Re-registration isolates capsule receipts at the real detail path.",
+      "greenSince": "2026-12-21"
+    },
     "elan-organ/GOAL-FLEET-DESKTOP-CAPSULE-DETAIL-PROOF": {
       "expect": "green",
       "reason": "Real Agents click opens workspace layer, receipts and log targets.",

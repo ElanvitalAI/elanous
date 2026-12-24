@@ -1,0 +1,2 @@
+keys:
+  smart-merge-graph.yaml#head_move_running_max: { type: int, min: 0, max: 32, owner: LAND }

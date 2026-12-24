@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-51189-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The auth-class path hit is reviewed as a same-user login-session handoff, not an authorization grant: the synthetic replay checks the current user's gui domain, refusal of a child outside Aqua, token-name filtering, exit propagation and the non-Mac path. The original PR head is unavailable; review uses the landed squash diff."
+    }
+  }
+}

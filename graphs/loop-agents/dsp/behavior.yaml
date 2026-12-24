@@ -1,0 +1,6 @@
+apiVersion: elanous.dev/elan-behavior/v1
+agent: dsp
+rows:
+  - id: idle-ready-acts
+    when: { kpi: idle_hands_with_ready_cells, below_target: true }
+    expect: { acts_at_least: 1 }

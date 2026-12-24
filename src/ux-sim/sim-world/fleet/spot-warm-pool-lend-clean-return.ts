@@ -2,16 +2,19 @@
 // files, processes and a relay key, and a job writes down what it finds when it starts, so a skipped or unconfirmed cleaning shows as a leak.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { borrowSpot, type SpotDeps } from '../../../res-graphs/spot-workers.js';
+import { borrowSpot, nodeHand, readHandProof, type SpotDeps } from '../../../res-graphs/spot-workers.js';
 import { nodeRefill, refillLoop } from '../../../kit/fleet-conductor/refill.js';
-import { readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { nodePlace, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { poolSpots } from '../../../res-graphs/spot-warm-pool.js';
+import { OTHER_WORK } from '../../../res-graphs/spot-retire-guard.js';
+import { eligibility, type HostFact } from '../../../kit/resource-facts/index.js';
+import { batchOut } from './spot-implement-role.js';
 import { goal, world } from './fleet-place-in-two-minutes.js';
 import { spotWorld } from './guardian-spot-workers.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
 const HQ = 'a'.repeat(40), NEXT = 'b'.repeat(40), HOUR = 3600;
-interface Box { files: string[]; procs: string[]; key: string | null; sha: string; cleaned: number; base?: string[]; seal?: string; unsaved?: boolean }
+interface Box { files: string[]; procs: string[]; key: string | null; sha: string; cleaned: number; base?: string[]; seal?: string; unsaved?: boolean; atWork?: string }
 type Fault = 'clean' | 'silent' | 'key' | 'proc' | null;
 
 export function poolWorld(universe: string) {
@@ -34,7 +37,7 @@ export function poolWorld(universe: string) {
         job: id => jobs[id] ?? 'none',
         commitAt: sha => sha === HQ ? 1_000_000 : sha === NEXT ? 1_000_000 + 24 * HOUR : null,
         stop: async host => { const b = box(host); if (s.fault !== 'proc') b.procs = []; return b.procs.length; },
-        save: async host => box(host).unsaved ? 'checkpoint of 1 work trees did not arrive' : null,
+        save: async host => box(host).atWork ? `${OTHER_WORK}${box(host).atWork}` : box(host).unsaved ? 'checkpoint of 1 work trees did not arrive' : null,
         revoke: async host => { const b = box(host), key = b.key; b.key = null; if (s.fault === 'key') return false; if (key) dead.add(key); return true; },
         build: async host => box(host).sha,
         clean: async (host, seal) => {
@@ -60,11 +63,12 @@ export function poolWorld(universe: string) {
     return null;
   };
   const end = (host: string, id: string, how: 'ended' | 'lost' = 'ended') => { jobs[id] = how; delete placed[host]; };
+  const occupy = (host: string) => { placed[host] = 1; };
   const live = () => w.fleet().workers.filter(x => x.stage === 'warm/lend' && x.state === 'ready').map(x => x.host);
   const acts = (act: string) => w.events().filter(e => e.kind === 'spot-pool' && e.act === act);
   /** Work waits → the guardian warms one spot → the keeper proves it clean. */
   const warm = async (waiting = 1): Promise<string> => { s.waiting = waiting; await guard(); await keep(); return live()[0] ?? ''; };
-  return { w, s, box, seen, dead, deps, keep, guard, start, run, end, live, acts, warm };
+  return { w, s, box, seen, dead, deps, keep, guard, start, run, end, occupy, live, acts, warm };
 }
 type World = ReturnType<typeof poolWorld>;
 type Check = (what: string, got: unknown, want?: unknown) => void;
@@ -76,6 +80,9 @@ const scene = (id: string, title: string, body: (p: World, is: Check) => Promise
     finally { p.w.restoreEnv(); }
     return bad.length ? { ok: false, diff: bad.join(' | ') } : { ok: true };
   } });
+
+/** The router's own answer about a cheap check on this spot, from the row the guardian wrote for it. */
+const checkThere = (p: World, host: string, as: Parameters<typeof eligibility>[1] = 'cheap-check'): string => eligibility({ host, health: 'ok', source: 'ledger', ...p.w.registry[host] } as unknown as HostFact, as, null).why;
 
 /** The cleaning could not be confirmed: this spot is never lent again, it leaves, and a new one takes its place. */
 async function replaced(p: World, is: Check, fault: Fault) {
@@ -136,6 +143,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     const first = launched[0]?.id ?? '';
     p.end(host, first); c.seen.ended = [first]; await c.refill(1);
     is('not before it is clean', launched.length, 1);
+    const room = ports.resourceRoom; ports.resourceRoom = () => ({ cap: 0, left: 0, slots: 0, why: 'batch cap' }); nodePlace(c.d('no-room')); ports.resourceRoom = room;
+    is('the empty seat names its real reason', (c.events('hosts-out').at(-1)?.hosts as Record<string, string> | undefined)?.[host], 'the warm spot is lent to ' + first);
     p.w.tick(3); await p.keep();
     await refillLoop(() => c.d('tick-next', 2), { ...looked, loopSec: 0.1 });
     is('then the next one, alone', launched.map(l => l.goals.length), [1, 1]);
@@ -224,6 +233,72 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     aws.forEach((f, k) => writeFileSync(proof(f), text[k]!));
     p.w.tick(5);
     is('bought once the image is proven', !!await p.warm(5));
+  }),
+  scene('-PROVES-FIRST', 'A check asks for the same role a lent spot has → it is refused there, so the proof comes first', async (p, is) => {
+    const host = await p.warm();
+    is('a cheap check', checkThere(p, host), 'kept for one fleet job at a time');
+    is('a judge body or a hand tab', checkThere(p, host, 'hand-placement'), 'kept for one fleet job at a time');
+    is('a fleet goal is not kept out', !checkThere(p, host, 'ta-launch').startsWith('kept for'));
+    is('the fleet gets it', p.start(host, 'job-1'), null);
+  }),
+  scene('-BUSY-FROM-START', 'Other work runs there from the first minute → ten minutes later it is a check server, and a new spot takes its place', async (p, is) => {
+    p.s.waiting = 1; await p.guard();
+    const host = p.live()[0]!;
+    p.occupy(host); p.w.tick(3); await p.keep();
+    is('not at once', p.w.fleet().workers.find(x => x.host === host)?.stage, 'warm/lend');
+    p.w.tick(9); await p.keep();
+    const row = p.w.fleet().workers.find(x => x.host === host);
+    is('a check server', [row?.stage, row?.roles?.includes('hand'), row?.roles?.includes('test'), p.w.cloud[host]?.state], ['test', false, true, 'running']);
+    is('checks may go there', !/^(?:kept for|no role)/u.test(checkThere(p, host)));
+    is('the reason is kept', /not proven clean \d+ min after it was ready: other work ran/.test(String(row?.checksOnly)));
+    p.w.tick(3); await p.guard(); await p.keep();
+    is('a new one is warm', p.live().filter(h => h !== host).length, 1);
+  }),
+  scene('-OTHER-WORK-STAYS', 'After a job, other work never leaves the spot → after an hour it is a check server, and nobody is called', async (p, is) => {
+    const host = await p.warm();
+    is('first loan', p.start(host, 'job-1'), null);
+    p.end(host, 'job-1'); p.box(host).atWork = 'bash, bun'; p.w.tick(3); await p.keep();
+    p.box(host).procs = ['a body of someone else']; p.w.tick(3); await p.keep(); p.w.tick(3); await p.keep();
+    is('nobody ends it', p.box(host).procs, ['a body of someone else']);
+    is('kept for now', p.w.fleet().workers.find(x => x.host === host)?.stage, 'warm/lend');
+    p.w.tick(61); await p.keep();
+    const row = p.w.fleet().workers.find(x => x.host === host);
+    is('a check server', [row?.stage, row?.roles?.includes('hand'), p.w.cloud[host]?.state], ['test', false, 'running']);
+    is('nobody called', p.w.incidents.filter(i => i.includes(host)).length, 0);
+    is('nothing deleted', p.box(host).files, ['file of job-1']);
+  }),
+  scene('-EVERY-WAIT-ENDS', 'HQ cannot say its build, or work that never borrowed the clean spot stays on it → each wait ends, and the spot serves checks', async (p, is) => {
+    const at = (h: string) => p.w.fleet().workers.find(x => x.host === h), hq = p.s as { hq: string | null }, build = hq.hq;
+    p.s.waiting = 1; await p.guard(); const first = p.live()[0]!;
+    hq.hq = null; p.w.tick(1); await p.keep(); p.w.tick(3); await p.keep();
+    is('kept for now', at(first)?.stage, 'warm/lend');
+    p.w.tick(9); await p.keep();
+    is('its first proof has an end', [at(first)?.stage, /HQ's build is unknown/.test(String(at(first)?.checksOnly))], ['test', true]);
+    hq.hq = build; p.w.tick(3); await p.guard(); p.w.tick(1); await p.keep(); await p.keep();
+    const second = p.live().find(h => h !== first)!;
+    p.occupy(second); p.w.tick(3); await p.keep(); p.w.tick(20); await p.keep();
+    is('a short visit takes nothing away', at(second)?.stage, 'warm/lend');
+    p.w.tick(45); await p.keep();
+    is('a long one does', [at(second)?.stage, /did not borrow it has run for \d+ min/.test(String(at(second)?.checksOnly)), p.w.cloud[second]?.state], ['test', true, 'running']);
+  }),
+  scene('-UNSAVED-AND-FOREIGN', 'HQ has no copy of the last job, HQ cannot say its build, and another hand starts work there → nobody ends that work, and the spot is kept', async (p, is) => {
+    const host = await p.warm(), hq = p.s as { hq: string | null };
+    is('first loan', p.start(host, 'job-1'), null);
+    p.end(host, 'job-1'); p.box(host).unsaved = true; hq.hq = null; p.w.tick(3); await p.keep();
+    p.box(host).procs = ['a body of someone else']; p.w.tick(3); await p.keep(); p.w.tick(70); await p.keep();
+    is('nobody ends it', p.box(host).procs, ['a body of someone else']);
+    is('still the pool\'s, not a check server', p.w.fleet().workers.find(x => x.host === host)?.stage, 'warm/lend');
+    is('a person is called', p.w.incidents.filter(i => i.includes(host)).length > 0);
+  }),
+  scene('-SPLIT-IS-NO-FAIL', 'The proof goal is answered with «split it» → no body ran, so the image has neither passed nor failed; the next goal decides', async (p, is) => {
+    const host = await p.warm(), { offers, onboard } = p.deps().policy, family = offers.find(o => o.id === p.w.fleet().workers.find(x => x.host === host)?.offerId)!.imageFamily!;
+    rmSync(join(p.w.root, 'spot-workers', onboard.hand!.proofDir, `${family.replace(/[^A-Za-z0-9._-]/g, '-')}.json`));
+    const prove = (summary: string, state: string) => nodeHand({ ...p.deps(), readBatch: () => batchOut([{ id: 'G', state, summary }]) }, 'hand-proof', host, 'fc-1', 'G');
+    is('split', [(await prove('decompose G: split into 3 pieces → HQ writes and places them, this goal waits for them', 'failed')).outcome, readHandProof(p.deps(), family)], ['again', null]);
+    is('a real failure', (await prove('incomplete blocked · could not start', 'failed')).outcome, 'fail');
+    await prove('CHILD_RESULT G pr=777 head=aaaaaaaaaaaa', 'done');
+    is('a pull request proves it', readHandProof(p.deps(), family)?.envelopes.map(e => e.pr), [777]);
+    is('ledger', p.w.events().filter(e => e.kind === 'hand-proof').map(e => e.ok), [null, false, true]);
   }),
   scene('-E8', 'A spot far behind HQ\'s build → not lent, replaced, never updated in place', async (p, is) => {
     const host = await p.warm();

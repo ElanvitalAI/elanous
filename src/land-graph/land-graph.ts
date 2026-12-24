@@ -1,8 +1,12 @@
+import type { MainReceiptFields } from './receipt-rules.js';
+import { capsuleRefusal } from './capsule-refusal.js';
 import { emitSignal } from '../kit/supervision/signals.js';
+import { REFUSED } from '../worker/capsule-security-result.js';
 import { isNonExecutablePath } from '../judge-butler/done-when.js';
 import { policiesDir } from '../kit/ops-values/reader.js';
 import { parse as parseYaml } from 'yaml';
 import { queueHeadMoves } from './smart-merge/head-move.js';
+import { readGreenSmartMergeParent } from './smart-merge/body.js';
 import { guardCrashed } from '../land-guard/direct-land-result.js';
 import { sweepFinisherKnobs } from './finisher-knob.js';
 /**
@@ -83,7 +87,7 @@ import {
   type IncrementalDecideDeps,
   type IncrementalDecideStats,
 } from './incremental-decide.js';
-import { classifyIsolationExit, classifyWaiverExit, guardErrorClass, isolationCause, legacyGuardError, legacyIsolationUnmeasured, legacyWaiverMisclassification, nextAction, redVerdict, TSC_LAND_RETRIES, tscUnmeasured, tscUnmeasuredCause, waiverCause, type NextAction, legacyRatchetUnmeasured, ratchetUnmeasured, ratchetUnmeasuredPolicy, ratchetUnmeasuredReason, gateFixAfter, type GateFix, ratchetTimeoutOnly, ratchetTimeoutRow, RATCHET_TIMEOUT_MARK } from './red-receipt.js';
+import { classifyIsolationExit, classifyWaiverExit, guardErrorClass, isolationCause, legacyGuardError, legacyIsolationUnmeasured, legacyWaiverMisclassification, nextAction, redVerdict, TSC_LAND_RETRIES, tscUnmeasured, tscUnmeasuredCause, waiverCause, type NextAction, legacyRatchetUnmeasured, ratchetUnmeasured, ratchetSuiteTimeout, ratchetUnmeasuredPolicy, ratchetUnmeasuredReason, gateFixAfter, type GateFix, ratchetTimeoutOnly, ratchetTimeoutRow, RATCHET_TIMEOUT_MARK } from './red-receipt.js';
 import { coordinatorOf, fillFix, reconcileIncidents, resolveOwner, type IncidentPolicy, type IncidentTick, type Refusal } from './refusal-incident.js';
 import { checkDeclaredOrder } from './declared-order.js';
 import { acquireLockSync } from '../storage/file-lock.js';
@@ -144,7 +148,7 @@ export function fleetProposalParent(pr: PrInfo): number | null {
   return match ? Number(match[1]) : null;
 }
 
-export interface Receipt {
+export interface Receipt extends MainReceiptFields {
   /** A conflicting GREEN is not a completed measurement for the finisher. */
   disagreeingGreenHost?: string;
   inferredHost?: boolean;
@@ -682,7 +686,7 @@ export function classifyLandExit(rc: number, rawText: string): RefusalClass | nu
   if (/baseline failure-name diff|baseline-name-diff/.test(text)) return 'baseline-failing-focused';
   if (tscUnmeasured(text)) return 'tsc-timeout';
   // RATCHET-UNMEASURED: the ratchet preflight never ran (host not allowed · bundle copy · ssh · no result line) — not a ratchet failure.
-  if (ratchetUnmeasured(text)) return 'ratchet-unmeasured';
+  if (ratchetUnmeasured(text) || (rc === 6 && ratchetSuiteTimeout(rawText))) return 'ratchet-unmeasured';
   switch (rc) {
     case 4: return /REFUSE base=/.test(text) ? 'base-not-main' : 'no-focused-stage';
     case 5: return classifyWaiverExit(rawText);
@@ -1210,11 +1214,12 @@ export interface LandDeps {
    *  so `slots` read at tick start kept «slots 6 full» while the guardian already said 19–24 · absent/null = `slots`. */
   slotsNow?(): number | null;
   cardSeat?: string;
-  listPrs(caller?: 'pr-triage' | 'land-graph'): Promise<PrInfo[]>;
+  /** `maxAgeSec`: a list so old will do, also one a push set aside (TRAIN-READS-THE-LIST-IT-HAS). Absent = one of the last minute, asked for and waited for. */
+  listPrs(caller?: 'pr-triage' | 'land-graph', maxAgeSec?: number): Promise<PrInfo[]>;
   /** `snapshot` = the open-PR snapshot this caller already read (one sweep, many PRs) · absent = read the shared file again. */
   prNow(pr: number, snapshot?: import('../kit/gh-governor/open-pr-snapshot.js').OpenPrSnapshotCopy): Promise<PrInfo | null>;
   /** The shared open-PR snapshot file as it is now. Never refreshes it and never waits for a refresher. */
-  openSnapshot?(): import('../kit/gh-governor/open-pr-snapshot.js').OpenPrSnapshotCopy | null;
+  openSnapshot?(maxAgeSec?: number): import('../kit/gh-governor/open-pr-snapshot.js').OpenPrSnapshotCopy | null;
   receipt(pr: number, head: string): Receipt | null;
   olderReceiptHead(pr: number, head: string): string | null;
   focused(r: Receipt): Focused;
@@ -1691,8 +1696,11 @@ function incidentFreezeVeto(d: Pick<LandDeps, 'org' | 'judHold'> & Partial<Pick<
 
 /** The JUD veto on a PR: a holds.json mark by the veto owner, a JUD HOLD verdict, or an active incident land freeze. */
 export function vetoFor(d: Pick<LandDeps, 'org' | 'judHold'> & Partial<Pick<LandDeps, 'stateRoot' | 'cellLink' | 'nameGuard'>>, holds: Record<string, { reason: string; by: string }>, pr: PrInfo): string | null {
+  const capsule = capsuleRefusal(d.stateRoot, pr);
+  if (capsule) return capsule;
   const own = holdVerdict(holds[String(pr.number)], d.org).block;
   if (own) return own;
+  if (pr.body?.includes(REFUSED)) return `capsule refusal: ${REFUSED}`;
   const unreadable = holdsUnreadable(holds);
   if (unreadable) {
     const hits = holdsSensitiveHits(pr.files ?? []);
@@ -2186,6 +2194,10 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         // either held for this tick or represented by its harvested outcome.
         for (const n of finishDesk.headMoves?.() ?? []) moving.add(n);
         finishStatus.inFlight = [...new Set(finishDesk.open())];
+        for (const job of finishDesk.collectHeadMoves?.() ?? []) {
+          try { await (await import('../cli/land-graph-cli.js')).finishHeadMoveJob(d, job); finishDesk.ackHeadMove?.(job); } // Wait for settlement before acknowledging the receipt.
+          catch (e) { finishStatus.errors.push(`head-move ${job.key}: ${String(e)}`); }
+        }
         finishDesk.collect(result => {
           finishStatus.collected.push(result.key);
           if (!result.receipt) { finishStatus.errors.push(`${result.key}: ${result.why}`); return; }
@@ -2444,7 +2456,9 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
             return ev.ratchetRawEvidence(res.text, windowMs === null ? null : ev.landsInFlight(byPr, pr.number, d.now().getTime(), windowMs));
           } catch { return undefined; } })()
           : undefined;
-        row({ pr: pr.number, head: pr.head, event: 'refused', cls, why: `${stop}${cause}${timeoutOnly ? RATCHET_TIMEOUT_MARK : ''}`, ctx: ctxNow, ...(auto ? { autoMerge: true } : {}), ...(raw ? { raw } : {}) });
+        const suiteTimeout = cls === 'ratchet-unmeasured' && ratchetSuiteTimeout(res.text);
+        const timeoutHosts = suiteTimeout ? [...new Set([...res.text.matchAll(/^RATCHET_HOST host=([^\s]+).*\bresult=unmeasured\b/gmu)].map(m => m[1]!))] : [];
+        row({ pr: pr.number, head: pr.head, event: 'refused', cls, why: `${stop}${cause}${timeoutOnly ? RATCHET_TIMEOUT_MARK : ''}${suiteTimeout ? ` · unmeasured-timeout${timeoutHosts.length ? ` · hosts=${timeoutHosts.join(',')}` : ''}` : ''}`, ctx: ctxNow, ...(auto ? { autoMerge: true } : {}), ...(raw ? { raw } : {}) });
         // SMART-MERGE: a land-time conflict with main is the finisher's — smart refresh this tick (resolved push or a
         // needs-finisher card with the hunks), no author card.
         if ((cls === 'merge-conflict' || cls === 'stale-base-revert') && d.smartMerge && d.finisher && !pr.crossRepo && pr.headRef) {
@@ -2454,7 +2468,14 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         // TSC-TIMEOUT at land time: retried next tick on the next host; the RES card only once the retries are spent.
         // RATCHET-UNMEASURED: no author card (nothing to fix in the PR) · one GUARDIAN card when the retries are spent.
         if (cls === 'ratchet-unmeasured') {
-          if (ratchetUnmeasuredRows(rowsOf(pr.number), pr.number, pr.head).length === ratchetUnmeasuredPolicy().retries) sendCard(pr.number, pr.head, card(cls, pr, `rc=${res.rc} · ${ratchetUnmeasuredReason(res.text)}`, d.cardSeat, d.org), cls);
+          const attempts = ratchetUnmeasuredRows(rowsOf(pr.number), pr.number, pr.head);
+          const hosts = [...new Set(attempts.flatMap(x => /hosts=([^\s·]+)/u.exec(x.why ?? '')?.[1]?.split(',') ?? []))];
+          if ((suiteTimeout && hosts.length >= 2 && !rowsOf(pr.number).some(x => x.head === pr.head && x.event === 'card' && x.cls === cls)) ||
+              (!suiteTimeout && attempts.length === ratchetUnmeasuredPolicy().retries)) {
+            const extra = `rc=${res.rc} · ${ratchetUnmeasuredReason(res.text)}${hosts.length ? ` · hosts=${hosts.join(',')}` : ''}`;
+            const alert = card(cls, pr, extra, d.cardSeat, d.org);
+            sendCard(pr.number, pr.head, { ...alert, to: [d.cardSeat ?? 'GUARDIAN'] }, cls);
+          }
           return 'refused';
         }
         if (timeoutOnly && ratchetTimeoutRows(rowsOf(pr.number), pr.number, pr.head).length < ratchetUnmeasuredPolicy().timeoutTries) return 'refused';
@@ -2649,9 +2670,20 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     steps.mark('repair-facts');
     if (finishDesk?.submitHeadMove && finBook && finisherDeskReadable && deskOpenReadable) {
       try {
+        const board = d.repairCell?.board();
+        const movePriority = (p: PrInfo) => {
+          const cell = d.cellLink?.(p);
+          const priority = cell ? board?.items?.get(cell.id)?.priority : undefined;
+          return priority === 'P0' ? 0 : priority === 'P1' ? 1 : priority === 'P2' ? 2 : 3; // not-policy: board priority sort ranks
+        };
         queueHeadMoves(d.stateRoot, prs, now.getTime(), moving,
           p => trainBoarded.has(p.number) || activeFinisherPrs.has(p.number) || deskOpenPrs.has(p.number) || !!vetoFor(d, holds, p),
-          finishDesk.submitHeadMove, curMainSha);
+          finishDesk.submitHeadMove, curMainSha, p => {
+            const parent = readGreenSmartMergeParent(join(d.stateRoot, 'land-graph'), p.number, p.head);
+            const r = d.receipt(p.number, p.head) ?? (parent ? d.receipt(p.number, parent) : null);
+            return !!r && !r.red && !r.disagreeingGreenHost;
+          }, movePriority);
+
       } catch (e) { finishStatus.errors.push(String(e)); }
     }
     for (const n of moving) activeFinisherPrs.add(n);
@@ -2954,11 +2986,11 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           reasons.set(pr.number, `wait · ${parkedWhy}`);
           out.decisions.push({ pr: pr.number, head: pr.head, action: 'wait', why: parkedWhy, next });
           decideMsByPr.push({ pr: pr.number, ms: Date.now() - prStartedAt, why: `${dirtyReason ?? 'reused'} · parked` });
-          // budget-parked PRs write their «wait · re-decide next tick» row too (deduped per head) — the ledger shows the deferral.
+          // Each budget-parked pass records its own deferral; a repeated wait is still a new observation.
           {
             // a land in flight is a decision; a PR nobody had time for is not
             const prevF = flying ? lastFor(rowsOf(pr.number), pr.number, pr.head, 'decision') : prevPark;
-            if (!flying) { if (prevPark?.why !== parkedWhy) row({ pr: pr.number, head: pr.head, event: 'not-seen', why: parkedWhy, next }); }
+            if (!flying) { row({ pr: pr.number, head: pr.head, event: 'not-seen', why: parkedWhy, next }); }
             else if (!prevF || prevF.action !== 'wait' || prevF.why !== parkedWhy || prevF.cls || prevF.next?.owner !== next.owner || prevF.next?.action !== next.action) {
               row({ pr: pr.number, head: pr.head, event: 'decision', action: 'wait', why: parkedWhy, next });
             }
@@ -3307,7 +3339,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       }
       // The guard reads the re-read body (declared removals) — the refusal binds to that context.
       const ctxNow = refusalContext(fresh, receipt, baselineDiff);
-      const holdNow = vetoFor(d, readHolds(d.stateRoot), pr);
+      const holdNow = vetoFor(d, readHolds(d.stateRoot), fresh);
       if (holdNow) { row({ pr: pr.number, head: pr.head, event: 'refused', cls: 'held', why: holdNow }); continue; }
       // LAND-SINGLE-RESPECTS-HOLDS: a queue drop of this head written after the decision still holds it (re-read before the merge).
       const intakeHoldNow = singleLaneHoldOf(fresh, { drop: queueDropOf(d, pr.number) });
@@ -3583,6 +3615,11 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           const ordinary: FinishCand[] = [];
           for (const c of eligible) {
             if (!canStart()) break;
+            // Receipt supply may have queued this head earlier in the same tick. Do not send the same pregate to the finisher desk.
+            if (c.kind === 'pregate' && rehome) {
+              try { if (rehome.open(c.pr.number, c.pr.head)) continue; }
+              catch (e) { finishStatus.errors.push(String(e)); continue; }
+            }
             if (c.kind !== 'pregate' || !smartMergePregate(c.pr)) {
               ordinary.push(c);
               continue;
@@ -3852,6 +3889,20 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     }
     return out;
   } finally {
+    if (out.error) {
+      if (d.landedReadStats) out.landedReads = d.landedReadStats();
+      if (!d.dry && !d.synthetic) {
+        const p = join(landHome(d.stateRoot), 'last-tick.json');
+        let prev: Record<string, unknown> = {};
+        try { prev = JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>; } catch { /* no previous tick */ }
+        try {
+          mkdirSync(landHome(d.stateRoot), { recursive: true });
+          writeFileSync(p, JSON.stringify({ ...prev, at, mode: d.mode, landedReadActor: out.landedReadActor, landedReads: out.landedReads, readError: out.error }));
+        } catch (writeErr) {
+          noteRecordErr(`last-tick-write-failed: ${writeErr instanceof Error ? writeErr.message : String(writeErr)}`);
+        }
+      }
+    }
     carryStopped = true;
     if (carryTimer) clearTimeout(carryTimer);
     release();

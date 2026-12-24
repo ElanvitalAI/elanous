@@ -11,7 +11,7 @@ function deferred<T>() {
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe('createTerminalInputSender', () => {
-  test('queues before ready, then sends each key chunk in order with the post-ready session', async () => {
+  test('queues before ready, then sends every chunk at once, in order, with the post-ready session', async () => {
     const ready = deferred<string>();
     const firstSend = deferred<unknown>();
     let sessionId = 'old-session';
@@ -34,12 +34,14 @@ describe('createTerminalInputSender', () => {
     ready.resolve('new-session');
     await flush();
     expect(sessionId).toBe('old-session');
-    expect(sends).toEqual([{ method: 'terminal/input', sessionId: 'new-session', terminalId: 'term-1', data: 'ab', peerId: 'peer-1' }]);
+    // The answer to the first chunk has not come yet.
+    expect(sends).toEqual(['ab', 'c'].map((data) => ({ method: 'terminal/input', sessionId: 'new-session', terminalId: 'term-1', data, peerId: 'peer-1' })));
     sessionId = 'subsequent-session';
+    sender.push('d');
     firstSend.resolve({});
     await flush();
-    expect(sends.map(({ data }) => data)).toEqual(['ab', 'c']);
-    expect(sends.map(({ sessionId: sid }) => sid)).toEqual(['new-session', 'new-session']);
+    expect(sends.map(({ data }) => data)).toEqual(['ab', 'c', 'd']);
+    expect(sends.map(({ sessionId: sid }) => sid)).toEqual(['new-session', 'new-session', 'new-session']);
     sender.dispose();
   });
 
@@ -112,7 +114,7 @@ describe('createTerminalInputSender', () => {
     sender.dispose();
   });
 
-  test('logs dropped bytes and clears the pending queue when the first send fails', async () => {
+  test('reports all keys lost with a broken connection once, and never sends them again', async () => {
     const failure = deferred<unknown>();
     const logs: Array<{ event: string; reason: string; dropped: number }> = [];
     const sent: string[] = [];
@@ -128,12 +130,51 @@ describe('createTerminalInputSender', () => {
     sender.push('한');
     await flush();
     failure.reject(new Error('offline'));
-    await flush();
+    await flush(); await flush(); // the report waits one turn for the other lost keys
     expect(logs).toEqual([{ event: 'webterm.input.send-error', reason: 'Error: offline', dropped: 5 }]);
     sender.push('later');
     await flush();
-    expect(sent).toEqual(['ab', 'later']);
+    expect(sent).toEqual(['ab', '한', 'later']);
     sender.dispose();
+  });
+
+  test('reports only failed bytes when a middle pipelined send fails, without retrying', async () => {
+    const responses = [deferred<unknown>(), deferred<unknown>(), deferred<unknown>()];
+    const sent: string[] = [];
+    const logs: Array<{ event: string; reason: string; dropped: number }> = [];
+    const sender = createTerminalInputSender({
+      send: (_method, params) => { sent.push(params.data); return responses[sent.length - 1].promise; },
+      ready: Promise.resolve('session'),
+      getSessionId: () => 'session',
+      terminalId: 'term-1',
+      getPeerId: () => 'peer-1',
+      log: (event, details) => logs.push({ event, ...details }),
+    });
+    await flush();
+    sender.push('a');
+    sender.push('한');
+    sender.push('c');
+    expect(sent).toEqual(['a', '한', 'c']);
+    responses[1].reject(new Error('offline'));
+    responses[2].resolve({});
+    responses[0].resolve({});
+    await flush(); await flush(); // reporting is deferred to collect lost keys
+    expect(logs).toEqual([{ event: 'webterm.input.send-error', reason: 'Error: offline', dropped: 3 }]);
+    expect(sent).toEqual(['a', '한', 'c']);
+    sender.dispose();
+  });
+
+  test('a lost key is reported while another is still on its way, also when the page reconnects at that moment', async () => {
+    const lost = deferred<unknown>(); const reports: number[] = [];
+    const open = () => createTerminalInputSender({
+      send: (_method, params) => (params.data === 'lost' ? lost.promise : new Promise(() => {})), ready: Promise.resolve('session'), getSessionId: () => 'session',
+      terminalId: 'term-1', getPeerId: () => 'peer-1', log: (_event, { dropped }) => { reports.push(dropped); },
+    });
+    const stays = open(); const leaves = open(); await flush();
+    for (const sender of [stays, leaves]) { sender.push('lost'); sender.push('on its way'); }
+    lost.reject(new Error('refused')); await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    leaves.dispose(); expect(reports).toEqual([4]);
+    await flush(); expect(reports).toEqual([4, 4]); stays.dispose();
   });
 
   test('discards queued data on dispose before ready', async () => {

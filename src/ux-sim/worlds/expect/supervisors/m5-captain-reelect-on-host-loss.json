@@ -4,7 +4,7 @@
     "supervisors/GOAL-M5-CAPTAIN-REELECT-ON-HOST-LOSS-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-21 M5-CAPTAIN-REELECT-ON-HOST-LOSS",
-      "reason": "Confirmed host loss elects exactly one surviving captain despite an unreadable source; repeated or unknown observations do not re-elect, all-host loss leaves no captain, and no work advances. Process lifecycle edges are n/a: no process is launched."
+      "reason": "Stored ticks elect one survivor and fence the returning former owner; a live driver observes loss before election and completes every unit. A locally dead owner can resume with and without host census. Host and worker observations are simulated; no real multi-host run is claimed."
     }
   }
 }

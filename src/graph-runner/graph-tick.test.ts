@@ -596,3 +596,42 @@ test('a lock left by a crashed tick (dead owner pid) is taken over; a live owner
   expect(await tick(graph, { deps: { root, isAlive: (pid) => pid !== 424242 } })).toEqual({ action: 'idle' });
   expect(existsSync(lock)).toBe(false);
 });
+
+test('a v2 weave scheduled through the real source starts once per occurrence', async () => {
+  const { graph, root } = fixture();
+  writeFileSync(graph, `apiVersion: elanous.dev/graph/v2
+graph: { id: tick-test, version: 1.0.0, layer: flow, purpose: scheduled weave }
+triggers: { schedule: { type: cron, cron: "0 15 * * *" } }
+entry: step
+nodes:
+  - { id: step, type: gate }
+edges:
+  - { from: step, on: outcome, map: { ok: done, failed: failed } }
+terminal: [done, failed]
+`);
+  const targetDir = join(root, 'graphs'); mkdirSync(targetDir);
+  writeFileSync(join(targetDir, 'after.yaml'), `apiVersion: elanous.dev/graph/v2
+graph: { id: after, version: 1.0.0, layer: flow, purpose: follow schedule }
+loop: { trigger: { events: ['weave:tick-test.done'] } }
+entry: step
+nodes:
+  - { id: step, type: gate }
+edges:
+  - { from: step, on: outcome, map: { ok: done, failed: failed } }
+terminal: [done, failed]
+`);
+  let callback: (() => Promise<void>) | undefined;
+  const results: Array<{action: string; status?: string; runId?: string}> = [];
+  const source = createScheduleSource({ now: () => Date.parse('2026-11-17T15:00:00Z'), cronSchedule: (_expr, cb) => {
+    callback = () => Promise.resolve(cb()); return { stop() {} };
+  } });
+  source.subscribeGraph(graph, async fire => { results.push(await runScheduledGraphTick(graph, fire, { root }, tick)); });
+  await source.start();
+  try {
+    expect(callback).toBeDefined();
+    await callback!(); await callback!();
+    expect(results.map(result => [result.action, result.status])).toEqual([['started', 'done'], ['idle', 'done']]);
+    expect(results[1]?.runId).toBe(results[0]?.runId);
+    expect(latestGraphRun('after', root)?.status).toBe('done');
+  } finally { await source.stop(); }
+});

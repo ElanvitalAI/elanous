@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FIRST-LINE-ONE-REPLY-NO-CARD": {
+      "expect": "green",
+      "reason": "A greeting, a one-word answer, a short question and a line to translate open no goal card and ask no brain; real work still opens one.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

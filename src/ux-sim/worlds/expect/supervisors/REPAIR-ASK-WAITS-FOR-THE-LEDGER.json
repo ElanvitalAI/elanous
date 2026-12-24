@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-ASK-WAITS-FOR-THE-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-24 REPAIR-ASK-WAITS-FOR-THE-LEDGER",
+      "reason": "A pull request repair asked for while a round holds the ledger waits in the line instead of coming back busy."
+    }
+  }
+}

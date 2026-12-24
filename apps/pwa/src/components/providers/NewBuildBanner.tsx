@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from 'react';
 import { debugLog } from '@/lib/debug';
+import { useWords } from '@/lib/screen-words';
 import { extractBuildId, isNewBuild, probeServedBuild } from '@/lib/new-build';
 
 const CHECK_MS = 120_000;
@@ -18,6 +19,7 @@ function documentBuildId(): string | null {
 }
 
 export function NewBuildBanner() {
+  const words = useWords();
   const [served, setServed] = useState<string | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
 
@@ -51,9 +53,9 @@ export function NewBuildBanner() {
   if (!isNewBuild(current, served)) return null;
   return (
     <div role="status" className="fixed inset-x-2 bottom-2 z-[60] mx-auto flex max-w-md items-center gap-3 rounded-md border border-primary/50 bg-background/95 px-3 py-2 text-sm shadow-lg" data-pwa-new-build>
-      <span className="flex-1">새 판이 있습니다 — 이 화면은 이전 판으로 돌고 있어요.</span>
+      <span className="flex-1">{words('A new version is ready. This window still runs the old one.')}</span>
       <button type="button" onClick={() => { debugLog('pwa.new-build.reload', { current, served }); window.location.reload(); }} className="rounded-md bg-primary px-2 py-1 text-primary-foreground">
-        새로고침
+        {words('Reload')}
       </button>
     </div>
   );

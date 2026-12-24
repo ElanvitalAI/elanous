@@ -27,6 +27,7 @@ test('answers each launcher of the repo policy with installed = found on the pan
   const res = await handleDesktopTerminalLaunchers(req(), {
     authorize: () => true,
     policy: () => policy,
+    platform: 'linux',
     agyOptions: missingAgy,
     which: (command) => { asked.push(command); return command === 'codex' || command === 'eln' ? `/usr/local/bin/${command}` : null; },
   });
@@ -74,4 +75,20 @@ test('a failing sign-in detection never fails the picker: every launcher answers
   expect(res.status).toBe(200);
   const body = await res.json() as { launchers: Array<{ signedIn: boolean | null }> };
   expect(body.launchers.every((l) => l.signedIn === null)).toBe(true);
+});
+
+test('on Windows the install lines are PowerShell ones; elsewhere they stay as they were', async () => {
+  const lines = async (platform: NodeJS.Platform) => {
+    const res = await handleDesktopTerminalLaunchers(req(), {
+      authorize: () => true, policy: () => loadDesktopTerminalLaunchers(), agyOptions: missingAgy, which: () => null, platform });
+    const body = await res.json() as { launchers: Array<{ id: string; install: string }> };
+    return Object.fromEntries(body.launchers.map((l) => [l.id, l.install]));
+  };
+  const windows = await lines('win32');
+  expect(windows.claude).toBe('irm https://claude.ai/install.ps1 | iex');
+  expect(windows.agy).toBe('irm https://antigravity.google/cli/install.ps1 | iex');
+  expect(windows.eln).toBe('irm https://github.com/ElanvitalAI/elanous/releases/latest/download/install.ps1 | iex');
+  expect(windows.codex).toBe('npm install -g @openai/codex');
+  expect(Object.values(windows).filter((line) => /curl|bash/.test(line))).toEqual([]);
+  expect((await lines('linux')).claude).toBe('curl -fsSL https://claude.ai/install.sh | bash');
 });

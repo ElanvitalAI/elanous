@@ -31,7 +31,7 @@ beforeEach(() => {
   db = openTriggerRegistry(join(dir, 'state'));
   clock = new Date('2026-11-26T10:00:00Z');
   // HOSTS-FROM-REGISTRY-TAGS: a synthetic registry — msb1 tagged role:release-host, aws1 role:release-absorb (no live ledger read).
-  writeFileSync(join(dir, 'policy.json'), JSON.stringify({ hosts: { msb1: { tags: ['role:release-host'] }, aws1: { tags: ['role:release-absorb'], paidApproved: true } } }));
+  writeFileSync(join(dir, 'policy.json'), JSON.stringify({ hosts: { 'msb1': { tags: ['role:release-host'] }, 'aws1': { tags: ['role:release-absorb'], paidApproved: true } } }));
   process.env.RESOURCE_FACTS_POLICY = join(dir, 'policy.json'); process.env.RESOURCE_FACTS_LEDGER = join(dir, 'no-ledger.jsonl'); resetResourceFactsCache();
 });
 afterEach(() => { delete process.env.RESOURCE_FACTS_POLICY; delete process.env.RESOURCE_FACTS_LEDGER; resetResourceFactsCache(); });
@@ -80,7 +80,7 @@ describe('absorbs: registering the absorber retires the absorbed trigger', () =>
 });
 
 describe('the audit verdict on the real declarations', () => {
-  // Caller-driven helper graphs under graphs/triggers/ (e.g. union-reconcile.yaml) carry no loop: block.
+  // Caller-driven helper graphs live outside graphs/triggers/ and carry no loop: block.
   const files = readdirSync(join(REPO, 'graphs', 'triggers')).filter(f => {
     if (!/\.ya?ml$/.test(f) || f === 'recipes.yaml' || f.endsWith('.rhythm.yaml')) return false;
     const doc = parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', f), 'utf8')) as { loop?: unknown } | null;
@@ -88,7 +88,7 @@ describe('the audit verdict on the real declarations', () => {
   }).sort();
 
   test('declarations: retro/idle-triage/reservation/ready-pool yaml gone, absorbers declare them, owners per org (landing TC · REL/RES → OP)', () => {
-    expect(files.filter(f => ['op-retro.yaml', 'op-idle-triage.yaml', 'res-reservation.yaml', 'res-ready-pool.yaml'].includes(f))).toEqual([]);
+    expect(readdirSync(join(REPO, 'graphs', 'triggers')).filter(f => ['op-retro.yaml', 'op-idle-triage.yaml', 'res-reservation.yaml', 'res-ready-pool.yaml'].includes(f))).toEqual([]);
     const decls = Object.fromEntries(files.map(f => { const d = readTriggerDecl(join('graphs', 'triggers', f), REPO); return [d.graphId, d]; }));
     expect(decls['op-pulse']!.absorbs).toEqual(['op-retro']);
     expect(decls['board-steward']!.absorbs).toEqual(['op-idle-triage']);
@@ -182,7 +182,7 @@ describe.each(SEEDS)('SIM release-traffic absorbs res-reservation · seed %i', (
 describe.each(SEEDS)('SIM res-burst-lease absorbs res-ready-pool · seed %i', (seed) => {
   const graph = parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', 'res-burst-lease.yaml'), 'utf8')) as { entry_node: string; nodes: { node_id: string; recipe?: string }[]; edges: { from: string; map: Record<string, string> }[] };
   const recipes = parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', 'recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
-  const nodeCmd = (recipe: string) => recipes[recipe.replace(/^cmd:/, '')]!.command.split('res-nodes.ts" ')[1]!;
+  const nodeCmd = (recipe: string) => recipes[recipe.replace(/^cmd:/, '')]!.command.split('res-nodes.ts ')[1]!;
   let calls: string[];
   const hosts = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'];
   const walk = (runId: string, failStep: string | null): string[] => {
@@ -212,3 +212,17 @@ describe.each(SEEDS)('SIM res-burst-lease absorbs res-ready-pool · seed %i', (s
     expect(path).toContain('fail');
   });
 });
+
+// MAIN-RED-WAVE-405: extend the landed proof entrance; no second scene pack.
+// Each child runs the existing real dispatcher/router/registry scene with its isolated outside ports.
+for (const file of [
+  'src/ux-sim/sim-world/supervisors/repair-throughput.test.ts',
+  'src/kit/supervisor-index/kpi-owners.sim.test.ts',
+  'src/llm-quota-fallback-e2e.test.ts',
+  'src/skills/tools/ops-ledger.test.ts',
+]) {
+  test(`MAIN-RED-WAVE-405 follow-up entrance: ${file}`, () => {
+    const result = Bun.spawnSync([process.execPath, 'test', file, ...(file.endsWith('ops-ledger.test.ts') ? ['-t', 'MsgPost suggests'] : file.endsWith('kpi-owners.sim.test.ts') ? ['-t', 'KPI-OWN-SHIPPED|liaison-derived'] : [])], { cwd: REPO, stdout: 'pipe', stderr: 'pipe' });
+    expect({ exit: result.exitCode, failure: result.exitCode === 0 ? '' : result.stderr.toString() }).toEqual({ exit: 0, failure: '' });
+  });
+}

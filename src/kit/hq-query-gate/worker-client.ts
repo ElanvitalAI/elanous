@@ -12,7 +12,7 @@ import { Worker } from 'node:worker_threads';
 import type { HqAnswer, HqGatePolicy, HqQuery } from './index.js';
 import type { WorkerReply, WorkerRequest } from './worker.js';
 
-type Pending = { resolve: (r: WorkerReply) => void; reject: (e: Error) => void; at: number };
+type Pending = { resolve: (r: WorkerReply) => void; reject: (e: Error) => void; at: number; workNext: boolean };
 
 export function createWorkerRunner(policy: () => HqGatePolicy, opts: { url?: URL; log?: (event: string, f: Record<string, unknown>) => void } = {}): {
   run(q: HqQuery, timeoutMs: number): Promise<HqAnswer>;
@@ -72,16 +72,21 @@ export function createWorkerRunner(policy: () => HqGatePolicy, opts: { url?: URL
       reject(new Error('walk busy: previous caller timed out'));
       return;
     }
+    // Bound each worker request so callers can fall back if the worker stalls.
     const timer = setTimeout(() => {
       if (pending.delete(id)) {
         if (req.op === 'query' && req.q.query === 'work-next' && running?.id === id) {
           log('walk-timeout', { runningMs: Date.now() - running.since, timeoutMs });
+          for (const [queuedId, queued] of pending) if (queued.workNext) {
+            pending.delete(queuedId);
+            queued.reject(new Error('walk busy: previous caller timed out'));
+          }
         }
         reject(new Error(`no answer in ${timeoutMs} ms`));
       }
     }, timeoutMs);
     timer.unref?.();
-    pending.set(id, { at: Date.now(), resolve: (r) => { clearTimeout(timer); resolve(r as Answered); }, reject: (e) => { clearTimeout(timer); reject(e); } });
+    pending.set(id, { at: Date.now(), workNext: req.op === 'query' && req.q.query === 'work-next', resolve: (r) => { clearTimeout(timer); resolve(r as Answered); }, reject: (e) => { clearTimeout(timer); reject(e); } });
     outstanding.add(id);
     w.postMessage({ ...req, id, ...(req.op === 'query' ? { deadline: Date.now() + timeoutMs } : {}) } as WorkerRequest);
   });

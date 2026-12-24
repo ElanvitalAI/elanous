@@ -170,7 +170,7 @@ describe('STACK-DEFER — a chain child released with its unlanded parent but no
 describe('STACK-4 — a 5-PR chain whose root lands: the other 4 ride ONE train', () => {
   test.each([
     { name: 'lands in order on the shared receipt', revokeAdmission: false },
-    { name: 'never calls land after admission is revoked', revokeAdmission: true },
+    { name: 'lands only what does not stand on the PR whose admission was revoked', revokeAdmission: true },
   ])('a released chain $name', async ({ revokeAdmission }) => {
     // a real chain: each child's diff to main carries its ancestors' files too
     const own: Record<number, string[]> = { 42896: ['src/h/a.ts'], 42898: ['src/h/b.ts'], 42899: ['src/h/c.ts'], 42900: ['src/h/d.ts'] };
@@ -228,15 +228,14 @@ describe('STACK-4 — a 5-PR chain whose root lands: the other 4 ride ONE train'
       const res = await runLandTrain(train, ports, POLICY, { root });
       const expectedOrder = [42896, 42898, 42899, 42900, 43001];
       expect(res.status).toBe('done');
-      expect(checked).toEqual([{ main, commit, prs: expectedOrder }]);
+      expect(checked).toEqual([{ main, commit, prs: expectedOrder }, ...(revokeAdmission ? [{ main, commit, prs: [42896, 43001] }] : [])]);
       expect(res.refused).toEqual([]);
       expect(res.culprits).toEqual([]);
       if (revokeAdmission) {
-        expect(attempts).toEqual([]);
-        expect(res.landed).toEqual([]);
-        expect([...res.sentBack].sort((a, b) => a.pr - b.pr)).toEqual(expectedOrder.map((pr) => ({
-          pr, why: pr === 42898 ? 'reboard-wait: no GREEN receipt for current head' : 'bundle changed during receipt revalidation',
-        })));
+        expect(attempts.map(({ pr, checksBeforeLand }) => ({ pr, checksBeforeLand }))).toEqual([42896, 43001].map((pr) => ({ pr, checksBeforeLand: 2 })));
+        expect(res.landed.map(({ pr }) => pr)).toEqual([42896, 43001]);
+        expect(res.sentBack).toEqual([{ pr: 42898, why: 'reboard-wait: no GREEN receipt for current head' },
+          { pr: 42899, why: 'stack parent #42898 left the bundle' }, { pr: 42900, why: 'stack parent #42899 left the bundle' }]);
       } else {
         const receipt: LandReceipt = { main, commit, checks: 'ratchet+tsc+isolation', prs: Object.fromEntries(expectedOrder.map((pr) => [pr, car(pr, 400).head])) };
         expect(attempts).toEqual(expectedOrder.map((pr) => ({ pr, receipt, checksBeforeLand: 1 })));
@@ -254,4 +253,28 @@ describe('STACK-4 — a 5-PR chain whose root lands: the other 4 ride ONE train'
     const plain = composeTrain([42896, 42898, 42899, 42900].map((pr) => car(pr, 400, chainFiles(pr))), POLICY);
     expect(plain.train.map((c) => c.pr)).toEqual([42896]);
   });
+});
+
+// The parent is refused at the land step itself, after the bundle was measured GREEN. Its commits are inside every child.
+test.each([
+  ['refused', { landed: false, detail: 'land guard refused' }],
+  ['held', { landed: false, held: true, detail: 'merge API timeout' }],
+] as const)('STACK-PARENT-LAND-REFUSED: a parent that is %s at the land step keeps its children out · the others land', async (_name, answer) => {
+  const tried: number[] = [];
+  const ports: TrainPorts = {
+    now: () => T0, ledger: () => {}, main: async () => 'd'.repeat(40),
+    build: async (_m, cars) => ({ commit: 'a'.repeat(40), merged: [...cars], conflicts: [] }),
+    check: async () => ({ verdict: 'green', detail: 'sim green', signature: '' }),
+    land: async (c) => { tried.push(c.pr); return c.pr === 501 ? answer : { landed: true, detail: 'sim landed', mergeSha: 'b'.repeat(40) }; },
+  };
+  const a = 'src/h/a.ts', b = 'src/h/b.ts', c = 'src/h/c.ts';
+  const cars = [car(501, 400, [a]), { ...car(502, 400, [a, b]), stackParent: 501 }, { ...car(503, 400, [a, b, c]), stackParent: 502 }, car(504, 400, ['src/other/x.ts'])];
+  const root = mkdtempSync(join(tmpdir(), 'stack-refused-'));
+  try {
+    const res = await runLandTrain(cars, ports, POLICY, { root });
+    expect(tried.sort()).toEqual([501, 504]);
+    expect(res.landed.map(({ pr }) => pr)).toEqual([504]);
+    expect(res.sentBack.filter(({ pr }) => pr > 501)).toEqual([
+      { pr: 502, why: 'stack parent #501 did not land' }, { pr: 503, why: 'stack parent #502 did not land' }]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

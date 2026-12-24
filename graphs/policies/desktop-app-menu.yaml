@@ -29,6 +29,7 @@ menus:
       - { slot: installed-apps }
       # BOOTH-STUDIO-M1 — Booth Studio (내부 문서 `BOOTH-STUDIO`): its own window, one at a time.
       - { action: booth-studio.open, label: "{atelier.display}" }
+      - { action: settings.my-info, label: "Settings › Browser › My details…", label_ko: "설정 › 브라우저 › 내 정보…" }
       - { action: credits.redeem, label: "Settings › Connections & codes…" }
       # DESKTOP-UPDATE-CHECK-BEFORE-SETUP — always there, also while the setup screen is up; it always answers (features/updates).
       - { action: updates.check, label: "Check for Updates…", label_ko: "업데이트 확인…", platforms: [win32, darwin] }
@@ -106,6 +107,7 @@ ko:
   Stock indicators: 주식 지표
   Installed Apps: 설치한 앱
   No installed apps yet: 아직 설치한 앱이 없습니다
+  "Atelier · Pavilion": 아뜰리에 · 파빌리온
   "Settings › Connections & codes…": 설정 › 연결과 코드…
   "What's New…": 새로운 기능…
   Show Advanced Features: 고급 기능 보이기

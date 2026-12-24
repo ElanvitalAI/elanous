@@ -83,7 +83,8 @@ export function createReadModel(deps: ReadModelDeps): { run(q: HqQuery): HqAnswe
     const { ctx, ageMs, source } = ctxNow();
     const held: Array<() => void> = [];
     let pullOnly: string | undefined;
-    const result = deps.walk(q.seat, heldBoards(deps.boards(q, ctx), held, (why) => { pullOnly ??= why; }), { ...(q.scope ? { scope: q.scope } : {}) });
+    const pullCtx = { ...ctx, handPool: { model: !q.handModel || q.handModel === '-' ? null : q.handModel, unknownRecorded: false } };
+    const result = deps.walk(q.seat, heldBoards(deps.boards(q, pullCtx), held, (why) => { pullOnly ??= why; }), { ...(q.scope ? { scope: q.scope } : {}) });
     if (result.code === 0) { stats.needsCli++; return { kind: 'needs-cli', why: `work next: claimable ${result.cell.id} — the claim runs in the CLI`, ageMs }; }
     if (ctx.prFactsError?.()) pullOnly ??= 'the open PRs are not known here';
     if (pullOnly) { stats.needsCli++; return { kind: 'needs-cli', why: `work next: ${pullOnly} — the pull runs in the CLI`, ageMs }; }

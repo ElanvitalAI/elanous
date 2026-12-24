@@ -19,10 +19,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { loadChaosCatalog } from '../../kit/chaos-drill/catalog.js';
 import { chaosReport, drillLedgerPath, readDrillLedger, runDrill } from '../../kit/chaos-drill/executor.js';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { runGraph } from '../../graph-runner/runner.js';
+import { applyRecordedDecision, approvalDecisionPath } from '../../graph-runner/runner/approval.js';
+import { loadGraphApprovalA3Policy } from '../../graph-runner/graph-approval-card.js';
 import { dispatchDeclaredGraphExternalEvent } from '../../graph-runner/graph-events.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../../instance/resolve.js';
 import type { GraphNodeLifecycleEvent, GraphRunOptions, GraphRunState } from '../../graph-runner/runner-types.js';
@@ -365,7 +367,7 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
     return { ok: false, error: `universe-refused: Play runs only in the sim universe in M0 (asked ${universe})` };
   const prior = input.continuePlayId ? readRecord(input.root, input.continuePlayId) : undefined;
   if (input.continuePlayId && !prior) return { ok: false, error: `play-not-found: ${input.continuePlayId}` };
-  if (prior && prior.result.status !== 'paused') return { ok: false, error: `play-not-paused: ${input.continuePlayId} is ${prior.result.status}` };
+  if (prior && prior.result.status !== 'paused' && prior.result.status !== 'needs-human') return { ok: false, error: `play-not-paused: ${input.continuePlayId} is ${prior.result.status}` };
   if (input.override && !prior) return { ok: false, error: 'override-needs-continue: a live edit continues a paused Play (continuePlayId)' };
   if (prior && input.from) return { ok: false, error: 'continue-with-from: a continued Play resumes at its paused node' };
 
@@ -418,6 +420,44 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   if (!PLAY_ID.test(playId)) return { ok: false, error: `invalid play id: ${playId}` };
   const dir = playDir(input.root, playId);
   const stateRoot = join(dir, 'state');
+  let approvalState: GraphRunState | undefined;
+  let approvalClaim: string | undefined;
+  let claimUsedError = 'approval-already-used';
+  if (prior?.result.status === 'needs-human') {
+    if (input.override) return { ok: false, error: 'override-needs-breakpoint: approve before editing a paused node' };
+    const statePath = join(stateRoot, 'graph-runs', prior.runGraphId, `${prior.result.runId}.json`);
+    try {
+      const saved = JSON.parse(readFileSync(statePath, 'utf8')) as GraphRunState;
+      if (saved.graphId !== prior.runGraphId || saved.runId !== prior.result.runId || saved.statePath !== statePath ||
+          saved.status !== 'awaiting-approval' || !saved.pending || saved.path.at(-1) !== saved.pending.nodeId)
+        return { ok: false, error: 'approval-run-node-visit-mismatch' };
+      approvalClaim = `${statePath}.${saved.path.length}.play-consumed`;
+      if (existsSync(approvalClaim)) return { ok: false, error: 'approval-already-used' };
+      const missing = `approval-decision-missing: run=${saved.runId} node=${saved.pending.nodeId} visit=${saved.path.filter(node => node === saved.pending!.nodeId).length}`;
+      if (!existsSync(approvalDecisionPath(saved))) return { ok: false, error: missing };
+      const validated = applyRecordedDecision(saved);
+      if (!validated.pending?.decision) return { ok: false, error: missing };
+      if (validated.pending.decision !== 'approved') return { ok: false, error: 'approval-rejected' };
+      const decidedAt = Date.parse(validated.pending.decidedAt ?? '');
+      const age = Date.now() - decidedAt;
+      if (!Number.isFinite(decidedAt) || age < 0 || age >= loadGraphApprovalA3Policy().staleApprovalMs)
+        return { ok: false, error: 'approval-expired' };
+      approvalState = validated;
+    } catch (error) {
+      return { ok: false, error: `approval-invalid: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  } else if (prior?.result.status === 'paused') {
+    const statePath = join(stateRoot, 'graph-runs', prior.runGraphId, `${prior.result.runId}.json`);
+    try {
+      const saved = JSON.parse(readFileSync(statePath, 'utf8')) as GraphRunState;
+      if (saved.path.some((_, index) => existsSync(`${statePath}.${index + 1}.decision.json`))) {
+        approvalClaim = `${statePath}.play-continued`;
+        claimUsedError = 'play-already-continuing';
+      }
+    } catch (error) {
+      return { ok: false, error: `play-state-invalid: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
   // clock absent = the policy's fixed time (two Plays → the same hash) · `now` only when the set says so (kept in receipt.json).
   const clockStart = prior ? new Date(prior.clockMs).toISOString() : set.clock === 'now' ? new Date().toISOString() : set.clock ?? policy.sim.defaultClock;
   const clock = createFakeClock(clockStart);
@@ -449,6 +489,13 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   } catch (error) {
     return { ok: false, error: (error instanceof Error ? error.message : String(error)).replace(/[\r\n]+/g, ' ') };
   }
+  if (approvalClaim) {
+    try { writeFileSync(approvalClaim, `${new Date().toISOString()}\n`, { flag: 'wx' }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return { ok: false, error: claimUsedError };
+      return { ok: false, error: `approval-claim-failed: ${String(error)}` };
+    }
+  }
   mkdirSync(dir, { recursive: true });
   const by = input.by ?? 'canvas';
 
@@ -479,13 +526,16 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   let paused = false;
   let topRunId: string | undefined;
   const times: string[] = [];
+  const rawNodes = (parseYaml(yaml) as { nodes?: unknown[] }).nodes ?? [];
+  const irreversible = new Set(rawNodes.filter(isObj).filter(n => n.irreversible === true).map(n => String(n[nodeKey(format)])));
+  let stoppedAt: string | undefined;
   const stopBefore = input.stopBefore;
   const lifecycle = (e: GraphNodeLifecycleEvent): void => {
     if (e.graphId !== template.graphId && e.graphId !== graphId) return;
     if (topRunId && e.runId !== topRunId) return;
     topRunId ??= e.runId;
     if (e.phase === 'start') { world.enterNode(e.nodeId); clock.advance(policy.sim.stepMs); times.push(clock.now().toISOString()); }
-    if (e.phase === 'leave' && stopBefore && e.nextNodeId === stopBefore && !controller.signal.aborted) { paused = true; controller.abort(); }
+    if (e.phase === 'leave' && e.nextNodeId && (e.nextNodeId === stopBefore || irreversible.has(e.nextNodeId)) && !controller.signal.aborted) { stoppedAt = e.nextNodeId; paused = true; controller.abort(); }
   };
   const runInput = set.trigger ?? {};
   const base = (signal: AbortSignal): GraphRunOptions => ({
@@ -497,17 +547,24 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   let startIdx = 0;
   try {
     const resumeAt = prior ? prior.result.pausedAt : input.from;
-    if (resumeAt === undefined) {
-      if (stopBefore && stopBefore === graph.entry) { paused = true; controller.abort(); }
+    if (approvalState) {
+      startIdx = approvalState.nodes.length;
+      topRunId = approvalState.runId;
+      state = await runGraph(graphFile, { ...base(controller.signal), resumeRunId: approvalState.runId, resumeGraphId: approvalState.graphId });
+    } else if (resumeAt === undefined) {
+      if (stopBefore === graph.entry || irreversible.has(graph.entry)) { stoppedAt = graph.entry; paused = true; controller.abort(); }
       state = await runGraph(graphFile, base(controller.signal));
     } else {
       // Seed a saved run: a primed run (stopped before its first node) whose path is the prefix ⊕ the resume node.
       let prefix: RunRecord[];
+      let before: string | undefined; // the run the prefix comes from: a person's yes in it stays theirs, it is not asked again
       if (prior) {
-        const saved = JSON.parse(readFileSync(join(stateRoot, 'graph-runs', prior.runGraphId, `${prior.result.runId}.json`), 'utf8')) as GraphRunState;
+        before = join(stateRoot, 'graph-runs', prior.runGraphId, `${prior.result.runId}.json`);
+        const saved = JSON.parse(readFileSync(before, 'utf8')) as GraphRunState;
         prefix = saved.nodes;
       } else if (recorded) {
-        const saved = JSON.parse(readFileSync(join(playDir(input.root, recorded.result.playId), 'state', 'graph-runs', recorded.runGraphId, `${recorded.result.runId}.json`), 'utf8')) as GraphRunState;
+        before = join(playDir(input.root, recorded.result.playId), 'state', 'graph-runs', recorded.runGraphId, `${recorded.result.runId}.json`);
+        const saved = JSON.parse(readFileSync(before, 'utf8')) as GraphRunState;
         const at = saved.path.lastIndexOf(input.from!);
         if (at < 0) return { ok: false, error: `from-not-in-recording: ${input.from} was not reached in ${recorded.result.playId}` };
         prefix = saved.nodes.slice(0, at);
@@ -530,8 +587,14 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
       seeded.status = 'paused';
       delete seeded.reason;
       writeFileSync(primed.statePath, JSON.stringify(seeded, null, 2));
+      if (before) {
+        for (let i = 0; i < prefix.length; i++) {
+          const decision = `${before}.${i + 1}.decision.json`;
+          if (existsSync(decision)) linkSync(decision, `${primed.statePath}.${i + 1}.decision.json`);
+        }
+      }
       startIdx = prefix.length;
-      if (stopBefore && stopBefore === resumeAt && !prior) { paused = true; controller.abort(); }
+      if ((stopBefore === resumeAt || irreversible.has(resumeAt)) && !prior) { stoppedAt = resumeAt; paused = true; controller.abort(); }
       topRunId = primed.runId;
       state = await runGraph(graphFile, { ...base(controller.signal), resumeRunId: primed.runId, resumeGraphId: primed.graphId, fromNodeId: resumeAt });
     }
@@ -546,13 +609,13 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   const seq0 = priorSteps.length ? priorSteps[priorSteps.length - 1]!.seq : 0;
   const steps = [...priorSteps, ...stepsOf(state.nodes, startIdx, [], times, seq0, clock.now().toISOString())];
   const lastNode = state.path.at(-1) ?? null;
-  const pausedAt = status === 'paused' ? (stopBefore ?? undefined) : undefined;
+  const pausedAt = status === 'paused' ? (stoppedAt ?? stopBefore ?? undefined) : undefined;
   const grid = world.grid?.snapshot();
   let chaos: PlayResult['chaos'];
   if (input.chaosCards) {
     try {
       const yard = await injectPlayChaos({ yaml, root: input.root, cards: input.chaosCards });
-      chaos = { cards: yard.results.map(({ node, drill }) => ({ node, monkey: drill.monkey, drill: drill.drill, verdict: drill.verdict })),
+      chaos = { cards: yard.results.map(({ node, drill }) => ({ node, monkey: drill.monkey, drill: drill.drill, verdict: drill.verdict, detectedBy: drill.detectedBy, healedBy: drill.healedBy, mttrMin: drill.mttrMin })),
         selfHealPct: yard.report.selfHealPct };
     } catch (error) {
       ledgerRow(dir, { kind: 'error', playId, error: String(error) });
@@ -652,7 +715,18 @@ export async function comparePlayWeaves(input: {
   // Eliminate host paths, random run IDs and wall time; the measured rows and decision remain intact.
   const stableSide = (which: 'a' | 'b') => ({ graphHash: sha256(input[which].yaml), set: input[which].set,
     receipt: receipt[which].receipt });
-  const stable = { schema: 'simkit-ab@1' as const, pack: 'weave-play', seeds: [...input.seeds], edgeCount: input.edgeCount,
+  // Hash-tie contract: identical graph hash ⇒ a pure set comparison (the same graph bytes ran on both sides).
+  const sameGraph = sha256(input.a.yaml) === sha256(input.b.yaml);
+  const canon = (v: unknown): unknown => Array.isArray(v) ? v.map(canon) : v && typeof v === 'object'
+    ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([x], [y]) => x < y ? -1 : 1).map(([k, x]) => [k, canon(x)])) : v;
+  const sameSet = JSON.stringify(canon(input.a.set)) === JSON.stringify(canon(input.b.set));
+  const comparison = { kind: sameGraph ? (sameSet ? 'identical' : 'set') : (sameSet ? 'graph' : 'graph+set') as 'identical' | 'set' | 'graph' | 'graph+set',
+    sameGraphHash: sameGraph, sameSet,
+    why: sameGraph ? (sameSet ? 'same graph hash and same set: the sides are identical, so the verdict must be tie' : 'same graph hash: only the assumption sets differ')
+      : sameSet ? 'graph hashes differ and the assumption sets are the same: this is a graph comparison'
+        : 'graph hashes and assumption sets differ: the verdict may mix graph and set effects' };
+  if (comparison.kind === 'identical' && receipt.verdict !== 'tie') throw new Error(`A/B identical sides must tie, got ${receipt.verdict}`);
+  const stable = { schema: 'simkit-ab@1' as const, pack: 'weave-play', seeds: [...input.seeds], edgeCount: input.edgeCount, comparison,
     a: stableSide('a'), b: stableSide('b'), axes: receipt.axes, decision: receipt.decision, verdict: receipt.verdict };
   return { ...stable, digest: sha256(JSON.stringify(stable)) };
 }

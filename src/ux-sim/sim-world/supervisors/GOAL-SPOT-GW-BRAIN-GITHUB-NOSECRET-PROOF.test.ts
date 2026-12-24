@@ -79,6 +79,60 @@ test('gateway client → grant → HQ, seat hold and revocation fence the next t
   store.db.close();
 });
 
+test('a big implementation turn passes, settles to the reported usage and both hour caps still refuse', async () => {
+  const store = new GrantStore(':memory:');
+  const policy = loadGrantPolicy();
+  const identity = policy.spot!, brain = policy.spotBrain!;
+  const seats = ['i-01234567', 'i-89abcdef'].map(instanceId => {
+    expectSpot(store.db, identity, { instanceId, region: Object.keys(identity.certificates)[0]!, accountId: '1'.repeat(12), roles: ['hand'], pool: 'sim' });
+    const token = 'est_' + sha256(crypto.randomUUID());
+    store.db.run('UPDATE expected_cells SET token_sha256=?,expires=lease WHERE instance=?', [sha256(token), instanceId]);
+    return token;
+  });
+  const P90_INPUT = 90_538; // Source: the p90 turn of HQ's relay audit 12-22
+  let done: object = { usage: { inputTokens: P90_INPUT, outputTokens: 299 } };
+  const relay = makeGrantRelay({ policy: () => policy, store, adapters: {}, peer: () => null, record() {}, keyFor: async () => null,
+    searchProviders: async () => [{ id: 'sim', displayName: 'Sim', available: () => true,
+      search: async () => ({ providerName: 'Sim', durationMs: 1, hits: [] }) }],
+    spot: { url: () => 'http://100.64.0.9', token: async () => 'synthetic', send: async () => {
+      // The usage line arrives split across chunks and after other lines.
+      const wire = JSON.stringify({ event: { type: 'text', delta: '답' } }) + '\n' + JSON.stringify({ done }) + '\n';
+      const bytes = new TextEncoder().encode(wire), at = [bytes.indexOf(10) + 1, bytes.length - 9];
+      return new Response(new ReadableStream({ start(c) {
+        for (const part of [bytes.slice(0, at[0]), bytes.slice(at[0], at[1]), bytes.slice(at[1])]) c.enqueue(part);
+        c.close();
+      } }), { headers: { 'content-type': 'application/x-ndjson' } });
+    } } });
+  // Bytes, not tokens: about four per token for code.
+  const turn = async (seat = 0) => {
+    const r = await relay.handle(new Request(policy.redeem.defaultRelay + '/v1/spot/brain', { method: 'POST', headers: { authorization: 'Bearer ' + seats[seat] },
+      body: JSON.stringify({ backend: 'x', capsule: 'c', messages: [{ role: 'user', content: 'x'.repeat(P90_INPUT * 4) }] }) }));
+    const body = await r.text();
+    await Bun.sleep(0);
+    return r.ok ? 'ok' : JSON.parse(body).error.code;
+  };
+  const held = () => store.db.query<{ n: number }, []>('SELECT sum(tokens) n FROM spot_brain_holds').get()!.n;
+  expect(await turn()).toBe('ok');
+  expect(held()).toBe(P90_INPUT + 299);
+  done = {};
+  expect(await turn()).toBe('ok');
+  const estimate = held() - (P90_INPUT + 299);
+  // Source: #50490 — graphs/policies/compute-grant.yaml bytes_per_token and max_output; the fixture sends four bytes per input token.
+  expect(estimate).toBeGreaterThan(P90_INPUT + brain.maxOutput);
+  identity.hourly.brainTokens = held();
+  expect(await turn()).toBe('seat-cap-reached');
+  expect(await turn(1)).toBe('ok');
+  identity.hourly.brainTokens *= 3;
+  brain.tokensAll = held();
+  expect(await turn(1)).toBe('relay-cap-reached');
+  const searchRes = await relay.handle(new Request(policy.redeem.defaultRelay + '/v1/spot/search', {
+    method: 'POST', headers: { authorization: 'Bearer ' + seats[1] },
+    body: JSON.stringify({ op: 'probe' }),
+  }));
+  expect(searchRes.status).toBe(200);
+  store.db.close();
+});
+
 test('gateway golden, user-data and env scan clean, incremental fetch works and push fails', () => {
   const root = mkdtempSync(join(tmpdir(), 'spot-image-'));
   const bake = resolve('scripts/dr/spot-gateway-image.sh');

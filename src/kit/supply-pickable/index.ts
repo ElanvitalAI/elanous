@@ -11,10 +11,10 @@
 //    raw (display rounds). The floor is throughput-targets `pickable_per_idle` (BRD's control KPI) — no number here.
 
 export interface IdleBodies { readonly idle: number | null; readonly hands: number | null; readonly fleetRoom: number | null; readonly why?: string }
-/** Idle hands ⊕ the fleet's free goal room · a stale / unread source counts as unread · both unread = null. */
+/** Idle hands ⊕ the fleet's free goal room · either unread source leaves the total unknown. */
 export function idleBodies(hands: number | null, fleetRoom: number | null): IdleBodies {
-  if (hands === null && fleetRoom === null) return { idle: null, hands, fleetRoom, why: 'idle hands snapshot and fleet capacity both unread or stale' };
-  return { idle: (hands ?? 0) + (fleetRoom ?? 0), hands, fleetRoom };
+  if (hands === null || fleetRoom === null) return { idle: null, hands, fleetRoom, why: 'idle hands snapshot or fleet capacity unread or stale' };
+  return { idle: hands + fleetRoom, hands, fleetRoom };
 }
 
 /** pickable ÷ max(1, idle) — the raw ratio (never rounded before a comparison) · null when either side is unmeasured. */

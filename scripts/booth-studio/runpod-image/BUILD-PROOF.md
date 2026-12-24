@@ -1,5 +1,7 @@
 # v4-candidate build proof
 
+**Historical only:** this records the previous Dockerfile, which baked DINOv3. It does not measure or verify the revised runtime-download image. Do not rerun its build command as instructions for the current Dockerfile.
+
 ## 원격 빌드
 
 - 플랫폼은 `linux/amd64`이고 데몬은 이 미션의 HQ 원격 Docker 컨텍스트다. 재실행 시 해당 컨텍스트를 `DOCKER_CONTEXT`에 지정한다.

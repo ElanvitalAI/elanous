@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-KNOWS-MARKET-PACKS": {
+      "expect": "green",
+      "reason": "Signed market pack participates in studio discovery",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

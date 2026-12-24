@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-484100": {
+      "expect": "green",
+      "reason": "Synthetic escalation intake and the train manager's independently authorized reversible pin.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

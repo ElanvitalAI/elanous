@@ -59,6 +59,17 @@ describe('HOST-READINESS-GATE policy', () => {
 });
 
 describe('judge', () => {
+  test('Windows base readiness does not require the POSIX native PTY probe', () => {
+    const windows = { ...P, required: P.windows!.required };
+    const probe = { ...GOOD, os: 'Windows', arch: 'AMD64', platform_tag: 'ok', defender: 'ok', long_paths: 'ok', head_epoch: '1797627893' };
+    const healthy = judgeReadiness(probe, windows, 0, 1797627893);
+    expect(healthy.verdict).toBe('ready');
+    expect(healthy.failed).toEqual([]);
+    const unsafe = judgeReadiness({ ...probe, defender: 'unknown' }, windows, 0, 1797627893);
+    expect(unsafe.verdict).toBe('not-ready');
+    expect(unsafe.failed).toEqual(['defender']);
+    expect(judgeReadiness({ ...GOOD, pty_spawn: 'missing:node-pty' }, P, 0).failed).toContain('pty_spawn');
+  });
   test('SPOT-READY-REQUIRES-DEPS-INSTALLED: no node_modules fails pty_spawn instead of leaving it unmeasured', () => {
     const j = judgeReadiness(parseProbe(Object.entries({ ...GOOD, modules: '', native: 'skip' }).map(([k, v]) => `${k}=${v}`).join('\\n') + '\\npty_spawn=missing:node_modules'), P, 0);
     expect(j.verdict).toBe('not-ready');

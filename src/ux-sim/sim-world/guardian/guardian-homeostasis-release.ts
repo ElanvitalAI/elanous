@@ -28,7 +28,7 @@ export const runHomeostasisReleaseProof: SimWorldScenario['run'] = async (ctx) =
 
   const actor = (host: string) => foldWorld(readResourceLedger(path), new Date()).actors.find(a => a.id === `host:${host}`);
   const load: Record<string, number> = { [loadHost]: 2.4, [diskHost]: 0.2, [stillHot]: 2.0, [diskEarly]: 0.2, [reachHost]: 0.2 };
-  const disk: Record<string, number> = { [loadHost]: 40, [diskHost]: 98, [stillHot]: 40, [diskEarly]: 98, [reachHost]: 40 };
+  const disk: Record<string, number> = { [loadHost]: 600, [diskHost]: 20, [stillHot]: 600, [diskEarly]: 20, [reachHost]: 600 };
   const reach: Record<string, boolean> = { [loadHost]: true, [diskHost]: true, [stillHot]: true, [diskEarly]: true, [reachHost]: false };
   const doors: string[] = [];
   const rx: Array<Record<string, unknown>> = [];
@@ -43,7 +43,7 @@ export const runHomeostasisReleaseProof: SimWorldScenario['run'] = async (ctx) =
     }),
     reachable: (h: string) => reach[h] ?? true,
     loadRatio: (h: string) => load[h] ?? null,
-    diskPct: (h: string) => disk[h] ?? null,
+    diskSpace: (h: string) => disk[h] == null ? null : ({ totalGb: 1000, freeGb: disk[h]! }),
     runDoor: (h: string, argv: readonly string[]) => { doors.push(`${h}: ${argv.join(' ')}`); return { ok: true, line: 'ok' }; },
     prescriptions: () => rx.filter(r => !consumed.has(r.finding)),
     consume: (row: Record<string, unknown>) => { consumed.add(row.finding); },
@@ -53,7 +53,8 @@ export const runHomeostasisReleaseProof: SimWorldScenario['run'] = async (ctx) =
   const tick = () => runPlaybook(`${PLAYBOOKS}/consume-prescriptions.yaml`, 'K-GUARDIAN-DUTY-RX', ports, { ...opts, duty: 'consume-prescriptions' });
   const holdOf = (host: string) => (actor(host)?.meta.maintenance as { by?: string; note?: string } | null | undefined) ?? null;
   const ledger = join(ctx.universeRoot, 'homeostasis', 'emergency.jsonl');
-  const releaseRows = () => (existsSync(ledger) ? readFileSync(ledger, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, unknown>) : [])
+  const ledgerRows = () => existsSync(ledger) ? readFileSync(ledger, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, unknown>) : [];
+  const releaseRows = () => ledgerRows()
     .filter(r => r.kind === 'hold-release').map(r => `${String(r.host)}:${String(r.class)}:${String(r.measured)}:${String(r.ok)}`);
 
   // Legacy load holds (older version before LOAD-HOLD-RETURNS-BY-LOAD stopped closing busy hosts)
@@ -74,13 +75,13 @@ export const runHomeostasisReleaseProof: SimWorldScenario['run'] = async (ctx) =
   const heldEarly = holdOf(diskEarly); const heldReach = holdOf(reachHost);
 
   // Finding 1: diskEarly recovers and disk-pressure duty runs BEFORE consume-prescriptions tick — it must still leave a hold-release row
-  disk[diskEarly] = 70;
+  disk[diskEarly] = 300;
   runPlaybook(`${PLAYBOOKS}/disk-pressure.yaml`, 'K-GUARDIAN-DUTY-DISK', ports, { ...opts, duty: 'disk-pressure', onlyHost: diskEarly });
   const earlyAfterDiskDuty = [holdOf(diskEarly), actor(diskEarly)?.meta.health];
   const earlyReleaseRows = releaseRows();
 
   // measured recovery: load falls on loadHost (stillHot stays above 1.0) · disk frees on diskHost · reachHost answers again
-  load[loadHost] = 0.3; load[stillHot] = 1.2; disk[diskHost] = 70; reach[reachHost] = true;
+  load[loadHost] = 0.3; load[stillHot] = 1.2; disk[diskHost] = 300; reach[reachHost] = true;
   const doorsBefore = doors.length;
   const second = tick();
   // Finding 2: consume-prescriptions skips reach-owned `homeostasis:host-exclude`; host-facts sweep lifts it on reach recovery
@@ -96,15 +97,17 @@ export const runHomeostasisReleaseProof: SimWorldScenario['run'] = async (ctx) =
     ['early disk hold held', heldEarly?.by, 'homeostasis'],
     ['host-exclude reach hold held', heldReach?.note?.startsWith('homeostasis:host-exclude'), true],
     ['disk duty releases diskEarly', earlyAfterDiskDuty, [null, 'healthy']],
-    ['disk duty leaves hold-release row', earlyReleaseRows, ['sim-gate-d:disk:70%:true']],
+    ['disk duty leaves hold-release row', earlyReleaseRows, ['sim-gate-d:disk:300 GB free:true']],
     ['tick 2 ok', second.failed, []],
-    ['load hold released', [holdOf(loadHost), actor(loadHost)?.meta.health], [null, 'healthy']],
-    ['disk hold released', [holdOf(diskHost), actor(diskHost)?.meta.health], [null, 'healthy']],
+    ['C1 E1 U1 load hold after the load fell', [holdOf(loadHost), actor(loadHost)?.meta.health], [null, 'healthy']],
+    ['C1 E1 disk hold after the free space came back', [holdOf(diskHost), actor(diskHost)?.meta.health], [null, 'healthy']],
     ['still-hot host stays held', [holdOf(stillHot)?.by, actor(stillHot)?.meta.health], ['homeostasis', 'reserved']],
     ['consume-prescriptions skips host-exclude reach hold', reachAfterConsume, ['homeostasis', 'reserved']],
     ['host-facts releases host-exclude on reach recovery', reachAfterFacts, [null, 'healthy']],
-    ['no relief door on release tick', doors.length - doorsBefore, 0],
-    ['release rows retained', releaseRows(), ['sim-gate-d:disk:70%:true', 'sim-gate-a:load:load/cores 0.30:true', 'sim-gate-b:disk:70%:true']],
+    ['C1 E1 cleaning doors run on the tick that ended the load hold and the disk hold', doors.length - doorsBefore, 0],
+    ['C1 holds left once every reading recovered (load, disk, disk freed by the disk duty, unreachable host)', [loadHost, diskHost, diskEarly, reachHost].filter(h => holdOf(h)), []],
+    ['C1 holds that no release duty owns', ledgerRows().filter(r => r.kind === 'hold-unowned').map(r => `${String(r.host)}:${String(r.hold)}`), []],
+    ['release rows retained', releaseRows(), ['sim-gate-d:disk:300 GB free:true', 'sim-gate-a:load:load/cores 0.30:true', 'sim-gate-b:disk:300 GB free:true']],
     ['release rows survive a third tick', (tick(), releaseRows().length), 3],
   ];
   for (const [check, actual, expected] of checks) {

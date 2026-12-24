@@ -174,14 +174,22 @@ export function coreContract(parent: GoalContract, plan: Extract<SplitPlan, { sp
 export function liveCellAdd(cell: EdgeCell, p: CoreEdgeSplitPolicy, deps: {
   readonly spawn: (bin: string, args: readonly string[], opts: { env: NodeJS.ProcessEnv; timeoutMs: number }) => { status: number | null; out: string };
   readonly writeTemp: (name: string, text: string) => string;
+  /** What the door said when it took nothing. Without it the record has only the id, and nobody can tell why. */
+  readonly refused?: (said: string, answered: boolean) => void;
 }): 'added' | 'exists' | false {
   const file = deps.writeTemp(`${cell.id}.contract.json`, JSON.stringify(cell.contract));
   const [bin, ...args] = p.addArgv;
-  const r = deps.spawn(bin!, [...args, cell.id, cell.title, '--version', cell.version, '--priority', cell.priority, '--kind', 'code',
+  const r = deps.spawn(bin!, [...args, cell.id, cell.title,
+    // A goal of `eln harness ask` stands on no board (its version is `ask`): its pieces go to the board the door calls current.
+    ...(/^(?:\d+\.\d+\.\d+|archive-)/.test(cell.version) ? ['--version', cell.version] : []), '--priority', cell.priority, '--kind', 'code',
     '--contract', file, '--done', cell.done, '--source', cell.source,
     ...(cell.body ? ['--body', cell.body] : []), ...(cell.predecessors?.length ? ['--predecessor', ...cell.predecessors] : [])], { env: { ...process.env, ...p.addEnv }, timeoutMs: p.addTimeoutSec * 1000 });
   if (r.status === 0) return 'added';
-  return r.out.includes(p.existsMarker) ? 'exists' : false;
+  if (r.out.includes(p.existsMarker)) return 'exists';
+  const said = r.out.trim().split('\n').filter(l => !l.startsWith('⚠')).join(' ').slice(-400);
+  // Only the door's own refusal (❌) is an answer: a crash or a lost connection is asked again.
+  deps.refused?.(said || `no answer (exit ${r.status ?? 'none'})`, r.status !== null && /^❌/m.test(r.out));
+  return false;
 }
 
 // Review split: a MUST is already a defect assertion. Match its evidence against

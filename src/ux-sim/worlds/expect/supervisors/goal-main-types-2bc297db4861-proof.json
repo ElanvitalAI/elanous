@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-2BC297DB4861-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 MAIN-TYPES-2BC297DB4861",
+      "reason": "Candidate ranking handles null and missing board priorities after known priorities."
+    }
+  }
+}

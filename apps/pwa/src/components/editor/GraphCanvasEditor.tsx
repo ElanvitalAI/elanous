@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useUnsavedEdit } from '@/lib/unsaved-edit';
 import {
   Background, Controls, Handle, Position, ReactFlow,
   type Connection, type Edge, type Node, type NodeChange, type NodeProps, type NodeTypes, type ReactFlowInstance,
@@ -34,9 +35,11 @@ export interface GraphCanvasContext {
   saved: boolean;
   graph: CanvasGraph;
   selectedNodeIds?: readonly string[];
+  registerChaosDrop?: (handler: (node: string, monkey: string) => void) => () => void;
   steps?: GraphWizardSteps;
 }
 
+export const CHAOS_CARD_MIME = 'application/x-elanous-chaos-card';
 const KIND_MIME = 'application/x-elanous-graph-kind';
 const DESIGN_MIME = 'application/x-elanous-design-generation';
 const KIND_COLORS: Record<string, string> = {
@@ -59,6 +62,7 @@ interface CanvasNodeData extends Record<string, unknown> {
   /** CGE-UNITS — on a folded unit node (`group:<name>`): the card is that unit's headline (▣ 이름 · 눌러서 펼치기). */
   unit?: { name: string; state: GroupState };
   openUnit?: (name: string) => void;
+  onChaosDrop?: (node: string, monkey: string) => void;
 }
 
 /** Run state stays on the card as colour AND a word: the shared CSS only flashes «done» once, so without this a finished
@@ -91,6 +95,8 @@ export function CanvasNodeCard({ data, selected }: NodeProps) {
   const unit = node.unit ? UNIT_STATE_LOOK[node.unit.state] : undefined;
   return (
     <div data-testid={`canvas-node-${node.id}`} data-run-status={node.runStatus}
+      onDragOver={(event) => { if (node.onChaosDrop && Array.from(event.dataTransfer.types).includes(CHAOS_CARD_MIME)) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } }}
+      onDrop={(event) => { const monkey = event.dataTransfer.getData(CHAOS_CARD_MIME); if (node.onChaosDrop && monkey) { event.preventDefault(); event.stopPropagation(); node.onChaosDrop(node.id, monkey); } }}
       role={node.unit ? 'button' : undefined} tabIndex={node.unit ? 0 : undefined}
       onClick={(event) => { if (node.unit) { event.stopPropagation(); node.openUnit?.(node.unit.name); } }}
       onKeyDown={(event) => { if (node.unit && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); node.openUnit?.(node.unit.name); } }}
@@ -138,6 +144,8 @@ const CANVAS_CONTROL_TOKENS = {
   '--xy-controls-box-shadow': '0 0 0 1px var(--border)',
 } as CSSProperties;
 
+/** How long the pointer must rest on a card before it counts as pointed at — a pass-over on the way to the chat takes less. */
+const POINT_REST_MS = 400; // 출처: 내부 문서 `WORKFLOW-CANVAS` §7c — 지나가는 포인터는 고른 것이 아니다
 type Selection = { type: 'node'; id: string } | { type: 'edge'; index: number } | null;
 /** Result of the explicit «검증» (or of a save) for one exact YAML text. */
 type Check = { yaml: string; issues: CanvasIssue[]; server: boolean; from?: 'save' } | null;
@@ -201,6 +209,10 @@ export function GraphCanvasEditor({
   const [selection, setSelection] = useState<Selection>(null);
   const [scopeNodes, setScopeNodes] = useState<readonly string[]>([]);
   const [hovered, setHovered] = useState<string | null>(null);
+  /** The card the pointer last rested on. It stays the target while the pointer travels to the chat box; a click on a
+   *  card is stronger, and an empty-canvas click or a new graph lets go of it. Passing over or dragging does not count. */
+  const [pointed, setPointed] = useState<string | null>(null);
+  const restedSince = useRef<number | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [check, setCheck] = useState<Check>(null);
   const [busy, setBusy] = useState<'validate' | 'save' | 'load' | null>(null);
@@ -341,6 +353,7 @@ export function GraphCanvasEditor({
     setPackOverrides({});
     setLoadedSteps(undefined);
     setSelection(null);
+    setPointed(null);
     setCheck(null);
     setEditError(null);
     // On a phone the canvas sits in a scrolled column under the toolbar — bring it into view so the change is seen.
@@ -361,8 +374,14 @@ export function GraphCanvasEditor({
   const current = check?.yaml === yaml ? check : null;
   const serverIssues = current?.server ? current.issues : [];
   const issues = [...local.issues, ...serverIssues];
+  const chaosDropRef = useRef<((node: string, monkey: string) => void) | null>(null);
+  const registerChaosDrop = useCallback((handler: (node: string, monkey: string) => void) => {
+    chaosDropRef.current = handler;
+    return () => { if (chaosDropRef.current === handler) chaosDropRef.current = null; };
+  }, []);
   const context: GraphCanvasContext = {
-    graphId: graph.graphId, yaml, graph, selectedNodeIds: scopeNodes.filter(id => graph.nodes.some(node => node.id === id)),
+    registerChaosDrop,
+    graphId: graph.graphId, yaml, graph, selectedNodeIds: (hovered && graph.nodes.some(node => node.id === hovered) ? [hovered] : scopeNodes.length || !pointed ? scopeNodes : [pointed]).filter(id => graph.nodes.some(node => node.id === id)),
     ...(effectiveSteps ? { steps: effectiveSteps } : {}),
     valid: local.ok && serverIssues.length === 0,
     saved: saved?.id === graph.graphId && saved.yaml === yaml && (!positioned || saved.layout === layoutYaml) &&
@@ -371,7 +390,8 @@ export function GraphCanvasEditor({
   const contextRef = useRef(context);
   contextRef.current = context;
   // `graph` too: a drag changes positions but not the YAML, and the wizard needs to see the canvas as it stands.
-  useEffect(() => { onChange?.(contextRef.current); }, [onChange, graph, yaml, context.valid, context.saved, scopeNodes, JSON.stringify(effectiveSteps)]);
+  useUnsavedEdit(!context.saved && (graph.nodes.length > 0 || saved?.id === graph.graphId));
+  useEffect(() => { onChange?.(contextRef.current); }, [onChange, graph, yaml, context.valid, context.saved, scopeNodes, hovered, pointed, JSON.stringify(effectiveSteps)]);
 
   useEffect(() => {
     if (!client) return;
@@ -450,12 +470,15 @@ export function GraphCanvasEditor({
     id: node.id,
     type: 'canvas',
     position: { x: node.x, y: node.y },
-    selected: scopeNodes.includes(node.id),
+    // Without its measured size React Flow hides a rebuilt card for a moment; the pointer then «leaves» it and pointing never sticks.
+    ...(sizes[node.id] ? { measured: sizes[node.id] } : {}),
+    selected: scopeNodes.length ? scopeNodes.includes(node.id) : pointed === node.id,
     draggable: graph.nodes.some((candidate) => candidate.id === node.id),
     zIndex: 1,
     className: [nodeStatus ? nodeStatusClass(nodeStatus[node.id]) : '', newNodes.has(node.id) ? 'graph-wizard-new' : ''].filter(Boolean).join(' ') || undefined,
     ...(focus && !focus.nodes.has(node.id) ? { style: { opacity: WIRING_STYLE.dimNode } } : {}),
-    data: { id: node.id, kind: node.kind, recipe: node.recipe, ...(nodeLabels?.[node.id] ? { label: nodeLabels[node.id] } : {}), entry: viewGraph.entry === node.id, terminal: ends.has(node.id), issueCount: nodeIssueCount.get(node.id) ?? 0, flow,
+    data: { id: node.id, kind: node.kind, recipe: node.recipe,
+      ...(!navigation && graph.nodes.some(candidate => candidate.id === node.id) ? { onChaosDrop: (id: string, monkey: string) => chaosDropRef.current?.(id, monkey) } : {}), ...(nodeLabels?.[node.id] ? { label: nodeLabels[node.id] } : {}), entry: viewGraph.entry === node.id, terminal: ends.has(node.id), issueCount: nodeIssueCount.get(node.id) ?? 0, flow,
       ...(isGroupNodeId(node.id) ? { unit: { name: node.id.slice(GROUP_NODE_PREFIX.length), state: unitState(unitMembers.get(node.id.slice(GROUP_NODE_PREFIX.length)) ?? []) }, openUnit } : {}),
       ...(nodeStatus?.[node.id] ? { runStatus: nodeStatus[node.id] } : {}) } satisfies CanvasNodeData,
   }));
@@ -674,7 +697,7 @@ export function GraphCanvasEditor({
         <aside aria-label="노드 팔레트" className={wizardMode ? 'flex shrink-0 items-center gap-2 border-b border-border px-2 py-1.5' : 'shrink-0 border-b border-border p-2 min-[900px]:w-44 min-[900px]:overflow-y-auto min-[900px]:border-b-0 min-[900px]:border-r'}>
           <p className={`text-[11px] text-muted-foreground ${wizardMode ? 'shrink-0' : 'mb-1'}`}>{wizardMode ? '눌러서 추가' : <><span className="min-[900px]:hidden">눌러서 추가</span><span className="hidden min-[900px]:inline">끌어 놓거나 눌러서 추가</span></>}</p>
           <ul className={wizardMode ? 'flex min-w-0 gap-1 overflow-x-auto' : 'flex gap-1 overflow-x-auto min-[900px]:flex-col min-[900px]:overflow-visible'}>
-            {palette.map((entry) => (
+            {palette.filter((entry, index) => palette.findIndex((candidate) => candidate.kind === entry.kind) === index).map((entry) => (
               <li key={`${entry.plugin ?? 'core'}:${entry.kind}`} className="shrink-0">
                 <button type="button" draggable={!navigation} disabled={navigation} title={entry.description || entry.kind}
                   aria-label={`${entry.kind} 노드 추가`}
@@ -683,7 +706,7 @@ export function GraphCanvasEditor({
                   className="flex w-full items-center gap-1 rounded border border-border bg-background px-2 py-1.5 text-left text-xs hover:bg-muted"
                   style={{ borderLeft: `4px solid ${KIND_COLORS[entry.kind] ?? '#64748b'}` }}>
                   <span aria-hidden>＋</span>{entry.kind}
-                  {entry.plugin && <small className="rounded bg-accent/15 px-1 text-accent">{entry.plugin}</small>}
+                  {entry.plugin && palette.filter((item) => item.kind === entry.kind && item.plugin).length === 1 && <small className="rounded bg-accent/15 px-1 text-accent">{entry.plugin}</small>}
                 </button>
               </li>
             ))}
@@ -735,8 +758,13 @@ export function GraphCanvasEditor({
               if (navigation || !connection.source || !connection.target || !graph.nodes.some((node) => node.id === connection.source) || !graph.nodes.some((node) => node.id === connection.target)) return;
               edit((current) => connect(current, connection.source, connection.target, defaultOutcome(current, connection.source)));
             }}
-            onNodeMouseEnter={(_event, node) => setHovered(node.id)}
-            onNodeMouseLeave={() => setHovered(null)}
+            onNodeMouseEnter={(_event, node) => { setHovered(node.id); restedSince.current = Date.now(); }}
+            onNodeMouseLeave={() => {
+              if (hovered && restedSince.current !== null && Date.now() - restedSince.current >= POINT_REST_MS) setPointed(hovered);
+              restedSince.current = null;
+              setHovered(null);
+            }}
+            onNodeDragStart={() => { restedSince.current = null; }}
             onNodeClick={(event, node) => {
               if (node.type === 'groupBox') return;
               if (isGroupNodeId(node.id) && !graph.nodes.some((entry) => entry.id === node.id)) { openUnit(node.id.slice(GROUP_NODE_PREFIX.length)); return; }
@@ -752,7 +780,7 @@ export function GraphCanvasEditor({
               const index = projected ? graph.edges.findIndex((candidate) => candidate.from === projected.from && candidate.to === projected.to && candidate.outcome === projected.outcome) : -1;
               if (index >= 0) setSelection({ type: 'edge', index });
             }}
-            onPaneClick={() => { setSelection(null); setScopeNodes([]); }}
+            onPaneClick={() => { setSelection(null); setScopeNodes([]); setPointed(null); }}
             deleteKeyCode={null} fitView fitViewOptions={{ padding: 0.12, maxZoom: 1.1, minZoom: wizardMode ? WIZARD_FIT_MIN_ZOOM : FIT_MIN_ZOOM }}
             minZoom={0.3} maxZoom={1.5} className="!bg-background" style={CANVAS_CONTROL_TOKENS}>
             <Background />
@@ -836,6 +864,10 @@ function NodePanel({
   const target = targets.includes(linkTarget) ? linkTarget : (targets[0] ?? '');
   const outcome = linkOutcome ?? defaultOutcome(graph, nodeId);
   const kindEntry = (known ?? palette).find((entry) => entry.kind === node.kind);
+  const providers = [...new Set(palette.filter((entry) => entry.kind === node.kind && entry.plugin).map((entry) => entry.plugin!))];
+  const config = node.extra?.with;
+  const withConfig = config && typeof config === 'object' && !Array.isArray(config) ? config as Record<string, unknown> : {};
+  const provider = typeof withConfig.provider === 'string' ? withConfig.provider : '';
   const outgoing = graph.edges.map((edge, index) => ({ edge, index })).filter(({ edge }) => edge.from === nodeId);
 
   function commitRename() {
@@ -866,9 +898,29 @@ function NodePanel({
         <select aria-label="노드 kind" value={node.kind} onChange={(event) => onEdit((current) => updateNode(current, nodeId, { kind: event.target.value }))}
           className="rounded border border-border bg-background px-1 py-1 text-foreground">
           {!kindEntry && <option value={node.kind}>{node.kind} (팔레트에 없음)</option>}
-          {palette.map((entry) => <option key={`${entry.plugin ?? 'core'}:${entry.kind}`} value={entry.kind}>{entry.kind}{entry.plugin ? ` · ${entry.plugin}` : ''}</option>)}
+          {palette.filter((entry, index) => palette.findIndex((candidate) => candidate.kind === entry.kind) === index).map((entry) => <option key={entry.kind} value={entry.kind}>{entry.kind}</option>)}
         </select>
       </label>
+      {providers.length > 1 && <label className="flex flex-col gap-1 text-muted-foreground">Provider
+        <select aria-label="Provider" value={provider} onChange={(event) => {
+          const selected = event.target.value;
+          onEdit((current) => {
+            const target = current.nodes.find((item) => item.id === nodeId);
+            if (!target) return current;
+            const existing = target.extra?.with;
+            const values = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing as Record<string, unknown> : {};
+            const next = { ...values };
+            if (selected) next.provider = selected; else delete next.provider;
+            const extra = { ...target.extra };
+            if (Object.keys(next).length) extra.with = next; else delete extra.with;
+            return updateNode(current, nodeId, { extra });
+          });
+        }} className="rounded border border-border bg-background px-1 py-1 text-foreground">
+          <option value="">Select a provider</option>
+          {provider && !providers.includes(provider) && <option value={provider} disabled>{provider} (not installed)</option>}
+          {providers.map((name) => <option key={name} value={name}>{name}</option>)}
+        </select>
+      </label>}
       {kindEntry?.description && <p className="text-[11px] text-muted-foreground">{kindEntry.description}</p>}
       {installedPacks && effectiveSteps?.[nodeId]?.step === 'knowledge-rag' && <label className="flex flex-col gap-1 text-muted-foreground">지식(RAG) 팩
         <select aria-label="지식(RAG) 팩" value={effectiveSteps[nodeId]?.arg ?? ''}

@@ -1,0 +1,17 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: MEASURE-COUNTS-HALF-WHILE-BUILDING-WAITS
+    module: src/ux-sim/sim-world/fleet/measure-counts.ts
+  - id: MEASURE-COUNTS-ALL-WHEN-NOTHING-WAITS
+    module: src/ux-sim/sim-world/fleet/measure-counts.ts
+  - id: MEASURE-COUNTS-BUILDING-KEEPS-ITS-FLOOR
+    module: src/ux-sim/sim-world/fleet/measure-counts.ts
+  - id: MEASURE-COUNTS-LOOKED-AT-AGAIN
+    module: src/ux-sim/sim-world/fleet/measure-counts.ts
+  - id: MEASURE-COUNTS-BOARD-DECIDES
+    module: src/ux-sim/sim-world/fleet/measure-counts.ts
+  - id: MEASURE-COUNTS-ONE-BODY-PER-CELL
+    module: src/ux-sim/sim-world/fleet/measure-counts.ts
+  - id: MEASURE-COUNTS-ANSWER-COMES-BACK
+    module: src/ux-sim/sim-world/fleet/measure-counts.ts

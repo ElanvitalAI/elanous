@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-4D67C6043888A7B42FAD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Focused PTY tests, failed-goal pinning and open PR harvest are measured."
+    }
+  }
+}

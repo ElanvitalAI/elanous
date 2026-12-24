@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-SPEAKS-THE-LANGUAGE": { "expect": "green", "reason": "The booth window opens in the language of the computer and every way to save uses one folder.", "greenSince": "2026-12-24" }
+  }
+}

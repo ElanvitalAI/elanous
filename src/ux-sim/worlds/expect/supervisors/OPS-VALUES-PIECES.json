@@ -1,0 +1,1 @@
+{ "schema": 1, "entries": { "supervisors/OPS-VALUES-PIECES": { "expect": "green", "greenSince": "OPS-VALUES-PIECES", "reason": "Separate registrations reach the real write door and reader, and invalid files fail." } } }

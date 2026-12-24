@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/COREFIX-50251":{"expect":"green","greenSince":"2026-12-24","reason":"A refused compiler slot is propagated to merge-base measurements."}}}

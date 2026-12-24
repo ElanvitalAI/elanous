@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SHELL-STALL-OVERRIDE-KEEPS-FLOOR
+    module: src/ux-sim/sim-world/fleet/shell-stall-override-keeps-floor.ts

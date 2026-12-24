@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-PROVENANCE-STATEDIR-ENV-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FLEET-PROVENANCE-STATEDIR-ENV-FU",
+      "reason": "An inherited state directory must match the capsule config root before provenance is restored."
+    }
+  }
+}

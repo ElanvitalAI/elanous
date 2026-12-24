@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PR-SCREEN-PROOF-REST-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-24 PR-SCREEN-PROOF-REST-C2",
+      "reason": "The screen proof requests the PR head, links the matching picture to its commit, and refuses stale or sensitive pictures."
+    }
+  }
+}

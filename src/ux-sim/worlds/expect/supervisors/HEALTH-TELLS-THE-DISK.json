@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEALTH-TELLS-THE-DISK": {
+      "expect": "green",
+      "reason": "A server short of disk says so in its health word, takes no new work, and comes back by itself.",
+      "greenSince": "2026-12-24 HEALTH-TELLS-THE-DISK"
+    }
+  }
+}

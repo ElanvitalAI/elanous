@@ -19,6 +19,8 @@ const host = (over: Partial<HostFact> & Pick<HostFact, 'host'>): HostFact => ({
 
 const world = (hosts: readonly HostFact[]): ResourceFacts => ({ hosts }) as ResourceFacts;
 const PLACEMENT = ['pregate', 'tsc'] as const;
+// 6044be912c added a live pregate disk probe; fake that external device for synthetic hosts.
+const probe = (host: string) => ({ host, reachable: true, load1: 1, ncpu: 8, diskFreeMb: 100_000 });
 
 test('simulate spot-boot: repository does not exist is quarantined before pregate, tsc and worker placement', () => {
   const broken = host({ host: 'spot-aws-broken', bootPush: 'missing', repoMissingStreak: 2 });
@@ -53,7 +55,7 @@ test('simulate spot-boot: repository does not exist is quarantined before pregat
     'placed spot-aws-ready',
   ].join('\n'));
   for (const purpose of PLACEMENT) {
-    expect(hostsFor(purpose, { facts, capacity: null })).toEqual(['spot-aws-fresh', 'spot-aws-ready', 'msb1']);
+    expect(hostsFor(purpose, { facts, capacity: null, probe })).toEqual(['spot-aws-fresh', 'spot-aws-ready', 'msb1']);
     expect(eligibility(broken, purpose).ok).toBe(false);
     expect(eligibility(fresh, purpose).ok).toBe(true);
     expect(eligibility(permanent, purpose).ok).toBe(true);
@@ -69,7 +71,7 @@ test('CHEAP-CHECK-ON-TEST-HOSTS: a spot without the hand role takes cheap checks
   const facts = world([spot, small, pad, reviewer]);
   expect(hostsFor('cheap-check', { facts, capacity: null })).toEqual(['spot-aws-tests', 'spot-aws-small', 'pad']);
   expect(eligibility(reviewer, 'cheap-check').why).toBe('no role hand');
-  for (const purpose of ['ta-launch', 'hand-placement'] as const) expect(hostsFor(purpose, { facts, capacity: null })).toEqual(['pad']);
+  for (const purpose of ['ta-launch', 'hand-placement'] as const) expect(hostsFor(purpose, { facts, capacity: null, probe })).toEqual(['pad']);
 });
 
 test('one repository-missing failure records the host but waits for the second before replacement', () => {
@@ -87,7 +89,7 @@ test('simulate spot-boot: a ledger push failure is excluded while the replacemen
   const facts = resolveFacts({ actors: [actor('spot-broken', 'missing', 2), actor('spot-ready', 'ok', 0)], policy: null, ledger: null });
   const broken = facts.hosts.find(h => h.host === 'spot-broken');
   const quarantine = repoMissingQuarantine(broken?.repoMissingStreak ?? 0);
-  const placed = hostsFor('pregate', { facts, capacity: null });
+  const placed = hostsFor('pregate', { facts, capacity: null, probe });
   const record = [
     `push-failed spot-broken: repository does not exist`,
     `quarantine spot-broken: ${quarantine?.state}`,
@@ -112,7 +114,7 @@ test('two hosts failing at once are quarantined independently and neither is pla
   const a = host({ host: 'spot-a', bootPush: 'missing', repoMissingStreak: 2 });
   const b = host({ host: 'spot-b', bootPush: 'missing', repoMissingStreak: 2 });
   const facts = world([a, b]);
-  expect(hostsFor('pregate', { facts, capacity: null })).toEqual([]);
+  expect(hostsFor('pregate', { facts, capacity: null, probe })).toEqual([]);
   expect(hostsFor('tsc', { facts, capacity: null })).toEqual([]);
   expect([a, b].map(h => repoMissingQuarantine(h.repoMissingStreak ?? 0)?.replace)).toEqual([true, true]);
   expect(repoMissingQuarantineRecords([a, b]).map(r => `${r.host}:${r.state}:replace=${r.replace}`)).toEqual([

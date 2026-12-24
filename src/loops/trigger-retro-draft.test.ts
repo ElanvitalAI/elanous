@@ -172,7 +172,7 @@ describe('retro-draft node', () => {
     ]);
     expect(hourly.nodes[0].input.measures).toHaveLength(4);
     const recipes = parseYaml(readFileSync(join(REPO, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
-    expect(recipes['trigger-retro-draft']!.command).toContain('trigger-nodes.ts" retro-draft');
+    expect(recipes['trigger-retro-draft']!.command).toContain('trigger-nodes.ts retro-draft');
   });
 
   for (const seed of [1, 2, 3]) {

@@ -1,7 +1,7 @@
 // SUBAGENT-CODE-MEMBER-FINISH: a subagent that ends its turn before its CODE delivery exists is asked to finish in the same session.
 // The batch, git origin, worktree and delivery check are real; only the model replies are synthetic.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
@@ -40,7 +40,7 @@ async function placedWrap(root: string, ids: readonly string[]): Promise<PlacedB
   return sent[0]!;
 }
 
-export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq' | 'child-goes-on' | 'early-end' | 'on-main' | 'on-main-wrong-line' | 'child-on-main-changed' | 'child-on-main' | 'ship-cut' | 'unpushed-mirror' | 'unpushed' | 'child-unpushed' | 'child-blocked' | 'child-wrong-receipt' | 'child-push-red' | 'child-graph' | 'push-wrap-child-graph-repair-check' | 'child-own-folder' | 'never' | 'wrong-base' | 'hidden-base' | 'child-early-end' | 'pr-early-end' | 'pr-no-change' | 'pr-tools-out' | 'pr-tools-never' | 'ship-early-end' | 'push-red' | 'push-red-gone' | 'push-wrap-late' | 'push-wrap-clean' | 'push-wrap-never' | 'push-wrap-undo' | 'push-wrap-mixed' | 'push-wrap-pr-fails' | 'push-wrap-child' | 'push-wrap-child-lost' | 'push-wrap-child-lost-broken' | 'push-wrap-empty' | 'push-wrap-empty-never' | 'push-wrap-empty-blocked' | 'push-wrap-empty-slow' | 'push-wrap-broken' | 'push-wrap-broken-file' | 'push-wrap-tools-out' | 'push-wrap-conflict' | 'push-wrap-brain-limit' | 'push-wrap-child-dies' | 'push-wrap-lines-check' | 'push-wrap-check' | 'push-wrap-check-never' | 'push-wrap-child-check' | 'push-wrap-moved-check' | 'push-wrap-broken-check' | 'push-wrap-child-graph-check' | 'push-bypass-red' | 'push-bypass-green',
+export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq' | 'child-goes-on' | 'early-end' | 'on-main' | 'on-main-wrong-line' | 'child-on-main-changed' | 'child-on-main' | 'ship-cut' | 'unpushed-mirror' | 'unpushed' | 'child-unpushed' | 'child-blocked' | 'child-wrong-receipt' | 'child-push-red' | 'child-graph' | 'push-wrap-child-graph-repair-check' | 'child-own-folder' | 'never' | 'wrong-base' | 'hidden-base' | 'child-early-end' | 'pr-early-end' | 'pr-no-change' | 'pr-tools-out' | 'pr-tools-never' | 'ship-early-end' | 'push-red' | 'push-red-gone' | 'push-wrap-late' | 'push-wrap-clean' | 'push-wrap-never' | 'push-wrap-undo' | 'push-wrap-mixed' | 'push-wrap-pr-fails' | 'push-wrap-child' | 'push-wrap-child-lost' | 'push-wrap-child-lost-broken' | 'push-wrap-empty' | 'push-wrap-empty-never' | 'push-wrap-empty-blocked' | 'push-wrap-empty-slow' | 'push-wrap-broken' | 'push-wrap-broken-file' | 'push-wrap-tools-out' | 'push-wrap-conflict' | 'push-wrap-brain-limit' | 'push-wrap-child-dies' | 'push-wrap-lines-check' | 'push-wrap-check' | 'push-wrap-check-never' | 'push-wrap-child-check' | 'push-wrap-moved-check' | 'push-wrap-broken-check' | 'push-wrap-child-graph-check' | 'push-bypass-red' | 'push-bypass-green' | 'push-bypass-switch' | 'push-bypass-multiple' | 'push-bypass-previous',
   /** Folder work on threads: their host opens the pull requests, so the scene reads the heads from it. */
   threads?: { readonly hands: Parameters<typeof createSubagentCapsuleFleetDriver>[5]; opened(): string[] },
   /** The first turn ends blocked: the goals that asked RUN-DOCTOR, whose answer is the next prompt. */ askedDoctor?: { goals: string[]; prompts: string[] }) {
@@ -50,10 +50,21 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
   const unpushed = ['unpushed', 'unpushed-mirror', 'child-unpushed', 'child-blocked', 'child-wrong-receipt', 'child-push-red', 'child-graph', 'child-own-folder', 'to-hq', 'child-to-hq', 'child-goes-on'].includes(kind);
   const origin = join(root, 'origin.git'), repo = join(root, 'repo'); mkdirSync(origin, { recursive: true });
   git(origin, ['init', '-q', '--bare', '-b', 'main']); git(root, ['clone', '-q', origin, repo]); mkdirSync(join(repo, 'test'));
+  // Match the real checkout: runtime retention markers are not body changes.
+  writeFileSync(join(repo, '.gitignore'), 'log/\n');
   if (kind.startsWith('push-') || kind === 'child-push-red' || kind === 'child-own-folder') {
-    // The capsule's real push hook runs this checkout's type check; here it refuses one word.
-    mkdirSync(join(repo, 'scripts')); writeFileSync(join(repo, 'scripts/ci-typecheck-changed.ts'),
+    // The push hook leaves a subagent's types to a check host (BODY-TYPES-ELSEWHERE) and still runs this checkout's gates; here one of them refuses one word.
+    mkdirSync(join(repo, 'scripts/ratchets'), { recursive: true }); mkdirSync(join(repo, 'test'), { recursive: true });
+    for (const file of ['scripts/ratchets/always-ratchets.test.ts', 'test/rules-contract.test.ts']) writeFileSync(join(repo, file), "import { test } from 'bun:test';\ntest('holds', () => {});\n");
+    for (const file of ['scripts/ci-typecheck-changed.ts', 'scripts/ci-isolation-hardcode-gate.ts']) writeFileSync(join(repo, file),
       "if (require('node:fs').readFileSync('test/part.ts', 'utf8').includes('bad')) { console.error('test/part.ts(1,7): error TS2322: bad part'); process.exit(1); }\n");
+  }
+  if (kind === 'push-red') {
+    // Subagent types are checked elsewhere; exercise the still-local push ratchet instead.
+    mkdirSync(join(repo, 'scripts/ratchets'), { recursive: true });
+    writeFileSync(join(repo, 'scripts/ratchets/always-ratchets.test.ts'), "import { test, expect } from 'bun:test'; import { existsSync, readFileSync } from 'node:fs'; test('TS2322 bad part', () => expect(existsSync('test/part.ts') && readFileSync('test/part.ts', 'utf8').includes('bad')).toBe(false));\n");
+    writeFileSync(join(repo, 'test/rules-contract.test.ts'), "import { test, expect } from 'bun:test'; test('rules', () => expect(true).toBe(true));\n");
+    writeFileSync(join(repo, 'scripts/ci-isolation-hardcode-gate.ts'), 'process.exit(0);\n');
   }
   const check = kind.endsWith('-check') || kind === 'push-wrap-check-never';
   if (check) { // A small product with its scene runner: one scene calls the product, the other only itself.
@@ -81,6 +92,12 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
   const base = git(repo, ['rev-parse', 'HEAD']).trim();
   writeFileSync(join(repo, 'test/other'), 'landed\n'); git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'main moved']); git(repo, ['push', '-q', 'origin', 'HEAD:main']);
   const moved = git(repo, ['rev-parse', 'HEAD']).trim();
+  const priorLog = join(root, 'previous-hook-input');
+  if (kind === 'push-bypass-previous') {
+    const hook = join(repo, '.git/hooks/pre-push');
+    writeFileSync(hook, `#!/bin/sh\nprintf '%s\\n' "$@" > '${priorLog}'\ncat >> '${priorLog}'\nexit 1\n`);
+    chmodSync(hook, 0o755);
+  }
   // An earlier body left its part on top of the base; only the remote has it.
   let first = '';
   if (kind === 'child-goes-on') { git(repo, ['checkout', '-q', '--detach', base]); writeFileSync(join(repo, 'test/first'), 'first part\n'); git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'first part']); first = git(repo, ['rev-parse', 'HEAD']).trim();
@@ -137,9 +154,17 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
         if (check) proveIt(body.cwd, body.workdir.body!.artifactsDir, prompts.length);
         else if (reads) { if (mixed) turnsIn.set(body.cwd, 1); }
         else if (kind.startsWith('push-bypass-')) {
-          writeFileSync(join(body.cwd, 'test/part.ts'), kind === 'push-bypass-red' ? 'const part = "bad";\n' : 'const part = 1;\n');
+          childCwd = body.cwd;
+          writeFileSync(join(body.cwd, 'test/part.ts'), kind !== 'push-bypass-green' && kind !== 'push-bypass-previous' ? 'const part = "bad";\n' : 'const part = 1;\n');
           git(body.cwd, ['checkout', '-qb', 'own']); git(body.cwd, ['add', '.']); git(body.cwd, ['commit', '-qm', 'test/part']);
           git(body.cwd, ['-c', 'core.hooksPath=/dev/null', 'push', '-q', 'origin', 'own']);
+          if (kind === 'push-bypass-switch' || kind === 'push-bypass-multiple') git(body.cwd, ['checkout', '-q', '--detach', base]);
+          if (kind === 'push-bypass-multiple') {
+            git(body.cwd, ['checkout', '-qb', 'zzz']);
+            writeFileSync(join(body.cwd, 'test/part.ts'), 'const part = 1;\n');
+            git(body.cwd, ['add', '.']); git(body.cwd, ['commit', '-qm', 'clean part']);
+            git(body.cwd, ['-c', 'core.hooksPath=/dev/null', 'push', '-q', 'origin', 'zzz']);
+          }
         } else if (empty) { // The body reads and writes nothing; only the turn the walk asks for writes.
           branches.push(git(origin, ['branch', '--format=%(refname:short)']).trim());
           if (['push-wrap-empty', 'push-wrap-empty-slow'].includes(kind) && prompts.length === 3) writeFileSync(join(body.cwd, 'test/part.ts'), 'const part = 1;\n');
@@ -246,7 +271,7 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
       if (kind === 'push-wrap-broken-file') return { ok: whole && repaired && reply === 'body-wrap: graph broke (Error: body-wrap.yaml cannot be read), the loop goes on', ...facts2 };
       if (kind === 'push-wrap-tools-out') return { ok: whole && repaired && prompts[1]!.includes('not delivered yet') && /push ok → pr ok/u.test(reply), ...facts2 };
       if (kind === 'push-wrap-conflict') return { ok: whole && /push ok → pr ok/u.test(reply) && git(origin, ['show', 'main:test/part.ts']) === 'const theirs = 2;\n', ...facts2 };
-      if (kind === 'push-wrap-brain-limit') return { ok: whole && repaired && /repair ok .+→ push ok → pr ok/u.test(reply) && !!envelope.reply?.includes('429 usage limit reached'), ...facts2 };
+      if (kind === 'push-wrap-brain-limit') return { ok: whole && repaired && /repair failed .+→ push ok → pr ok/u.test(reply) && !!envelope.reply?.includes('429 usage limit reached'), ...facts2 };
       return { ok: whole && prompts.length === 1 && /start before \(session none\) .+→ push ok → pr ok/u.test(reply), ...facts2 };
     }
     // The check node runs the scene without each named line. Words and a scene that only calls itself do not pass it.
@@ -254,16 +279,16 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
       const reply = (envelope.reply ?? '').split('\n')[0]!, copies = git(repo, ['worktree', 'list']).split('\n').filter(l => l.includes('/check-')).length, facts2 = { opened, bodies, copies, prompts, ...facts };
       const reported = bodies[0]?.includes('Self-check: `sim/PART` is green') && bodies[0].includes("- unread: src/part.ts");
       const delivered = opened.length === 1 && git(origin, ['show', `${opened[0]}:src/part.ts`]).includes('could not read') && !copies;
-      const refused = 'check refused self-check → decide repair self-check → repair ok self-check → ';
+      const refused = 'check refused self-check → rejudge open → triage again (self-check) → decide repair self-check → repair ok self-check → ';
       if (kind === 'push-wrap-check') return { ok: delivered && envelope.state === 'done' && prompts.length === 3 && prompts[0]!.includes('self-check.json') && prompts[1]!.includes('self-check.json is missing')
-        && prompts[2]!.includes('stays green without «fix»') && prompts[2]!.includes('and «stuck»') && reply.includes(`${refused}${refused}check ok (red without each cut) → commit ok`) && reply.includes('push ok → pr ok'), ...facts2 };
+        && prompts[2]!.includes('stays green without «fix»') && prompts[2]!.includes('and «stuck»') && reply.includes(`${refused}${refused}check ok (red without each cut) → rejudge ok → commit ok`) && reply.includes('push ok → pr ok'), ...facts2 };
       if (kind === 'push-wrap-lines-check') return { ok: delivered && !!reported && envelope.state === 'done' && prompts.length === 3 && prompts[0]!.includes('D3: the items come back in the reverse order') && prompts[1]!.includes('2 of 3 lines have no proof') && !prompts[1]!.includes('- D1: each item of the list gets its own answer (')
-        && prompts[2]!.includes('The condition D3 is now: The items after a bad one') && others.length === 1
-        && /author before \(3 conditions kept, 0 calls.+check refused line-open → decide repair line-open → repair ok line-open → check refused condition-wrong → decide repair condition-wrong → repair ok condition-wrong → author ok .+→ check ok \(red without each cut\) .+→ push ok → pr ok/u.test(reply), others, ...facts2 };
-      if (kind === 'push-wrap-check-never') return { ok: delivered && envelope.state === 'failed' && prompts.length === 3 && /check refused self-check → decide limit self-check$/u.test(reply) && !!envelope.summary?.includes('the self-check did not pass'), ...facts2 };
+        && prompts[2]!.includes('The condition D3 is now: The items after a bad one') && others.length === 2 && others[1]!.includes('Assertion in src/part.test.ts')
+        && /author before \(3 conditions kept, 0 calls.+check refused line-open → rejudge open \(D1 named, D2 open, D3 open\) → triage again \(line-open\) → decide repair line-open → repair ok line-open → check refused condition-wrong → rejudge open \(D1 named, D2 named, D3 open\) → triage criteria \(condition-wrong: D3 .+?\) → decide repair condition-wrong → repair ok condition-wrong → author ok .+→ check ok \(red without each cut\) → rejudge ok \(D1 met, D2 met, D3 met.*?\) .+→ push ok → pr ok/u.test(reply), others, ...facts2 };
+      if (kind === 'push-wrap-check-never') return { ok: delivered && envelope.state === 'failed' && prompts.length === 3 && /check refused self-check → rejudge open → triage again \(.+?\) → decide limit self-check$/u.test(reply) && !!envelope.summary?.includes('the self-check did not pass'), ...facts2 };
       // The change that was checked is not the one that would be pushed: it is checked again.
       if (kind === 'push-wrap-moved-check') return { ok: delivered && !!reported && envelope.state === 'done' && prompts.length === 3 && prompts[1]!.includes('TS2322') && prompts[2]!.includes('self-check: ')
-        && /check ok .+→ push refused type-error → decide repair type-error → repair ok type-error → check refused self-check → decide repair self-check → repair ok self-check → check ok .+→ push ok → pr ok/u.test(reply), ...facts2 };
+        && /check ok .+→ push refused type-error → decide repair type-error → repair ok type-error → check refused self-check → rejudge open → triage again \(self-check\) → decide repair self-check → repair ok self-check → check ok .+→ push ok → pr ok/u.test(reply), ...facts2 };
       // Nothing checked the change: it is kept in a draft and is not called done.
       if (kind === 'push-wrap-broken-check') return { ok: delivered && !reported && envelope.state === 'failed' && reply.includes('graph broke') && !!envelope.summary?.includes('the self-check could not run'), ...facts2 };
       // A graph reads its goal from a file: what the check wants stands there too.
@@ -275,10 +300,10 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
     }
     if (empty) {
       const reply = envelope.reply ?? '', pushed = [...branches, git(origin, ['branch', '--format=%(refname:short)']).trim()], facts2 = { pushed, prompts, opened, ...facts };
-      if (kind === 'push-wrap-empty') return { ok: /start before .+ → work refused no-change → decide repair no-change → repair ok no-change → work ok \(.+ → commit ok \(files not committed yet\) → push ok → pr ok \(.+#77\)/u.test(reply) && prompts.length === 3 && prompts[2]!.includes('changed no file')
+      if (kind === 'push-wrap-empty') return { ok: /start before .+ → work refused no-change → triage again \(no-change\) → decide repair no-change → repair ok no-change → work ok \(.+ → commit ok \(files not committed yet\) → push ok → pr ok \(.+#77\)/u.test(reply) && prompts.length === 3 && prompts[2]!.includes('changed no file')
         && branches.every(b => b === 'main') && opened.length === 1 && git(origin, ['show', `${opened[0]}:test/part.ts`]).includes('= 1'), ...facts2 };
       // A body that calls slow work a blocker is not believed: the walk asks it to go on, and the work gets its pull request.
-      if (kind === 'push-wrap-empty-slow') return { ok: /work refused work-left → decide repair work-left → repair ok work-left → work ok .+→ push ok → pr ok/u.test(reply) && prompts.length === 3 && prompts[2]!.includes('Go on with the goal') && opened.length === 1, ...facts2 };
+      if (kind === 'push-wrap-empty-slow') return { ok: /work refused work-left → triage again \(work-left\) → decide repair work-left → repair ok work-left → work ok .+→ push ok → pr ok/u.test(reply) && prompts.length === 3 && prompts[2]!.includes('Go on with the goal') && opened.length === 1, ...facts2 };
       return { ok: envelope.state === 'failed' && !/push|pr ok/u.test(reply.split('\n')[0]!) && pushed.every(b => b === 'main') && !opened.length
         && (kind === 'push-wrap-empty-never' ? prompts.length === 4 && reply.includes('decide limit no-change') : prompts.length === 1 && /work refused blocked-proven → decide up blocked-proven/u.test(reply) && !!envelope.summary?.includes('A person decides the name')), ...facts2 };
     }
@@ -300,6 +325,13 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
     if (kind === 'push-wrap-never') return { ok: envelope.state === 'failed' && prompts.length === 4 && prompts[3]!.includes('Tried before: type-error: body, no error gone, undone') && !opened.length
       && !!envelope.summary?.includes('TS2322'), fourth: prompts[3], opened, ...facts };
     if (kind === 'push-red-gone') return { ok: envelope.state === 'failed' && prompts.length === 2 && !opened.length && !!envelope.summary?.includes('TS2322') && !!envelope.reply?.includes('I wrote part.ts.'), opened, ...facts };
+    if (kind === 'push-bypass-switch' || kind === 'push-bypass-multiple') return { ok: envelope.state === 'failed' && !!envelope.summary?.includes('push check skipped by the body on own') && envelope.summary.includes('TS2322') && existsSync(childCwd) && git(repo, ['show', 'refs/heads/own:test/part.ts']).includes('bad') && (kind !== 'push-bypass-multiple' || git(origin, ['show', 'refs/heads/zzz:test/part.ts']).includes('= 1')), childCwd, kept: existsSync(childCwd), ...facts };
+    if (kind === 'push-bypass-previous') {
+      const head = git(origin, ['rev-parse', 'refs/heads/own']).trim();
+      const expected = `origin\n${origin}\nrefs/heads/own ${head} refs/heads/own ${'0'.repeat(40)}\n`;
+      const input = existsSync(priorLog) ? readFileSync(priorLog, 'utf8') : '';
+      return { ok: envelope.state === 'failed' && existsSync(childCwd) && input === expected, expected, input, ...facts };
+    }
     if (kind === 'push-bypass-red') return { ok: envelope.state === 'failed' && !!envelope.summary?.includes('push check skipped by the body on own') && envelope.summary.includes('TS2322'), ...facts };
     if (kind === 'push-bypass-green') return { ok: envelope.state === 'done' && prompts.length === 1 && !envelope.left.length, ...facts };
     if (kind === 'pr-tools-never') return { ok: envelope.state === 'failed' && prompts.length === cap + 1, cap, ...facts };

@@ -204,7 +204,7 @@ export function parseTap(data: string): ParsedTap | null {
 }
 
 interface CardSlot {
-  refs: CardRef[]; closed?: boolean; remindedAt?: string; note?: string; attempts?: number; noSubscribers?: boolean;
+  refs: CardRef[]; closed?: boolean; closePendingRefs?: CardRef[]; remindedAt?: string; note?: string; attempts?: number; noSubscribers?: boolean;
   // ── v2 ──
   nonce?: string; sentAt?: string; stage?: string; pendingReason?: string; snoozeUntil?: string; reminders?: number; lastPingAt?: string; statusSeen?: number;
   /** v2: the nonce rotated but no message took the new buttons — re-rendered on the next tick. */
@@ -443,7 +443,10 @@ export class DecisionCardService {
       }
       if (card && !card.closed && e.status !== 'open') {
         const view = this.viewOf(e, card);
-        for (const ref of card.refs) await this.opts.transport.edit(ref, view).catch(() => undefined);
+        const failed: CardRef[] = [];
+        for (const ref of card.closePendingRefs ?? card.refs) await this.opts.transport.edit(ref, view).catch(() => { failed.push(ref); });
+        card.closePendingRefs = failed; dirty = true;
+        if (failed.length) continue;
         card.closed = true; closed++;
         card.statusSeen = this.statusOf(e.id).length;
         debug.log('decisions.telegram', 'card-closed', { platform, id: e.id, status: e.status });

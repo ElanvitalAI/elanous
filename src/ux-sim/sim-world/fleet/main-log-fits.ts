@@ -9,7 +9,7 @@ import { loadCellBusyPolicy } from '../../../kit/cell-busy/index.js';
 import { loadCellDoorPolicy, planCellNew } from '../../../kit/cell-door/index.js';
 import { observeAxes } from '../../../kit/director-catch/axes.js';
 import { invalidateOpenPrSnapshot, snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
-import { mainLogNames, openPrList, runConductorNode, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { liveMainSubjectsRead, mainLogNames, openPrList, runConductorNode, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { opsNumber } from '../../../kit/ops-values/reader.js';
 import type { SimWorldScenario } from '../types.js';
 import { goal, world } from './fleet-place-in-two-minutes.js';
@@ -85,6 +85,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await runConductorNode('read', good);
     assert.equal(b.said().dedupUnread, undefined);
     assert.deepEqual(alarms(root), []);
+
+    // C6 · 12-24 04:38: the subjects of 10,000 landings had passed 1 MB as well, so every cell that follows a landed one was kept back.
+    // A cell whose predecessor is on main is offered, and one whose predecessor is not stays back.
+    writeFileSync(join(repo, 'message'), `[OP] ${'a long subject '.repeat(100_000)}(FIRST-CELL) (#8)\n`);
+    git('-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', 'commit', '-q', '--allow-empty', '-F', 'message');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    const f = make('follows', () => ({ mainLog: names, openPrCells: new Set() })), d = f.deps('main', 0);
+    const [first, second, third, fourth] = board(['FIRST-CELL', 'SECOND-CELL', 'THIRD-CELL', 'FOURTH-CELL']);
+    Object.assign(d.ports, { mainSubjectsRead: (n: number) => liveMainSubjectsRead(repo, d.policy, n), boardList: () => [
+      { ...first!, status: 'green-wait' }, { ...second!, predecessors: ['FIRST-CELL'] }, { ...third!, status: 'green-wait' }, { ...fourth!, predecessors: ['THIRD-CELL'] }] });
+    await runConductorNode('read', d);
+    assert.deepEqual(f.said().candidates.map(c => c.id), ['SECOND-CELL']);
 
     // C5 · a landing drops the shared list: the cells are still judged by the list of a moment ago, and by none that is too old
     const hq = join(ctx.universeRoot, 'hq'), target = { slug: null, cwd: process.cwd() }, file = snapshotPath(hq, target);

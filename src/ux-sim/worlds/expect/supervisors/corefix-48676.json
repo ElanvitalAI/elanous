@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48676": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Measured pregate room takes priority over placement's unmeasured fallback."
+    }
+  }
+}

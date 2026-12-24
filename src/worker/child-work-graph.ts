@@ -11,7 +11,7 @@
 //          the contract's salvage prefixes / 수복과 인계 = the manifest is the next body's ELANOUS_HANDOFF_IN.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import {
   salvageWritesHandoff, verifyHandoffManifest, workGraphFor, writeHandoffManifest, type HeteroBodyContract, type HandoffReference,
 } from '../kit/hetero-body/contract.js';
@@ -86,7 +86,7 @@ export function writeVerbUnitReceipt(input: { bodyId: string; artifactsDir: stri
   let contract: { inputs: readonly string[]; outputs: readonly string[]; tools: Record<string, string> };
   let nodes: { nodeId?: unknown; ok?: unknown; output?: unknown }[];
   try {
-    const graph = parseYaml(readFileSync(unit.path, 'utf8')) as {
+    const graph = readGraphFile(unit.path) as {
       graph_id: string; nodes: { node_id: string; contract?: { tools?: string } }[];
     };
     const run = JSON.parse(readFileSync(join(input.stateRoot, 'graph-runs', input.graphId, `${input.graphRunId}.json`), 'utf8'));
@@ -144,7 +144,7 @@ export function parseWorkGraphRunEnd(out: string): GraphRunEnd {
 /** The graph id a work graph's runs are filed under (its `graph_id`, else the file's base name). */
 export function workGraphId(graphFile: string, codeRoot: string): string {
   try {
-    const doc = parseYaml(readFileSync(isAbsolute(graphFile) ? graphFile : join(codeRoot, graphFile), 'utf8')) as { graph_id?: unknown } | null;
+    const doc = readGraphFile(isAbsolute(graphFile) ? graphFile : join(codeRoot, graphFile)) as { graph_id?: unknown } | null;
     if (typeof doc?.graph_id === 'string' && doc.graph_id) return doc.graph_id;
   } catch { /* the base name below */ }
   return graphFile.split('/').at(-1)!.replace(/\.ya?ml$/u, '');

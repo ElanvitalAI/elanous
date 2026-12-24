@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-HOLD-ENDS-BY-ITSELF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A goal a captain keeps past its time is placed again without anybody asking for it."
+    }
+  }
+}

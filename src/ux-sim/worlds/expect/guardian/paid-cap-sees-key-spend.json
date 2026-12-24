@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/PAID-CAP-SEES-KEY-SPEND": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "With an unreadable balance the daily limit counts the key's own spend over both days, the next paid call is not sent whoever makes it, subscriptions, the class relay and a customer's own key still go, and an unread spend is told once without stopping anything."
+    }
+  }
+}

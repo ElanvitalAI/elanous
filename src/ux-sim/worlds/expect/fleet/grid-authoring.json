@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-AUTHORING": {
+      "expect": "green",
+      "reason": "The captain reader compares authored conditions with their source.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { parse, stringify } from 'yaml';
 import { emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration } from '../../graph-runner/capabilities.js';
 import studio from '../../../graphs/policies/studio-mcp.yaml';
+import setup from '../../../graphs/policies/booth-studio-strings/setup.yaml';
 import { createCanvas, input } from '../../../apps/desktop/src/atelier-canvas/canvas-model.js';
 import { canvasRunDocument } from '../../../apps/desktop/src/atelier-canvas/canvas-weave.js';
 import { runStudioWeave } from './weave-run.js';
@@ -35,7 +36,7 @@ test('real graph lifecycle, refusal and cancellation stay scoped to the run', as
       });
       expect(events).toEqual(['image.running', 'image.' + mode]);
       if (mode === 'done') expect(cards.image).toMatchObject({ result: { png_path: 'demo.png' } });
-      if (mode === 'failed') expect(cards.image.reason).toBe(studio.image.refusals['no-credit'].en);
+      if (mode === 'failed') expect(cards.image.reason).toBe(setup.locales.en['setup.imageMissing']);
     }
     expect(readdirSync(dir)).toEqual(['state']);
     expect(readdirSync(join(root, studio.weave.run_folder))).toHaveLength(3);

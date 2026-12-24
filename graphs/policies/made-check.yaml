@@ -1,0 +1,8 @@
+# MADE-SAYS-WHAT-IS-THERE — when a page counts as made (src/kit/made-check). Read by app_build and by the chat's last line.
+# Counted from the opened page: letters a visitor can read (titles in the browser tab, buttons, form fields, scripts and hidden parts do not
+# count) and the blocks that hold some of them.
+version: 1
+page:
+  min_chars: 80       # an empty frame has its own title only
+  read_bytes: 2000000 # a larger page is judged by its first part
+  min_blocks: 3       # headings, paragraphs, list items, pictures

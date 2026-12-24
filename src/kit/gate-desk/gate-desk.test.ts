@@ -81,6 +81,18 @@ test('GATE-DESK-DISPATCH-ZERO: one host shared by two lanes is spent once — pr
   expect(r.launched.map((l) => l.kind).sort()).toEqual(['pr-facts', 'pregate-light']); // min_share 1 each · 2 slots, never 4 (rc 98 busy bounce)
 });
 
+test('REPAIR-GOAL-NEEDS-NO-CHECK-SEAT: waiting repair goals take no check seat, and go out while every check seat is taken', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-kit-')); dirs.push(dir);
+  const store = fileDeskStore(dir, () => 0), seats = 3;
+  for (let pr = 1; pr <= seats + 1; pr++) submit(store, kinds, { kind: 'pregate-light', by: 'STEWARD', params: { pr: String(pr), head: 'a'.repeat(40) } }, 0);
+  for (let pr = 11; pr <= 12; pr++) submit(store, kinds, { kind: 'pr-repair', by: 'PR-LEAD', params: { pr: String(pr), head: 'b'.repeat(40), branch: 'fleet/x' } }, 0);
+  const r = dispatchOnce(store, kinds, { nowMs: 1, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7,
+    room: lane => lane === 'pregate' ? [{ host: 'check1', free: seats }] : [{ host: 'vm1', free: seats }], registryHosts: () => new Set(['check1', 'vm1']) });
+  const of = (kind: string) => r.launched.filter(l => l.kind === kind).map(l => l.host);
+  expect(of('pregate-light')).toEqual(Array.from({ length: seats }, () => 'check1'));
+  expect(of('pr-repair')).toEqual(['vm1', 'vm1']);
+});
+
 test('GATE-DESK-LAUNCH-ZERO: an empty host registry with room 9 launches nothing → stalled lanes with the reason (12-03 HQ)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gate-desk-kit-')); dirs.push(dir);
   const store = fileDeskStore(dir, () => 0);
@@ -588,7 +600,7 @@ test('GATE-DESK-INFRA-REQUEUE: the test-stage signal does not read an infra outc
   expect(rows.at(-1)?.refused).toEqual({ 'host-overload': 1, 'pregate-timeout': 1 });
 });
 
-test('GATE-DESK-INFRA-REQUEUE: a real red or a timeout stays the requester\'s case (no desk requeue · max_attempts still binds)', () => {
+test('GATE-DESK-INFRA-REQUEUE: a real red is not requeued and timeout submit still respects max_attempts', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gate-desk-infra-red-')); dirs.push(dir);
   const store = fileDeskStore(dir, () => 0);
   const sub = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '1', head: 'b'.repeat(40) } }, 0);
@@ -601,7 +613,7 @@ test('GATE-DESK-INFRA-REQUEUE: a real red or a timeout stays the requester\'s ca
   const sub2 = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '2', head: 'c'.repeat(40) } }, 0);
   store.write({ ...store.read(sub2.job.key)!, status: 'lost', attempt: 2, result: { rc: null, why: 'past timeout 15m + grace' } });
   expect(submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '2', head: 'c'.repeat(40) } }, 5_000).requeued).toBe(false);
-  expect(dispatchOnce(store, kinds, { ...deps, nowMs: 6_000 }).infraRequeued).toBeUndefined();
+  expect(dispatchOnce(store, kinds, { ...deps, nowMs: 6_000 }).infraRequeued?.map(x => x.key)).toEqual([sub2.job.key]);
 });
 
 test('pr-facts accepts a measured remote block, requeues infra and fences stale publication', () => {
@@ -722,4 +734,16 @@ test('e4BusyWhy separates pure busy from push-failed, mixed, and non-door errors
   expect(e4BusyWhy('등록 시험 호스트 어디에도 닿지 않았다 — 실행·기록·근거 0: spot1(push-failed) · spot2(busy (2 slots))')).toBeNull();
   expect(e4BusyWhy('Reserved test host unavailable')).toBeNull();
   expect(e4BusyWhy('')).toBeNull();
+});
+
+test('LANDLINE: a timed-out pregate is retried by the desk up to the infra limit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-timeout-retry-')); dirs.push(dir);
+  const store = fileDeskStore(dir, () => 0);
+  const job = submit(store, kinds, { kind: 'pregate-light', by: 'TRAIN', params: { pr: '42', head: 'a'.repeat(40) } }, 0).job;
+  const deps = { nowMs: 1_000, runnerHost: 'hq', alive: () => false, kill: () => {}, launch: () => 9, room: () => [] };
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    store.write({ ...store.read(job.key)!, status: 'lost', attempt, endedAt: new Date(500).toISOString(), result: { rc: null, why: 'past timeout 15m × 2' } });
+    dispatchOnce(store, kinds, deps);
+    expect(store.read(job.key)!.status).toBe(attempt < 3 ? 'queued' : 'lost');
+  }
 });

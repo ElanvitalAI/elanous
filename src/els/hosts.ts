@@ -315,17 +315,30 @@ export function worldActorLines(text: string): string[] {
   return out;
 }
 
+const elsHostOf = (row: WorldActorRow): string => (row.actor?.host ?? row.actor?.id?.replace(/^(host|vm):/u, '') ?? '').trim().toLowerCase();
+
+/** Every host's load, disk and lease rows are world-actor rows too (180,000 of them on HQ, 131 MB): a process that lists terminals
+ *  kept them all for a few addresses. Only the last row that gives a host an address is held. */
+const LAST_ADDRESS: import('../resource-ledger/kind-reader.js').KeepLast = {
+  name: 'els-address',
+  key: (event) => {
+    const row = event as unknown as WorldActorRow;
+    if (row.actor?.kind !== 'host' && row.actor?.kind !== 'vm') return null;
+    try { return pickElsBaseUrl(row.actor.meta) ? elsHostOf(row) || null : null; } catch { return null; } // a malformed row gives no address
+  },
+};
+
 /**
  * DSP-OBSERVE-HOT-PATH (12-15 06:5x · DSP observe 252.6 s of a 300 s tick): every federation build re-derives the host registry,
  * and this read split ⊕ JSON-parsed the whole 150 MB world ledger each time (≈1.5 s CPU a call at HQ load 60 · the stuck-hands
  * read built a federation per hand pane). The world-actor rows now come from the kind reader (readResourceLedgerKinds · only appended
- * bytes are read · the other rows are never held); every world-actor row of a readable ledger as written, in file order. A ledger the strict reader refuses (a malformed row) falls back to the tolerant
+ * bytes are read · the other rows are never held) and only the last row with an address per host stays. A ledger the strict reader refuses (a malformed row) falls back to the tolerant
  * scan of the world-actor lines — the old answer, partial lines skipped.
  */
 function worldActorRows(ledgerPath: string): readonly WorldActorRow[] {
   try {
     const { readResourceLedgerKinds } = require('../resource-ledger/kind-reader.js') as typeof import('../resource-ledger/kind-reader.js');
-    return readResourceLedgerKinds(['world-actor'], ledgerPath) as unknown as readonly WorldActorRow[];
+    return readResourceLedgerKinds(['world-actor'], ledgerPath, LAST_ADDRESS) as unknown as readonly WorldActorRow[];
   } catch {
     const rows: WorldActorRow[] = [];
     try {
@@ -354,7 +367,7 @@ function readWorldElsBaseUrls(opts: DeriveWorldHostsOptions): Map<string, string
     for (const row of worldActorRows(ledgerPath)) {
       try {
         if (row.event !== 'world-actor' || (row.actor?.kind !== 'host' && row.actor?.kind !== 'vm')) continue;
-        const host = (row.actor.host ?? row.actor.id?.replace(/^(host|vm):/u, '') ?? '').trim().toLowerCase();
+        const host = elsHostOf(row);
         const u = pickElsBaseUrl(row.actor.meta);
         if (host && u) urls.set(host, u);
       } catch { /* ignore a malformed row */ }

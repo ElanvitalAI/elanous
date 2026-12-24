@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROCESS-IN-REMOVED-FOLDER-SEEN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The next host pass reports the removed cwd and excludes the live cwd."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-499242": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-499242",
+      "reason": "The existing health proof runs and is discoverable on an isolated board; the reported synthetic request and E4 resume paths are checked."
+    }
+  }
+}

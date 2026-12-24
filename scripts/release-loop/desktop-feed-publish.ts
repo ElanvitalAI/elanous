@@ -3,7 +3,7 @@ import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync } fr
 import { isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { gt, lt, prerelease, valid } from 'semver';
-import { readWindowsFeedSecrets, validateWindowsFeed, windowsChannels, windowsPolicy } from './desktop-win-feed-stage.js';
+import { readWindowsFeedSecrets, validateWindowsFeed, verifyInstaller, windowsChannels, windowsPolicy, type Verifier } from './desktop-win-feed-stage.js';
 import { parse } from 'yaml';
 import { finishNode, runCommand, type CommandRunner } from './node-verdict.js';
 import { userConfigPath } from '../../src/user-config/path.js';
@@ -295,6 +295,19 @@ export async function executeFeedPublish(plan: PublishPlan, upload: (object: Upl
   }
 }
 
+/** UNSIGNED-WINDOWS-NEVER-OUT: the last look at a Windows installer, on the file that is about to be uploaded: its own signature, the publisher and the
+ *  digest that the signed pointer names. Not a receipt of an earlier step. A refusal ends the step before anything of this version is public. */
+export function refuseUnsignedInstaller(object: Upload, plan: PublishPlan, policy: FeedPolicy, verifier: Verifier = {}): void {
+  if (!/\.exe(?:\.|$)/i.test(object.file) && !/\.exe(?:\.|$)/i.test(object.object)) return;
+  const win32 = plan.pointer.channels.stable?.win32;
+  try {
+    if (!/\.exe$/i.test(object.file) || !win32?.publisherName || !win32.sha256) throw new Error('no signed Windows entry names this file');
+    verifyInstaller(object.file, win32.publisherName, win32.sha256, policy, verifier);
+  } catch (error) {
+    throw new FeedFailure('unsigned-installer', `${object.object}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 /** The principal every feed gcloud call runs as (DESKTOP-FEED-UPLOAD-SA). */
 export interface UploadIdentity {
   /** The gcloud account that makes the call (`--account`). */
@@ -462,10 +475,12 @@ interface Context {
 }
 
 export async function runDesktopFeedGraphNode({
-  env = process.env, fetchFeed = fetch, run = runCommand, finish = finishNode, runSecret, feedPolicy = loadFeedPolicy,
+  env = process.env, fetchFeed = fetch, run = runCommand, finish = finishNode, runSecret, feedPolicy = loadFeedPolicy, verifier,
 }: { env?: NodeJS.ProcessEnv; runSecret?: Parameters<typeof readWindowsFeedSecrets>[1]; fetchFeed?: FetchFeed; run?: CommandRunner; finish?: typeof finishNode;
   /** The feed policy reader (default graphs/policies/desktop-update-feed.yaml) — scenes narrow the standing approvals. */
-  feedPolicy?: () => FeedPolicy } = {}): Promise<number> {
+  feedPolicy?: () => FeedPolicy;
+  /** The signature check right before an upload (default: the real tool). */
+  verifier?: Verifier } = {}): Promise<number> {
   let node = '';
   let identity: UploadIdentity | undefined;
   try {
@@ -535,7 +550,10 @@ export async function runDesktopFeedGraphNode({
       (plan.notesErrors ??= []).push('Notes changed since approval');
     }
     const principal = identity;
-    await executeFeedPublish(plan, upload => gcloudUpload(policy, upload, run, principal));
+    await executeFeedPublish(plan, async upload => {
+      refuseUnsignedInstaller(upload, plan, policy, verifier);
+      await gcloudUpload(policy, upload, run, principal);
+    });
     const expected = { pointer: plan.pointer, manifests: plan.manifests };
     return finish(node, '', { outcome: 'ok', verdict: 'pass', expected, approvalId: plan.approvalId,
       ...(plan.notesErrors ? { notesErrors: plan.notesErrors } : {}), summary: ['Desktop feed pointer uploaded', ...(plan.notesErrors?.length ? [`Update text: ${plan.notesErrors.join('; ')}`] : [])].join(' · ') });

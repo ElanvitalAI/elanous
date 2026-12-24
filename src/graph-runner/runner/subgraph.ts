@@ -47,6 +47,22 @@ export function resolveUnitInputBinding(reference: unknown, outputs: Readonly<Re
   return value;
 }
 
+/** A value written in a graph for a unit it calls. A text that begins with `$` and has no space is a reference, and `?` at its end allows it to be
+ *  absent. Anything else is the value itself, as it stands: a number, a sentence (also one that ends with `?`), a list, a map. References inside
+ *  a list or a map are filled in. `missing` gets the references that led to nothing. */
+export function bindUnitInput(written: unknown, outputs: Readonly<Record<string, unknown>>, graphInput: unknown, missing: string[] = []): { readonly value: unknown; readonly optional: boolean } {
+  if (typeof written === 'string') {
+    if (!/^\$\S+$/.test(written)) return { value: written, optional: false };
+    const optional = written.endsWith('?'), value = resolveUnitInputBinding(optional ? written.slice(0, -1) : written, outputs, graphInput);
+    if (value === undefined && !optional) missing.push(written);
+    return { value, optional };
+  }
+  const inside = (v: unknown): unknown => bindUnitInput(v, outputs, graphInput, missing).value;
+  if (Array.isArray(written)) return { value: written.map(inside), optional: false };
+  if (written && typeof written === 'object') return { value: Object.fromEntries(Object.entries(written).map(([k, v]) => [k, inside(v)])), optional: false };
+  return { value: written, optional: false };
+}
+
 export function validateUnitCalls(graph: GraphTemplateSpec, path: string, ancestors: readonly string[] = [], onMissing?: (call: string) => void): Map<string, ResolvedUnit> {
   return validateUnitCallsWithResolver(graph, path, ancestors, onMissing, createGraphUnitResolver());
 }

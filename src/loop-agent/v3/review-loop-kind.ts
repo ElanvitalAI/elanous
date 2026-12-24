@@ -128,6 +128,7 @@ export interface ReviewLoopDeps {
   p0GreenWaits?(): ReviewWait[];
   directRounds?(now: Date): Promise<number>;
   proactiveGreenWaits?(nowMs: number): ReviewWait[];
+  proactiveStillEligible?(pr: number, head: string, nowMs: number): boolean;
   /** TRAIN-REVIEW-SELF-DISPATCH: the land train's requests in the review ledger (kit/review-loop trainRequestWaits) · absent = none. */
   trainRequests?(nowMs: number, maxAgeMin: number): ReviewWait[];
   /** TRAIN-REVIEW-SELF-DISPATCH: why the review door refuses this head over its round cap with no OP allow-list grant (the door's own
@@ -512,7 +513,9 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     if (preStart.hasTime()) try {
       withReviewLoopStateLock(home, () => {
         const fresh = readReviewLoopState(home);
-        fresh.kpi = kpi;
+        // A slow observation must not replace a KPI written by a newer observation.
+        const priorAt = Date.parse(fresh.kpi?.at ?? '');
+        if (!Number.isFinite(priorAt) || priorAt <= ctx.now.getTime()) fresh.kpi = kpi;
         for (const inc of plan.incidents) { const key = inc.key.replace(/^review-loop:no-result:/u, ''); if (!fresh.incidents.includes(key)) fresh.incidents.push(key); }
         applied = plan.retryResets.filter(r => (fresh.retries[r.target] ?? 0) === r.count && fresh.retryFailedAt?.[r.target] === r.failedAt);
         const resetKeys = new Set(applied.map(reset => reset.target));
@@ -799,6 +802,8 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           }
           if (!s && (deps.freeSlots(false) ?? 0) <= 0) return null;
           if (proactive) {
+            if (deps.proactiveStillEligible && !deps.proactiveStillEligible(cand.pr, cand.head, nowMs()))
+              return { held: `#${cand.pr} GREEN snapshot changed or stale — next tick` };
             // An earlier start in this batch may have consumed the last pace allowance.
             const pick = pickReviewer(deps.decide(cand.pr, fams), overloadedNow(st, limits, ctx.now));
             if (!pick.reviewer) return { held: `#${cand.pr} GREEN review deferred until a reviewer is available` };
@@ -1265,7 +1270,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
       const { loadReviewMixPolicy } = require('../../kit/review-mix/index.js') as typeof import('../../kit/review-mix/index.js');
       const maxAgeMin = (() => { try { return loadReviewMixPolicy().adaptive?.snapshotMaxAgeMin; } catch { return undefined; } })();
       const alloc = readLlmAllocationLedger(env.stateRoot, { consumer: 'REVIEW-LOOP', recordAudit: true, ...(maxAgeMin !== undefined ? { maxAgeMin } : {}) });
-      if (alloc.ok && maxAgeMin === undefined) return decideReviewFromAllocation(alloc.snapshot, pr);
+      if (alloc.ok && maxAgeMin === undefined) return decideReviewFromAllocation(alloc.snapshot, pr, authorFamilies);
       if (alloc.ok) {
         const rr = alloc.snapshot.reviewRouting;
         return liveReviewDecision(pr, { stateRoot: env.stateRoot, ...(authorFamilies !== undefined ? { authorFamilies } : {}),
@@ -1327,6 +1332,12 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
       return directReviewRounds(env.stateRoot, snapshot.prs, now, { ...repairPorts(env.stateRoot, now),
         ...(root ? { merge: (head: string, base: string) => localMergeFact(root, head, base) } : {}),
         post: (to, body, key) => { if (this.post(key, to, body, 'request') === false) throw new Error('Delivery failed'); } });
+    },
+    proactiveStillEligible(pr, head, nowMs) {
+      const snapshot = readOpenPrSnapshotFile(env.stateRoot, { slug: resolveRepo().slug });
+      const maxAge = liveGhGovernorPolicy()?.snapshot.ttlSec;
+      return !!snapshot && !!maxAge && snapshot.fetchedAt <= nowMs && nowMs - snapshot.fetchedAt <= maxAge * 1000
+        && snapshot.prs.some(row => row.number === pr && row.headRefOid === head && !row.isDraft && row.state === 'OPEN');
     },
     proactiveGreenWaits(nowMs) {
       const snapshot = readOpenPrSnapshotFile(env.stateRoot, { slug: resolveRepo().slug });

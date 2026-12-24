@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-491083": {
+      "expect": "green",
+      "reason": "The existing spot test passes, the synthetic request deduplicates, and E4 resumes on a new head or supplied scene; live board registration is not established.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

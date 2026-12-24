@@ -53,6 +53,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // A clean spot is ready. The settings of our images stay allowed: a mirror address, the user name of ssh, asking gh, which has no login
       // here, and the note on what HQ leased.
       assert.deepEqual([(await round({})).state, await round({ '.gitconfig': `${mirror}[remote "x"]\n\turl = ssh://git@github.com/x/repo\n${asksGh}`, '.elanous/secrets-lease/meta/relay.json': '{}' }).then(r => [r.state, r.takesWork])], ['ready', ['ready', true]]);
+      // 12-24: the x86 image says there where npm puts its files, and no more. That is no login.
+      assert.equal((await round({ '.npmrc': '# where the tools go\nprefix=/home/x/.npm-global\n' })).state, 'ready');
       const refused: Array<[string, Record<string, string>, RegExp]> = [
         // 12-23: the file of the old image, and the setting that made git use it. Each is enough by itself.
         ['old image', { '.elanous-secrets/git-credentials': VALUE, '.gitconfig': '[credential]\n\thelper = store --file=/home/x/.elanous-secrets/git-credentials\n' }, /[.]elanous-secrets\/git-credentials.*credential[.]helper|credential[.]helper.*[.]elanous-secrets\/git-credentials/],
@@ -65,6 +67,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ['token alone', { '.gitconfig': `[url "https://${VALUE}@github.com/"]\n\tinsteadOf = https://github.com/\n` }, /address with a login/],
         ['checkout', { 'source/repo/.git/HEAD': 'ref: refs/heads/main\n', 'source/repo/.git/objects/x': '', 'source/repo/.git/refs/x': '', 'source/repo/.git/config': `[remote "origin"]\n\turl = https://x:${VALUE}@github.com/x/repo\n` }, /address with a login/],
         ['work repository', { [`${REPO}/.git/config`]: `[http "https://github.com/"]\n\textraHeader = AUTHORIZATION: ${VALUE}\n`, [`${REPO}/.git/HEAD`]: 'ref: refs/heads/main\n', [`${REPO}/.git/objects/x`]: '', [`${REPO}/.git/refs/x`]: '' }, /http[.]extraheader/],
+        ['npm', { '.npmrc': `prefix=/home/x/.npm-global\n//registry.npmjs.org/:_authToken=${VALUE}\n` }, /~\/[.]npmrc/],
+        ['npm address without a login', { '.npmrc': 'cache=https://registry.example/\n' }, /~\/[.]npmrc/],
+        ['npm address', { '.npmrc': `cache=https://x:${VALUE}@registry.example/\n` }, /~\/[.]npmrc/],
         ['our own', { '.elanous/auth.json': VALUE }, /~\/[.]elanous\/auth[.]json/],
         ['our secrets', { '.elanous/secrets/app/key.pem': VALUE }, /~\/[.]elanous\/secrets\/app\/key[.]pem/],
         ['leased copy', { '.elanous/secrets-lease/copies/x': VALUE }, /secrets-lease\/copies\/x/],
@@ -76,7 +81,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const r = await round(files);
         assert.deepEqual([name, r.state, r.takesWork], [name, 'failed', false]); assert.match(r.why, why);
       }
-      assert.match((await round({}, { link: '.netrc' })).why, /~\/[.]netrc/);
+      for (const [link, why] of [['.netrc', /~\/[.]netrc/], ['.npmrc', /~\/[.]npmrc/]] as const) assert.match((await round({}, { link })).why, why);
       // Not measured is not clean.
       for (const more of [{ gone: true }, { noRepo: true }]) { const r = await round({}, more); assert.deepEqual([r.state, r.takesWork], ['failed', false]); assert.match(r.why, /could not be checked/); }
       // A machine by the hour is of the same image as a spot: it is asked too. A fixed server is ours and keeps its login.

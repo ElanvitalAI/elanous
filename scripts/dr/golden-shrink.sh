@@ -37,7 +37,8 @@ eval "$(blkid -o export $A-part1 | grep -E '^(LABEL|UUID)=')"
 mkfs.ext4 -q -F -L "$LABEL" -U "$UUID" $B-part1
 mkdir -p /mnt/a /mnt/b; mount -o ro,noload $A-part1 /mnt/a; mount -o noatime,commit=120 $B-part1 /mnt/b
 used=$(df -BG --output=used /mnt/a | tail -1 | tr -dc 0-9); echo "USED $used GB"
-rsync -aHAXx --numeric-ids --whole-file /mnt/a/ /mnt/b/
+# -S: /var/log/lastlog and its like are long files with holes; copied whole they filled the smaller disk (12-24)
+rsync -aHAXSx --numeric-ids --whole-file /mnt/a/ /mnt/b/
 a=$(find /mnt/a -xdev | wc -l); b=$(find /mnt/b -xdev | wc -l); echo "ENTRIES $a $b"; [ "$a" = "$b" ] || { diff <(cd /mnt/a && find . -xdev | sort) <(cd /mnt/b && find . -xdev | sort) | head -8; exit 1; }
 umount /mnt/a /mnt/b; e2fsck -fp $B-part1 >/dev/null || [ $? = 1 ]; sync; echo SHRINK-OK
 GUEST

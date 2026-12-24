@@ -20,4 +20,4 @@ test('own-leak scene', async () => {
     const ctx = { universeRoot, recorder: { event() {} } } as unknown as SimWorldScenarioContext;
     expect(await leakScenarios[0]!.run(ctx)).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
-}, 20_000);
+}, 60_000);

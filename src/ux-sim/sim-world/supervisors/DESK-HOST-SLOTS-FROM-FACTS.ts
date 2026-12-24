@@ -1,4 +1,6 @@
 import { liveDeskStore, liveRoom } from '../../../kit/gate-desk/live.js';
+import { placementPolicy } from '../../../kit/gate-desk/placement.js';
+import { reserveGbFor } from '../../../land-graph/land-checks-remote.js';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
 import { resolveGateRemoteSettings } from '../../../self-implement/gate-remote.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -14,15 +16,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       events.push(row);
       ctx.recorder.event('desk', row);
     } };
-    // 12-22 incident, small CPU, RAM pressure, very large host, empty registry and missing RAM.
+    const slots = placementPolicy().slots;
+    if (!slots) return simWorldFailure('The slot policy is missing: expected a policy, observed none.');
+    const size = (n: number, spot = false) => {
+      const reserve = reserveGbFor(slots, spot ? 'gate-spot' : 'permanent');
+      return reserve + (n + 0.5) * slots.memGb.tsc;
+    };
     const cases = [
-      [8, 60, null, 4], [8, 60, 3, 3], [8, 60, 8, 4], [3, 128, null, 3],
-      [8, 25, null, 1], [8, 20, null, 0], [256, 1024, null, 8],
+      [8, size(4), null, 4], [8, size(4), 3, 3], [8, size(4), 8, 4], [3, size(4), null, 3],
+      [8, size(1), null, 1], [8, size(0), null, 0], [256, size(12), null, 8],
       [null, null, null, 2], [8, null, 1, 1],
       [8, null, null, 4, 'fresh'], [8, null, null, 2, 'stale'],
-      [null, 60, null, 2, 'no-cores'], [8, 60, null, 4, 'spot'], [8, 60, null, 4, 'guardian'],
-      // 12-22 16:07: the RAM a spot reports sits in its profile, and a 30 GB spot had no slot for any job.
-      [8, 30, null, 1, 'profile'], [8, 60, null, 4, 'profile'], [8, 15, null, 0, 'profile'],
+      [null, size(4), null, 2, 'no-cores'], [8, size(4, true), null, 4, 'spot'], [8, size(4), null, 4, 'guardian'],
+      [8, size(1, true), null, 1, 'profile'], [8, size(4, true), null, 4, 'profile'], [8, size(0, true), null, 0, 'profile'],
     ] as const;
     const failures = [];
     for (const [ncpu, memGb, override, expected, mode] of cases) {
@@ -30,7 +36,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const facts: HostFact[] = ncpu == null && memGb == null ? [] : [{ host, ncpu: mode === 'guardian' ? null : ncpu,
         guardian: { capacity: mode === 'profile' ? { cores: ncpu, memAvailGb: memGb } : { memGb, cores: mode === 'guardian' ? ncpu : undefined } },
         ...(mode === 'profile' ? { spotProfile: { tailnetIp: null, ramGiB: memGb! } } : {}),
-        preemptible: mode === 'spot' || mode === 'profile', memAvailGb: mode === 'fresh' || mode === 'stale' ? 60 : null,
+        preemptible: mode === 'spot' || mode === 'profile', memAvailGb: mode === 'fresh' || mode === 'stale' ? size(4) : null,
         loadAt: new Date(mode === 'stale' ? 0 : now).toISOString(),
         roles: mode === 'spot' || mode === 'profile' ? ['gate'] : ['hand'], priority: 1, health: 'healthy', paid: false, paidApproved: true, hq: false, source: 'ledger', note: null }];
       const settings = resolveGateRemoteSettings(override ? { hostCaps: { [host]: override } } : {}, {} as NodeJS.ProcessEnv);
@@ -44,6 +50,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         || defaults.length !== Number(ncpu == null || (memGb == null && mode !== 'fresh'))
         || defaults.some(e => e.slotCap !== expected)) failures.push(sample);
     }
-    return failures.length ? simWorldFailure(JSON.stringify(failures), 'desk slot cap or fallback event') : { ok: true };
+    if (failures.length) {
+      const f = failures[0]!;
+      return simWorldFailure(`Host ${host} (${f.mode ?? 'measured'}, cores ${f.ncpu}, memory ${f.memGb}) seats or default events are wrong: expected ${f.expected} seats and ${Number(f.ncpu == null || (f.memGb == null && f.mode !== 'fresh'))} events, observed ${f.actual} seats and ${f.defaults.length} events.\n${JSON.stringify(failures)}`, 'desk slot cap or fallback event');
+    }
+    return { ok: true };
   },
 }];

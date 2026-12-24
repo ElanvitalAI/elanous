@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SIM-RUN-ALL-GREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "World packs obey the concurrency ceiling"
+    }
+  }
+}

@@ -1,14 +1,44 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
-import { join, normalize, posix } from 'node:path';
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync } from 'node:fs';
+import { dirname, join, normalize, posix, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
 import ts from 'typescript';
 import { sealRecord } from './seal.js';
 import type { Current, Measurement, Part } from './assessment.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { nexusRootDir } from '../../nexus/paths.js';
+import { withFileLockSync } from '../../storage/file-lock.js';
 
-export type RowParts = { readonly cell: string; readonly row: string; readonly textHash: string; readonly scene: string; readonly parts: readonly Part[]; readonly at: string };
+/** Resolve the instance store and move the legacy directory without copying its key. */
+export function undoStoreRoot(): string {
+  const root = effectiveInstanceRoot(), current = resolve(root, 'undo-records'), old = resolve(nexusRootDir(), 'undo-records');
+  if (current === old) return root;
+  mkdirSync(root, { recursive: true });
+  return withFileLockSync(join(root, '.undo-records-migration.lock'), () => {
+    const stat = (path: string) => { try { return lstatSync(path); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw e; } };
+    const before = stat(old), after = stat(current);
+    if (before?.isDirectory() && after?.isDirectory()) throw new Error(`Undo records exist in both ${old} and ${current}`);
+    if (before?.isDirectory() && !after) {
+      renameSync(old, current);
+      try { symlinkSync(relative(dirname(old), current), old, 'dir'); }
+      catch (error) {
+        if (!stat(old)) renameSync(current, old);
+        throw error;
+      }
+    } else if (!before && after?.isDirectory()) {
+      mkdirSync(dirname(old), { recursive: true });
+      symlinkSync(relative(dirname(old), current), old, 'dir');
+    }
+    return root;
+  }, { breakDeadHolder: true });
+}
+
+export type RowParts = { readonly cell: string; readonly row: string; readonly textHash: string; readonly scene: string; readonly parts: readonly Part[]; readonly at: string; readonly replaced?: readonly string[] };
 export const rowTextHash = (text: string): string => createHash('sha256').update(text.trim()).digest('hex');
+
+/** True when the text of every part of `before` is still a part of `after`: a list may grow, a promised part may not leave it. */
+export const keepsParts = (before: readonly Part[], after: readonly Part[]): boolean => before.every(part => after.some(current => current.text === part.text));
 
 function readLines<T>(path: string): T[] {
   let content: string;
@@ -26,12 +56,12 @@ export function readUndoStore(stateRoot: string): { readonly records: readonly M
 export function writeUndoStore(stateRoot: string, rows: readonly RowParts[], records: readonly Measurement[]): void {
   const dir = join(stateRoot, 'undo-records');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (rows.length) appendFileSync(join(dir, 'rows.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n', { mode: 0o600 });
+  if (rows.length) appendFileSync(join(dir, 'rows.jsonl'), rows.map(r => JSON.stringify(sealRecord(stateRoot, r))).join('\n') + '\n', { mode: 0o600 });
   if (records.length) appendFileSync(join(dir, 'records.jsonl'), records.map(r => JSON.stringify(sealRecord(stateRoot, r))).join('\n') + '\n', { mode: 0o600 });
 }
 
 /** Hash only committed git objects; uncommitted checkout contents are never evidence. */
-export function currentHashes(repo: string, commit: string, scene: string, productFiles: readonly string[]): Current {
+export function currentHashes(repo: string, commit: string, scene: string, productFiles: readonly string[], options?: { readonly omitUnreadableProducts?: boolean }): Current {
   if (!/^[a-f0-9]{40,64}$/u.test(commit)) throw new Error('commit must be a full object id');
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024 });
   const paths = git('ls-tree', '-r', '--name-only', commit).split('\n').filter(Boolean);
@@ -75,6 +105,9 @@ export function currentHashes(repo: string, commit: string, scene: string, produ
   };
   visit([...modules][0]!);
   const product: Record<string, string> = {};
-  for (const path of [...new Set(productFiles)].sort()) product[path] = digest(object(path));
+  for (const path of [...new Set(productFiles)].sort()) {
+    try { product[path] = digest(object(path)); }
+    catch (error) { if (!options?.omitUnreadableProducts) throw error; }
+  }
   return { sceneFiles, productFiles: product };
 }

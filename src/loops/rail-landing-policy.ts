@@ -7,7 +7,7 @@ export const policies = join(import.meta.dir, '../../graphs/policies');
 export function landingPolicy(stateRoot?: string) {
   const file = 'rail-on-landing.yaml';
   const p = withOpsValues(file, parse(readFileSync(join(policies, file), 'utf8')), { stateRoot }) as {
-    owner: string; ceo_urgent_mark: string; lag_card_min: number; facts_unknown_min: number; held_say_min: number; ops_paths: string[]; excluded: string[];
+    load_wait_graph: string; owner: string; ceo_urgent_mark: string; lag_card_min: number; facts_unknown_min: number; held_say_min: number; ops_paths: string[]; excluded: string[];
     step_tail: number; spacing_min: number; leverage_spacing_min: number; release_step_wait_min: number; ask_now: { actors: string[]; valid_min: number }; install_slo_min: number; handoff: string;
     leverage_threshold: number; leverage_paths: Record<string, string[]>;
     risky: { security4: string; security4_extra?: string[]; irreversible: string[]; 'data-migration': string[] };

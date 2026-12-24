@@ -13,6 +13,7 @@ import { DesignComparison } from './DesignComparison';
 import { DesignCheckPanel } from './DesignCheckPanel';
 import { DesignBoardView } from './DesignBoardView';
 import { DesignPalette } from './DesignPalette';
+import { DesignOrders } from './DesignOrders';
 
 type LoadState =
   | { readonly kind: 'loading' }
@@ -206,6 +207,7 @@ export function DesignBoardScreen({ id, client, onOpenFrame, runId }: DesignBoar
         <button type="button" data-el="design.check.tab" aria-pressed={checkOpen} onClick={() => setCheckOpen(!checkOpen)}>{checkLang === 'ko' ? '점검' : 'Check'}</button>
         {checkOpen && (board.frames.some(frame => frame.id === frameId) ? <DesignCheckPanel lang={checkLang} board={board} frameId={frameId} badge={evidence?.board === board ? evidence.badge ?? undefined : undefined} /> : <p>{checkLang === 'ko' ? '점검할 프레임을 선택하세요.' : 'Select a frame to check.'}</p>)}
       </div>
+      <DesignOrders client={client} boardId={board.id} />
       <DesignBoardView board={board} locked={applying} onBusyChange={setBoardBusy} onSave={onSave} onOpenFrame={(frameId) => onOpenFrame(board.id, frameId)} />
     </div>
   );

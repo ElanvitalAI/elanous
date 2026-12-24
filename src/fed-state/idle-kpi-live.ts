@@ -25,7 +25,21 @@ export function readIdleCells(db: Database): NonNullable<IdleLiveInput['cells']>
 export async function observeIdleKpi(now: Date, read = readIdleSnapshot): Promise<IdleLiveResult | null> {
   try {
     const snapshot = await read(now);
-    return snapshot && classifyIdleLive(snapshot);
+    if (!snapshot) return null;
+    const unmeasuredSeats: string[] = [];
+    let measuredWorkSeats = 0;
+    const result = classifyIdleLive({ ...snapshot, hasWork: seat => {
+      let work: boolean | null;
+      try { work = snapshot.hasWork(seat); } catch { work = null; }
+      if (work === null) { unmeasuredSeats.push(seat); return false; }
+      measuredWorkSeats++;
+      return work;
+    } });
+    if (!result) return null;
+    if (!unmeasuredSeats.length) return result;
+    // With no positive observations the original fail-closed contract still applies.
+    if (!measuredWorkSeats && !result.stalledHolders.length) return null;
+    return { ...result, unmeasuredSeats: unmeasuredSeats.sort() };
   } catch { return null; }
 }
 

@@ -1,6 +1,6 @@
 // FLEET-LAUNCH-DOOR — one question before a body starts: can this goal run here, now? A «no» costs nothing: no body, no brain, no try.
 // On 12-23 thirteen bodies were started where they could not work (an old build, no CPU, the same cell twice) and were counted as failures.
-export type LaunchRefusalCode = 'no-input' | 'already-running' | 'old-build' | 'no-slot' | 'slot-timeout' | 'main-unavailable';
+export type LaunchRefusalCode = 'no-input' | 'already-running' | 'old-build' | 'no-slot' | 'slot-timeout' | 'main-unavailable' | 'head-mismatch';
 export interface LaunchRefusal { readonly code: LaunchRefusalCode; readonly why: string }
 
 /** What the caller measured. A field it leaves out was not asked here; a question it could not answer is `null` and never passes. */
@@ -29,7 +29,7 @@ export function judgeLaunch(f: LaunchFacts): LaunchRefusal | null {
   return null;
 }
 
-const ELSEWHERE: readonly unknown[] = ['old-build', 'no-slot', 'slot-timeout', 'main-unavailable'];
+const ELSEWHERE: readonly unknown[] = ['old-build', 'no-slot', 'slot-timeout', 'main-unavailable', 'head-mismatch'];
 /** The host said no, not the goal: the same goal goes to another host and no try is counted. */
 export const launchElsewhere = (code: unknown): boolean => ELSEWHERE.includes(code);
 

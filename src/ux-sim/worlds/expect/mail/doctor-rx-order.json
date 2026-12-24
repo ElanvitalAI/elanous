@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/DOCTOR-RX-OPEN-73H-LADDER-EXHAUSTED": {
+      "expect": "green",
+      "reason": "Exhausted prescriptions are handed to the order ledger rather than left open.",
+      "greenSince": "DOCTOR-RX-OPEN-73H-LADDER-EXHAUSTED"
+    },
+    "mail/DOCTOR-RX-OPEN-73H-LADDER-EXHAUSTED-REPAIR": {
+      "expect": "green",
+      "reason": "Both aged exhausted prescriptions reach their own door and the same overdue-order ledger.",
+      "greenSince": "SC-942"
+    }
+  }
+}

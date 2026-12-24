@@ -186,6 +186,59 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (attempts() !== 4) return simWorldFailure('Success did not restore the normal schedule');
     const next = await run(3 * retry + pol.everyHours * 3600000, 'timeout');
     if (next.snapshot.at !== at || observations().length !== 2) return simWorldFailure('New streak lost the last success or observation');
+    // Independent run: no pending judge verdict can account for these automatic closes.
+    const massRoot = join(root, 'mass');
+    const massHome = join(massRoot, 'land-graph');
+    mkdirSync(massHome, { recursive: true });
+    const massPrs = Array.from({ length: 281 }, (_, i) => ({
+      ...pr, number: i + 1, head: i < 3 ? repo.head(i + 1) : (i + 1).toString(16).padStart(40, '0'),
+      title: `Change ${i + 1}`, headRef: pol.agentBranchPrefixes[0] + (i + 1),
+      files: [i === 0 ? 'a' : i < 3 ? 'c' : `file${i + 1}`],
+    }));
+    const massClosed: number[] = [];
+    let massStatus = '', massCalls = 0;
+    const mass = await triageRunOnce({ stateRoot: massRoot, listPrs: async () => massPrs,
+      headTimes: () => new Map(massPrs.map(p => [p.head, now - 90 * 3600000])) }, livePrTriagePolicy()!, new Date(now),
+      { enabled: true, force: false, started: Date.now() },
+      () => ({ close(n) { massClosed.push(n); return { ok: true }; }, ready: () => ({ ok: false }),
+        alive: () => false, incidents: () => null, notifySuperseded: () => ({ ok: true }) }),
+      { board: [], queue: join(massHome, 'queue'), decide: () => ({ choice: 'keep', rationale: 'fixture', confidence: 1 }),
+        judge: { dispatch: () => ({ ok: false }), readOut: () => null },
+        route(command) {
+          massCalls++;
+          const result = spawnSync('sh', ['-c', command], { cwd: remote, env: { ...process.env, HOME: remote }, encoding: 'utf8' });
+          massStatus = result.status === 0 ? 'ok' : 'command-failed';
+          return { status: massStatus, host: 'fixture', exitCode: result.status, stdout: result.stdout };
+        } }, { seatRoot: massRoot, cellOf: (p) => p.number === 2 || p.number === 3 ? { id: 'DUP', status: 'green' } : null,
+        reviewMust: () => null, reviewFail: () => false });
+    const massSnapshot = JSON.parse(readFileSync(join(massHome, 'pr-triage-fleet.json'), 'utf8'));
+    if (mass.r.ledger.length !== 281 || massCalls !== 1 || massStatus !== 'ok' || massSnapshot.at !== new Date(now).toISOString())
+      return simWorldFailure(`Expected 281 classified, one successful routed run and completed at ${new Date(now).toISOString()}; observed ${JSON.stringify({ count: mass.r.ledger.length, massCalls, massStatus, at: massSnapshot.at })}`);
+    const massRows = mass.r.ledger.filter(row => row.state === 'closed').map(row => [row.pr, row.cls]);
+    const massLog = readFileSync(join(massHome, 'pr-triage.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    if (massClosed.join() !== '1,2' || !massRows.some(([n, cls]) => n === 1 && cls === 'absorbed-close') ||
+        !massRows.some(([n, cls]) => n === 2 && cls === 'dup-close') ||
+        !massLog.some(row => row.pr === 1 && row.cls === 'absorbed-close' && row.state === 'closed') ||
+        !massLog.some(row => row.pr === 2 && row.cls === 'dup-close' && row.state === 'closed'))
+      return simWorldFailure(`Expected automatic in-main PR 1 and duplicate PR 2 closes with observation rows; observed ${JSON.stringify({ massClosed, massRows, logged: massLog.filter(row => row.pr <= 2) })}`);
+    const failRoot = join(root, 'close-failure');
+    const failHome = join(failRoot, 'land-graph');
+    mkdirSync(failHome, { recursive: true });
+    let closeAttempts = 0;
+    await triageRunOnce({ stateRoot: failRoot, listPrs: async () => [pr],
+      headTimes: () => new Map([[head, now - 90 * 3600000]]) }, livePrTriagePolicy()!, new Date(now),
+      { enabled: true, force: false, started: Date.now() },
+      () => ({ close: () => { closeAttempts++; return { ok: false, why: 'command-failed' }; }, ready: () => ({ ok: false }),
+        alive: () => false, incidents: () => null, notifySuperseded: () => ({ ok: true }) }),
+      { board: [], queue: join(failHome, 'queue'), decide: () => ({ choice: 'keep', rationale: 'fixture', confidence: 1 }),
+        judge: { dispatch: () => ({ ok: false }), readOut: () => null },
+        route(command) {
+          const result = spawnSync('sh', ['-c', command], { cwd: remote, env: { ...process.env, HOME: remote }, encoding: 'utf8' });
+          return { status: result.status === 0 ? 'ok' : 'command-failed', host: 'fixture', exitCode: result.status, stdout: result.stdout };
+        } }, { seatRoot: failRoot, cellOf: () => null, reviewMust: () => null, reviewFail: () => false });
+    const closeRows = readFileSync(join(failHome, 'pr-triage.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    if (closeAttempts !== 1 || !closeRows.some(row => row.pr === 1 && row.cls === 'absorbed-close' && row.state === 'failed' && row.why.includes('command-failed')))
+      return simWorldFailure(`Expected one failed close and its command-failed observation for PR 1; observed ${JSON.stringify({ closeAttempts, closeRows })}`);
     ctx.recorder.event('simkit.metric', { attempts: calls.length, streaks: observations().length, closed });
     return { ok: true };
   },

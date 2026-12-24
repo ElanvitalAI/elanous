@@ -88,7 +88,8 @@ export function planStewardTick(prs: readonly TriagePr[], pol: StewardPolicy,
   for (const p of prs) {
     const cell = cellOf(p) ?? undefined;
     const row = (act: StewardAct, why: string) => out.push({ pr: p.pr, head: p.head, act, why, ...(cell ? { cell } : {}) });
-    if (acted.has(p.pr)) { row('keep', 'triage acted on it this run'); continue; }
+    const alreadyActed = acted.has(p.pr);
+    if (alreadyActed && p.sameHeadRed !== true && p.reviewFail !== true && !p.reviewMust) { row('keep', 'triage acted on it this run'); continue; }
     if (p.held) { row('keep', 'land hold'); continue; }
     const agentBranch = !!p.headRef && pol.agentBranchPrefixes.some(x => p.headRef!.startsWith(x));
     const personKeep = p.labels.some(l => triage.keepLabels.includes(l)) && !agentBranch;
@@ -96,22 +97,22 @@ export function planStewardTick(prs: readonly TriagePr[], pol: StewardPolicy,
     const green = p.green !== null && triage.greenStatuses.includes(p.green);
     // review r1: only a RED taken on this very head (redSteps may carry an older head's RED reused by patch-id) · or an open must
     const sameRed = p.sameHeadRed === true;
-    const failing = sameRed || !!p.reviewMust;
+    const failing = sameRed || p.reviewFail === true || !!p.reviewMust;
     const hold = readyHoldOf(p, triage);
     // review r1: a done draft readies whatever its age basis (a known same-head GREEN needs no head time)
-    if (p.draft && green && !failing && p.base === triage.readyBase && hold === null) { row('ready', `done draft — same-head GREEN ${p.green}`); continue; }
+    if (!alreadyActed && p.draft && green && !failing && p.base === triage.readyBase && hold === null) { row('ready', `done draft — same-head GREEN ${p.green}`); continue; }
     const age = p.headAt ? Math.max(0, (nowMs - p.headAt.at) / HOUR_MS) : null;
     if (age === null) { row('keep', 'head time unknown'); continue; }
     const cellDone = !!p.cell && triage.closeCellStatuses.includes(p.cell.status);
     const newer = cell && (newestByCell.get(cell) ?? 0) > p.pr ? newestByCell.get(cell)! : null;
     // review r1/r2: a hold marker (title/body · readyHoldOf) or an open review must is never closed (it goes to repair or stays)
-    const neverClose = readyHoldOf(p, triage) !== null || !!p.reviewMust; // hold marker in title/body · open review must
-    if (age >= pol.abandonedHours && !green && !neverClose && p.cell !== undefined && (cellDone || newer !== null)) {
+    const neverClose = readyHoldOf(p, triage) !== null || p.reviewFail === true; // hold marker or failed review
+    if (!alreadyActed && age >= pol.abandonedHours && !green && !neverClose && p.cell !== undefined && (cellDone || newer !== null)) {
       row('close', `abandoned — head idle ${Math.floor(age)}h ≥ ${pol.abandonedHours}h · ${cellDone ? `cell ${p.cell!.id} ${p.cell!.status}` : `newer open PR #${newer} of cell ${cell}`}`);
       continue;
     }
     if (failing && age >= pol.redUntouchedHours) {
-      row('repair', `${sameRed ? `pregate RED (${p.redSteps.join(', ') || 'no failed step named'})` : `review must (${p.reviewMust})`} on this head · untouched ${Math.floor(age)}h ≥ ${pol.redUntouchedHours}h${cell && !cellDone ? ` · cell ${cell} still open — repair, never closed for age` : ''}`);
+      row('repair', `${sameRed ? `pregate RED (${p.redSteps.join(', ') || 'no failed step named'})` : p.reviewFail === true ? 'review FAIL' : `review must (${p.reviewMust})`} on this head · untouched ${Math.floor(age)}h ≥ ${pol.redUntouchedHours}h${cell && !cellDone ? ` · cell ${cell} still open — repair, never closed for age` : ''}`);
       continue;
     }
     row('keep', failing ? `failing but touched ${Math.floor(age)}h ago < ${pol.redUntouchedHours}h` : 'nothing to do');

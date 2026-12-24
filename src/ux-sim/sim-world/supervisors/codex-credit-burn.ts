@@ -38,7 +38,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = ['burn-dedup', 'al
       const firstDrop = clock;
       runFuelPhase(ports()); clock += 60000; balance -= 1; runFuelPhase(ports());
       resetLlmDecisionCache();
-      const snapshot = await runHqToolDoor('llm-state', { argsB64: Buffer.from('{}').toString('base64') }, { env: { ELANOUS_REMOTE_HOST: 'sim-pad', ELANOUS_TRACK: 'SIM' } });
+      const snapshot = await runHqToolDoor('llm-state', { argsB64: Buffer.from('{}').toString('base64') }, { env: { ELANOUS_REMOTE_HOST: 'sim-pad', ELANOUS_TRACK: 'SIM' }, now: () => clock });
       const remote = readHqGuardianState('sim-hq', () => snapshot.answer.ok ? snapshot.answer.result : null);
       if (edge !== 'all-exhausted' && !remote.overrides?.some(o => o.scope === id && o.action === 'skip')) return { ok: false, diff: 'HQ override did not cross the remote snapshot door' };
       const now = edge === 'stale-state' ? new Date(clock + (pack.levels.stateMaxAgeMin! + 1) * 60000) : new Date(clock);

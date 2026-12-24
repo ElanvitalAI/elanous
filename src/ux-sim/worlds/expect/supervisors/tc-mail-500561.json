@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-500561": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-500561",
+      "reason": "The hand proof is registered and runnable, and E4 reopens for the reported message when its scene appears or head changes."
+    }
+  }
+}

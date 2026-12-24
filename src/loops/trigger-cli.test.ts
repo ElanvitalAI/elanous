@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { loopCronLogPath } from './loop-log.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
 import { Command } from 'commander';
-import { registerTriggerCommands, tickDeps, triggerTickCommand, TRIGGER_DECLARATION_DRIFT_LOG } from './trigger-cli.js';
+import { registerTriggerCommands, tickDeps, triggerTickCommand, TRIGGER_DECLARATION_DRIFT_LOG, TRIGGER_TICK_LOOP_ID } from './trigger-cli.js';
 import { openMsgStore } from '../msg/msg-store.js';
+import { listGraphRuns } from '../graph-runner/runner.js';
 import { openTriggerRegistry, registerTrigger, requestFire, triggerDeclDefaults, type TriggerDecl } from './trigger-registry.js';
 
 let dir: string;
@@ -57,6 +58,113 @@ test('list shows recorded skips per hour in text after a manual re-arm', async (
 test('tick command is one crontab line carrying the universe and the registry marker', () => {
   expect(triggerTickCommand('/repo/root', '/state/u1', '/bin/bun', '/cfg/u1'))
     .toBe('cd /repo/root && /bin/bun bin/elanous.mjs --config-dir /cfg/u1 loop trigger tick --state-root /state/u1 --if-stale 100 --json >/dev/null 2>&1 # elanous-loop=graph-trigger-tick');
+});
+
+test('a full trigger tick polls feed watches and starts the subscribed graph once across ticks', async () => {
+  const root = join(dir, 'repo');
+  const graphs = join(root, 'graphs');
+  const watches = join(graphs, 'feed-watches');
+  mkdirSync(watches, { recursive: true });
+  mkdirSync(join(graphs, 'triggers'));
+  writeFileSync(join(graphs, 'recipes.yaml'), '{}\n');
+  writeFileSync(join(watches, 'news.yaml'), [
+    'graph_id: news', 'feed:', '  subscriptions:',
+    '    - { source: rss, id: offline, target: fake://rss/offline }',
+    '    - { source: rss, id: blog, target: fake://rss/blog }',
+  ].join('\n'));
+  writeFileSync(join(watches, 'broken.yaml'), 'feed: [\n');
+  writeFileSync(join(graphs, 'digest.yaml'), [
+    'graph_id: digest', 'version: 1', 'entry_node: done', 'terminal_nodes: [done]',
+    'nodes:', '  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }', 'edges: []',
+    'triggers:', '  event: { from: news, on: feed.rss.item }',
+  ].join('\n'));
+  const p = new Command().exitOverride();
+  registerTriggerCommands(p.command('loop'), {
+    root, stateRoot: dir, launcher: null,
+    feedTransport: { async fetch(target) {
+      if (target === 'fake://rss/offline') throw new Error('Source offline');
+      return '<rss><channel><item><guid>story-1</guid></item></channel></rss>';
+    } },
+  });
+  const args = ['loop', 'trigger', 'tick', '--json'];
+  const feedResults = () => {
+    const log = readFileSync(loopCronLogPath(TRIGGER_TICK_LOOP_ID, dir), 'utf8');
+    return JSON.parse(log.trim().split('\n').at(-1)!).feeds;
+  };
+  await p.parseAsync(args, { from: 'user' });
+  expect(feedResults()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ watchId: 'news', emitted: [{ event: 'feed.rss.item', dedupeKey: 'story-1' }],
+      errors: [{ subscriptionId: 'offline', error: 'Source offline' }] }),
+    expect.objectContaining({ file: join(watches, 'broken.yaml'), error: expect.any(String) }),
+  ]));
+  await p.parseAsync(args, { from: 'user' });
+  expect(feedResults()).toContainEqual(expect.objectContaining({ watchId: 'news', emitted: [],
+    errors: [{ subscriptionId: 'offline', error: 'Source offline' }] }));
+  expect(listGraphRuns(dir).runs.map(({ graphId, status }) => [graphId, status])).toEqual([['digest', 'done']]);
+});
+
+test('a waiting feed graph leaves regular triggers and later feed deliveries free to run', async () => {
+  const root = join(dir, 'repo');
+  const graphs = join(root, 'graphs');
+  const watches = join(graphs, 'feed-watches');
+  mkdirSync(watches, { recursive: true });
+  mkdirSync(join(graphs, 'triggers'));
+  const entered = join(dir, 'entered');
+  const release = join(dir, 'release');
+  writeFileSync(join(graphs, 'recipes.yaml'), [
+    'wait:', '  command: |', '    if grep -q slow-story "$ELANOUS_GRAPH_CONTEXT"; then',
+    `      touch "${entered}"`,
+    `      while [ ! -f "${release}" ]; do sleep 0.01; done`,
+    '    fi',
+  ].join('\n'));
+  writeFileSync(join(watches, 'news.yaml'), [
+    'graph_id: news', 'feed:', '  subscriptions:',
+    '    - { source: rss, id: blog, target: fake://rss/blog }',
+  ].join('\n'));
+  writeFileSync(join(graphs, 'waiting.yaml'), [
+    'graph_id: waiting', 'version: 1', 'entry_node: done', 'terminal_nodes: [done]',
+    'nodes:', '  - { node_id: done, kind: gate, recipe: cmd:wait, max_visits: 1 }', 'edges: []',
+    'triggers:', '  event: { from: news, on: feed.rss.item }',
+  ].join('\n'));
+  const now = new Date('2026-12-12T09:01:00Z');
+  const scheduled: string[] = [];
+  let laterItem = '';
+  const programForTick = () => {
+    const p = new Command().exitOverride();
+    registerTriggerCommands(p.command('loop'), {
+      root, stateRoot: dir, launcher: null, now: () => now,
+      feedTransport: { fetch: async () => `<rss><channel><item><guid>slow-story</guid></item>${laterItem}</channel></rss>` },
+      runGraph: async (decl, _inputs, runId) => {
+        scheduled.push(decl.graphId);
+        return { status: 'done', runId };
+      },
+    });
+    return p;
+  };
+  const args = ['loop', 'trigger', 'tick', '--json'];
+  const first = programForTick().parseAsync(args, { from: 'user' });
+  try {
+    for (let attempt = 0; attempt < 100 && !existsSync(entered); attempt++) await Bun.sleep(20);
+    expect(existsSync(entered)).toBe(true);
+    const db = openTriggerRegistry(dir, root);
+    try {
+      registerTrigger(db, {
+        ...triggerDeclDefaults(), graphId: 'regular', file: 'graphs/regular.yaml', owner: 'SIM-OWNER',
+        cron: '0 0 * * *', timeZone: 'UTC', goal: { kind: 'file-mtime', path: 'goal' },
+      });
+      expect(requestFire(db, 'regular', now)).toEqual({ window: '2026-12-12T09:01:00.000Z' });
+    } finally { db.close(); }
+    laterItem = '<item><guid>fast-story</guid></item>';
+    await programForTick().parseAsync(args, { from: 'user' });
+    expect(scheduled).toEqual(['regular']);
+    expect(listGraphRuns(dir).runs.map(({ status }) => status).sort()).toEqual(['done', 'running']);
+  } finally {
+    writeFileSync(release, '');
+    await first;
+  }
+  expect(listGraphRuns(dir).runs.map(({ graphId, status }) => [graphId, status])).toEqual([
+    ['waiting', 'done'], ['waiting', 'done'],
+  ]);
 });
 
 test('install creates the tick entry once through the schedule CRUD; a second install is a no-op', async () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/WEAVE-PLAY-AB-CANVAS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Real A/B receipts render their axes; better B is applied once and regressed B is locked with a reason."
+    }
+  }
+}

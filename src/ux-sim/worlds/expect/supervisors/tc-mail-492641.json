@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-492641": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-492641",
+      "reason": "The CLEAR-FU hand proof is registered and E4 resumes after a supplied scene or a new head."
+    }
+  }
+}

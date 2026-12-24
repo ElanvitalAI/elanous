@@ -13,6 +13,8 @@ export interface LLMToolSpec {
   name: string;
   /** Session-local coordinator profile: defer this searchable schema. */
   coordinatorDefer?: boolean;
+  /** Never put this tool behind a search, also in brains that search their own tool list (Claude Code). */
+  alwaysLoad?: boolean;
   description: string;
   parameters: Record<string, unknown>;   // JSONSchema
   /** Present only for manifest-declared plugin routes. */

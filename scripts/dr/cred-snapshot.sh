@@ -24,11 +24,21 @@ while [ $# -gt 0 ]; do case "$1" in
   --class) CLASS="$2"; shift;; --force) FORCE=1;; --no-upload) UPLOAD=0;; --out) OUT="$2"; shift;; --dry-run) DRY=1;;
   *) echo "unknown arg $1" >&2; exit 2;; esac; shift; done
 mkdir -p "$STATE"; chmod 700 "$STATE"
+# Both writers must compare and publish under the same lock; stale locks fail closed.
+if ! mkdir "$STATE/snapshot.lock" 2>/dev/null; then
+  echo '{"ok":false,"error":"snapshot-busy","rc":10}'
+  exit 10
+fi
+trap 'rmdir "$STATE/snapshot.lock" 2>/dev/null || true' EXIT
 [ -f "$LEDGER" ] || printf 'ts_kst\tclass\tid\tfiles\tbytes\tsec\trc\tdigest8\tgcs\tmirror\tnote\n' > "$LEDGER"
 command -v age >/dev/null && command -v zstd >/dev/null || { echo '{"ok":false,"error":"age/zstd missing"}'; exit 3; }
 R_HQ="$D/cred-recipient-hq.txt"; R_CROWN="$D/cred-recipient-crown.txt"
 [ -s "$R_HQ" ] && [ -s "$R_CROWN" ] || { echo '{"ok":false,"error":"recipient files missing"}'; exit 3; }
 g(){ if [ -n "$GACCT" ]; then gcloud --account "$GACCT" "$@"; else gcloud "$@"; fi; }
+# On macOS use the current user's launchd audit session, including from background triggers.
+keychain_security(){
+  if [ "$(uname -s)" = Darwin ]; then launchctl asuser "$(id -u)" security "$@"; else security "$@"; fi
+}
 # 대기 호스트 거울 한 번: 임시 이름으로 받고 → 크기가 같을 때만 bundle 로 옮김 → MANIFEST → LATEST(원자 교체) → 옛 판 정리(정리 실패만 무시).
 mirror_once(){ # $1 cls $2 id $3 enc $4 manifest $5 bytes
   local v="~/.elanous-cred-vault/$1" tmp="bundle.tar.zst.age.tmp.$$"
@@ -46,13 +56,13 @@ run_class(){ # $1 = cred|config
   if [ "$cls" = cred ] && [ -z "${CRED_NO_KEYCHAIN:-}" ] && command -v security >/dev/null; then
     mkdir -p "$stage/root/.dr-keychain"; chmod 700 "$stage/root/.dr-keychain"
     # Claude Code 키체인 항목 전부(서비스 «Claude Code-credentials*» × 계정) — 파일 이름 = 서비스__계정해시8
-    security dump-keychain 2>/dev/null | awk '/"svce"<blob>="Claude Code-credentials/{sv=$0; sub(/.*"svce"<blob>="/,"",sv); sub(/"$/,"",sv)} /"acct"<blob>=/{ac=$0; sub(/.*"acct"<blob>="/,"",ac); sub(/"$/,"",ac)} /^keychain:/{if(sv!="")print sv"\t"ac; sv="";ac=""} END{if(sv!="")print sv"\t"ac}' | sort -u > "$stage/kc.list"
+    keychain_security dump-keychain 2>/dev/null | awk '/"svce"<blob>="Claude Code-credentials/{sv=$0; sub(/.*"svce"<blob>="/,"",sv); sub(/"$/,"",sv)} /"acct"<blob>=/{ac=$0; sub(/.*"acct"<blob>="/,"",ac); sub(/"$/,"",ac)} /^keychain:/{if(sv!="")print sv"\t"ac; sv="";ac=""} END{if(sv!="")print sv"\t"ac}' | sort -u > "$stage/kc.list"
     kn=0
     while IFS=$'\t' read -r sv ac; do
       [ -n "$sv" ] || continue
       fn="$(printf '%s' "$sv" | tr ' ' '_')__$(printf '%s' "$ac" | shasum -a 256 | cut -c1-8).json"
       kf="$stage/root/.dr-keychain/$fn"
-      if security find-generic-password -s "$sv" -a "$ac" -w > "$kf" 2>/dev/null && [ -s "$kf" ]; then
+      if keychain_security find-generic-password -s "$sv" -a "$ac" -w > "$kf" 2>/dev/null && [ -s "$kf" ]; then
         chmod 600 "$kf"; kn=$((kn+1))
         printf 'claude-default\t.dr-keychain/%s\t%s\t%s\t%s\n' "$fn" "$(stat -f %z "$kf")" "$(date +%s)" "$(shasum -a 256 "$kf" | cut -c1-8)" >> "$man"
       else rm -f "$kf"; fi
@@ -61,8 +71,77 @@ run_class(){ # $1 = cred|config
   fi
   sort -u -o "$list" "$list"; sort -t$'\t' -k2,2 -u -o "$man" "$man"
   files=$(wc -l < "$man" | tr -d ' ')
+  # Fail before publishing if an entry shrinks without individually named, reasoned removals.
+  echo '[]' > "$stage/removals.json"
+  if [ -e "$STATE/last-$cls.manifest.json" ] && ! python3 - "$STATE/last-$cls.manifest.json" "$man" "$STATE/approved-removals.json" "$stage/removals.json" <<'PY'
+import collections, json, os, sys
+try:
+    with open(sys.argv[1], encoding='utf-8') as f:
+        previous = json.load(f)
+    entries, old_files = previous['entries'], previous['files']
+    if not isinstance(entries, dict) or not isinstance(old_files, list):
+        raise ValueError('invalid manifest')
+    old = collections.Counter((row['entry'], row['path']) for row in old_files)
+    if any(not isinstance(e, str) or not isinstance(p, str) or n != 1 for (e, p), n in old.items()):
+        raise ValueError('invalid files')
+    old_counts = collections.Counter(e for e, p in old)
+    if set(old_counts) != set(entries):
+        raise ValueError('invalid entries')
+    current = set()
+    with open(sys.argv[2], encoding='utf-8') as f:
+        for line in f:
+            fields = line.rstrip('\n').split('\t')
+            if len(fields) != 5:
+                raise ValueError('invalid row')
+            current.add((fields[0], fields[1]))
+    approvals = []
+    if os.path.exists(sys.argv[3]):
+        with open(sys.argv[3], encoding='utf-8') as f:
+            approval_file = json.load(f)
+        if not isinstance(approval_file, dict):
+            raise ValueError('invalid approval file')
+        if approval_file.get('baseline_id') == previous.get('id') and isinstance(previous.get('id'), str):
+            approvals = approval_file['removals']
+    if not isinstance(approvals, list):
+        raise ValueError('invalid approvals')
+    approved = {}
+    for row in approvals:
+        e, p, reason = row['entry'], row['path'], row['reason']
+        if not all(isinstance(x, str) and x.strip() for x in (e, p, reason)) or (e, p) in approved:
+            raise ValueError('invalid approval')
+        approved[e, p] = {'entry': e, 'path': p, 'reason': reason.strip()}
+    applied = {}
+    def check_group(previous_keys, current_keys):
+        missing = previous_keys - current_keys
+        required = max(0, len(previous_keys) - len(current_keys))
+        authorized = missing.intersection(approved)
+        if len(authorized) < required:
+            raise ValueError('partial bundle')
+        for key in sorted(authorized):
+            applied[key] = approved[key]
+    for name, entry in entries.items():
+        n = entry['files']
+        if not isinstance(name, str) or type(n) is not int or n < 0 or old_counts[name] != n:
+            raise ValueError('invalid counts')
+        check_group({key for key in old if key[0] == name}, {key for key in current if key[0] == name})
+        check_group({key for key in old if key[0] == name and key[1].startswith('.dr-keychain/')},
+                    {key for key in current if key[0] == name and key[1].startswith('.dr-keychain/')})
+    with open(sys.argv[4], 'w', encoding='utf-8') as f:
+        json.dump(list(applied.values()), f, ensure_ascii=False)
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+PY
+  then
+    printf '%s\t%s\t%s\t%s\t0\t%s\t9\t-\tskip\tskip\tpartial-bundle\n' "$ts" "$cls" "$id" "$files" "$(( $(date +%s)-t0 ))" >> "$LEDGER"
+    rm -rf "$stage"
+    echo "{\"class\":\"$cls\",\"error\":\"partial-bundle\",\"rc\":9}"
+    return 9
+  fi
   dig=$(cut -f2,5 "$man" | shasum -a 256 | cut -c1-8)
-  last=$(cat "$STATE/last-$cls.digest" 2>/dev/null || true); lastts=$(cat "$STATE/last-$cls.epoch" 2>/dev/null || echo 0)
+  # Local-only previews must not suppress or replace a later published snapshot.
+  local fingerprint="$STATE/last-$cls"
+  if [ "$UPLOAD" = 0 ] && [ -z "$MIRROR_HOST" ]; then fingerprint="$STATE/preview-$cls"; fi
+  last=$(cat "$fingerprint.digest" 2>/dev/null || true); lastts=$(cat "$fingerprint.epoch" 2>/dev/null || echo 0)
   if [ "$FORCE" = 0 ] && [ "$dig" = "$last" ] && [ $(( $(date +%s) - lastts )) -lt 86400 ]; then
     rm -rf "$stage"
     printf '%s\t%s\t%s\t%s\t0\t%s\t0\t%s\tunchanged\tskip\t%s\n' "$ts" "$cls" "-" "$files" "$(( $(date +%s)-t0 ))" "$dig" "$note" >> "$LEDGER"
@@ -82,14 +161,15 @@ run_class(){ # $1 = cred|config
   rm -P "$stage/a.tar" 2>/dev/null || rm -f "$stage/a.tar"; rm -rf "$stage/root"
   built=0; [ "$rc" = 0 ] && built=1
   bytes=$(wc -c < "$enc" 2>/dev/null | tr -d ' '); bytes=${bytes:-0}
-  python3 - "$man" "$stage/MANIFEST.json" "$cls" "$id" "$dig" "$(hostname -s)" <<'PY'
+  python3 - "$man" "$stage/MANIFEST.json" "$cls" "$id" "$dig" "$(hostname -s)" "$stage/removals.json" <<'PY'
 import json,sys
-man,out,cls,id_,dig,host=sys.argv[1:]
+man,out,cls,id_,dig,host,removals=sys.argv[1:]
 rows=[l.rstrip('\n').split('\t') for l in open(man) if l.strip()]
 ent={}
 for e,p,sz,mt,s8 in rows:
     x=ent.setdefault(e,{"files":0,"newest_mtime":0}); x["files"]+=1; x["newest_mtime"]=max(x["newest_mtime"],int(mt))
 json.dump({"kind":cls,"id":id_,"host":host,"digest8":dig,"entries":ent,
+           "removals":json.load(open(removals)),
            "files":[{"entry":e,"path":p,"size":int(sz),"mtime":int(mt),"sha8":s8} for e,p,sz,mt,s8 in rows]},
           open(out,"w"),ensure_ascii=False,indent=1)
 PY
@@ -113,8 +193,14 @@ PY
     done
     [ "$mir" = ok ] || { [ "$rc" = 0 ] && rc=8; note="${note:+$note,}mirror-fail-after-$n"; }
   fi
-  # 마지막 성공 지문 = 모든 사본(GCS 전부 ⊕ 거울)이 성공했을 때만 — 하나라도 실패면 다음 실행이 다시 싣는다.
-  if [ "$rc" = 0 ]; then echo "$dig" > "$STATE/last-$cls.digest"; date +%s > "$STATE/last-$cls.epoch"; cp "$stage/MANIFEST.json" "$STATE/last-$cls.manifest.json"; fi
+  # Any destination that advances LATEST becomes the new safety baseline, even if another destination failed.
+  if [[ ",$gcs," == *,ok,* ]] || [ "$mir" = ok ]; then
+    cp "$stage/MANIFEST.json" "$STATE/last-$cls.manifest.json"
+  fi
+  # The deduplication fingerprint advances only after all configured destinations succeed.
+  if [ "$rc" = 0 ] && { [[ ",$gcs," == *,ok,* ]] || [ "$mir" = ok ] || { [ "$UPLOAD" = 0 ] && [ -z "$MIRROR_HOST" ]; }; }; then
+    echo "$dig" > "$fingerprint.digest"; date +%s > "$fingerprint.epoch"
+  fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ts" "$cls" "$id" "$files" "$bytes" "$(( $(date +%s)-t0 ))" "$rc" "$dig" "$gcs" "$mir" "$note" >> "$LEDGER"
   rm -rf "$stage"
   echo "{\"class\":\"$cls\",\"changed\":true,\"id\":\"$id\",\"files\":$files,\"bytes\":$bytes,\"digest8\":\"$dig\",\"gcs\":\"$gcs\",\"mirror\":\"$mir\",\"rc\":$rc}"

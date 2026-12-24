@@ -31,6 +31,7 @@ interface World {
   root: string;
   rail: { opened: { actor: string | null; target: string | null }[]; closed: { id: string; rc: number; outcome: string }[]; incidents: string[] };
   migrated: string[];
+  railDetails: string[];
   io: IncidentIo;
   clock: number;
 }
@@ -39,7 +40,7 @@ function world(): World {
   const root = mkdtempSync(join(tmpdir(), 'update-all-graph-'));
   const { policy } = loadIncidentPolicy();
   if (!policy) throw new Error('incident policy.yaml does not parse');
-  return { root, rail: { opened: [], closed: [], incidents: [] }, migrated: [], io: { stateRoot: root, policy, notify: () => {} }, clock: Date.parse('2026-12-01T09:20:00Z') };
+  return { root, rail: { opened: [], closed: [], incidents: [] }, migrated: [], railDetails: [], io: { stateRoot: root, policy, notify: () => {} }, clock: Date.parse('2026-12-01T09:20:00Z') };
 }
 
 function railPort(w: World): RailPort {
@@ -49,7 +50,7 @@ function railPort(w: World): RailPort {
       if (!actor) { w.rail.incidents.push('rail-actor-missing:simhost:update-all'); return { ok: false, reason: 'no actor', incidentKey: 'rail-actor-missing:simhost:update-all' }; }
       return { ok: true, id: `rail-${w.rail.opened.length}` };
     },
-    close: (id, _actor, r) => { w.rail.closed.push({ id, rc: r.rc, outcome: r.outcome }); },
+    close: (id, _actor, r) => { w.rail.closed.push({ id, rc: r.rc, outcome: r.outcome }); w.railDetails.push(r.detail); },
   };
 }
 
@@ -117,6 +118,230 @@ test('R&R: every update-all incident key has one repair owner from the liaison m
   // No map → the rail stage owner (graphs/policies/stage-ledger/rail.yaml), never a constant in code.
   expect(updateAllIncidentOwner('els-update-all:x', null, () => 'RELEASE-ROCKET')).toBe('RELEASE-ROCKET');
   expect(updateAllIncidentOwner('els-update-all:x', null, () => null)).toBeNull();
+});
+
+test('standing approval follows a newer build before a queued wave starts', async () => {
+  const w = world();
+  try {
+    fileWaveIo(w.root).enqueue('OP', OLD);
+    const d = () => deps(w, { panes: [pane('TC', 10)], seats: () => [row('TC', 10, DESIRED)] });
+    const trail = await walk(w, 'newest-build', { launch: 'tick' }, d);
+    expect(trail).toEqual(['actor:ok', 'install:ok', 'enumerate:ok', 'remote:ok', 'migrate:ok', 'baton:ok', 'report:ok', 'done']);
+    expect(fileWaveIo(w.root).read()?.desired).toBe(DESIRED);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('standing wave revisits four migrated tabs after the desired build changes', async () => {
+  const w = world();
+  try {
+    const names = Array.from({ length: 10 }, (_, i) => `S${i}`);
+    const panes = names.map((name, i) => pane(name, 100 + i));
+    const builds = new Map(names.map(name => [name, OLD]));
+    const starts = new Map(names.map(name => [name, 1]));
+    const requests: string[] = [];
+    let target = DESIRED;
+    fileWaveIo(w.root).enqueue('OP', DESIRED);
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { panes, seats: () => names.map((name, i) => row(name, 100 + i, builds.get(name)!, starts.get(name)!)) }),
+      target: () => ({ desired: target, installed: target }),
+      migrate: async name => {
+        requests.push(`${name}:${target}`);
+        builds.set(name, target);
+        starts.set(name, starts.get(name)! + 1);
+        if (requests.length === 4) target = 'c'.repeat(40);
+        return { status: 'success', reason: 'waiting' };
+      },
+    });
+    await walk(w, 'newest-during-wave', { launch: 'tick' }, d);
+    expect([...builds.values()]).toEqual(names.map(() => 'c'.repeat(40)));
+    expect(new Set(requests).size).toBe(requests.length);
+    expect(requests).toHaveLength(14);
+    expect(requests.slice(4)).toEqual([...names.slice(4), ...names.slice(0, 4)].map(name => `${name}:${'c'.repeat(40)}`));
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('standing wave goes on with a build that became the wanted one between the count and the first move', async () => {
+  const w = world();
+  try {
+    let target = DESIRED, build = OLD, started = 1;
+    const requests: string[] = [];
+    fileWaveIo(w.root).enqueue('OP', DESIRED);
+    const base = deps(w, { panes: [pane('TC', 100)], seats: () => [row('TC', 100, build, started)] });
+    await walk(w, 'between-steps', { launch: 'tick' }, () => ({ ...base, target: () => ({ desired: target, installed: target }),
+      list: async () => { const listing = await base.list(); target = 'c'.repeat(40); return listing; },
+      migrate: async () => { requests.push(target); build = target; started++; return { status: 'success', reason: 'waiting' }; } }));
+    expect(requests).toEqual(['c'.repeat(40)]);
+    expect(fileWaveIo(w.root).read()).toMatchObject({ rc: 0, desired: 'c'.repeat(40) });
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('a busy tab does not delay other tabs when the desired build changes', async () => {
+  const w = world();
+  try {
+    const names = ['TC', 'MK', 'UX'];
+    const builds = new Map(names.map(name => [name, OLD]));
+    const starts = new Map(names.map(name => [name, 1]));
+    const requests: string[] = [];
+    let target = DESIRED;
+    fileWaveIo(w.root).enqueue('OP', target);
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, {
+        panes: names.map((name, i) => ({ ...pane(name, 100 + i), state: name === 'MK' ? 'busy' : 'idle' })),
+        seats: () => names.map((name, i) => row(name, 100 + i, builds.get(name)!, starts.get(name)!)),
+      }),
+      target: () => ({ desired: target, installed: target }),
+      migrate: async name => {
+        requests.push(`${name}:${target}`);
+        builds.set(name, target);
+        starts.set(name, starts.get(name)! + 1);
+        if (requests.length === 1) target = 'c'.repeat(40);
+        return { status: 'success', reason: 'waiting' };
+      },
+    });
+    await walk(w, 'busy-newest', { launch: 'tick' }, d);
+    expect(builds.get('UX')).toBe('c'.repeat(40));
+    expect(builds.get('TC')).toBe('c'.repeat(40));
+    expect(requests.some(request => request.startsWith('MK:'))).toBe(false);
+    expect(fileWaveIo(w.root).read()?.phase).toBe('waiting');
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('wave records start and end build counts per host against the desired build', async () => {
+  const w = world();
+  try {
+    let running = OLD, startedAt = 1;
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { panes: [pane('TC', 10)], seats: () => [row('TC', 10, running, startedAt)] }),
+      list: async () => ({ panes: [{ ...pane('TC', 10), build: { sha: running } }], hosts: [{ name: 'simhost', reach: 'local' }] }),
+      migrate: async () => { running = DESIRED; startedAt++; return { status: 'success', reason: 'waiting' }; },
+    });
+    await walk(w, 'build-counts', { launch: 'cli', sender: 'OP', approved: true }, d, { actor: 'OP', basis: 'seat' });
+    const detail = w.railDetails.at(-1) ?? '';
+    const wave = fileWaveIo(w.root).read();
+    expect(wave?.startBuildCounts).toEqual({ desired: DESIRED, hosts: { simhost: { new: 0, old: 1, unknown: 0 } } });
+    expect(wave?.endBuildCounts).toEqual({ desired: DESIRED, hosts: { simhost: { new: 1, old: 0, unknown: 0 } } });
+    expect(detail).toContain(`start build ${DESIRED.slice(0, 12)} · simhost: new 0 old 1`);
+    expect(detail).toContain(`end build ${DESIRED.slice(0, 12)} · simhost: new 1 old 0`);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('exact-build approval refuses a changed target before preparation', async () => {
+  const w = world();
+  try {
+    let prepared = 0;
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { panes: [pane('TC', 10)], seats: () => [row('TC', 10, OLD)] }),
+      target: () => ({ desired: 'c'.repeat(40), installed: 'c'.repeat(40) }),
+      prepare: async () => { prepared++; },
+    });
+    const trail = await walk(w, 'exact-build-before-install', { launch: 'cli', sender: 'OP', approved: true, expectedDesired: DESIRED }, d, { actor: 'OP', basis: 'seat' });
+    expect(trail).toEqual(['actor:ok', 'install:fail', 'report:fail', 'failed']);
+    expect(prepared).toBe(0);
+    expect(fileWaveIo(w.root).read()?.reason).toBe('approved-desired-changed');
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('exact-build approval stops when the target changes during migration', async () => {
+  const w = world();
+  try {
+    let desired = DESIRED, count = 0;
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { panes: [pane('TC', 10), pane('MK', 20)], seats: () => [row('TC', 10, OLD), row('MK', 20, OLD)] }),
+      target: () => ({ desired, installed: desired }),
+      migrate: async () => { count++; desired = 'c'.repeat(40); return { status: 'success', reason: 'waiting' }; },
+    });
+    await walk(w, 'exact-build-change', { launch: 'cli', sender: 'OP', approved: true, expectedDesired: DESIRED }, d, { actor: 'OP', basis: 'seat' });
+    expect(count).toBe(1);
+    expect(fileWaveIo(w.root).read()?.reason).toBe('approved-desired-changed');
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('standing wave waits for a newer target to be installed and resumes', async () => {
+  const w = world();
+  try {
+    let desired = DESIRED, installed = DESIRED, build = OLD, start = 1;
+    fileWaveIo(w.root).enqueue('OP', DESIRED);
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { panes: [pane('TC', 10)], seats: () => [row('TC', 10, build, start)] }),
+      target: () => ({ desired, installed }),
+      migrate: async () => {
+        build = desired; start++;
+        if (desired === DESIRED) desired = 'c'.repeat(40);
+        return { status: 'success', reason: 'waiting' };
+      },
+    });
+    await walk(w, 'wait-install-1', { launch: 'tick' }, d);
+    expect(fileWaveIo(w.root).read()?.phase).toBe('waiting');
+    installed = desired;
+    await walk(w, 'wait-install-2', { launch: 'tick' }, d);
+    expect(build).toBe(desired);
+    expect(fileWaveIo(w.root).read()?.phase).toBe('done');
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('standing wave stops after twenty minutes waiting for the installation', async () => {
+  const w = world();
+  try {
+    w.clock = Date.parse('2026-12-24T00:00:00Z');
+    fileWaveIo(w.root).enqueue('OP', DESIRED);
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { panes: [pane('TC', 10)], seats: () => [row('TC', 10, OLD)] }),
+      target: () => ({ desired: DESIRED, installed: OLD }),
+      prepare: async () => { throw new Error('standing approval covers migration only after target is installed'); },
+    });
+    await walk(w, 'install-timeout-1', { launch: 'tick' }, d);
+    expect(fileWaveIo(w.root).read()?.phase).toBe('waiting');
+    w.clock = Date.parse('2026-12-24T00:20:01Z');
+    await walk(w, 'install-timeout-2', { launch: 'tick' }, d);
+    expect(fileWaveIo(w.root).read()?.phase).toBe('failed');
+    expect(fileWaveIo(w.root).read()?.reason).toBe('desired-build-not-installed');
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+// WATCHED-TAB-WAITS: `personAt` = when the person of an open view last used the tab; undefined = nobody has it open.
+test('a tab that a person used in the last ten minutes keeps its build and says why; the quiet and the closed ones move, and it moves when the person is quiet', async () => {
+  const w = world();
+  try {
+    const names = ['TC', 'MK', 'UX'], builds = new Map(names.map(name => [name, OLD])), starts = new Map(names.map(name => [name, 1]));
+    const used = w.clock - 60_000, at: Record<string, number | undefined> = { TC: used, MK: w.clock - 11 * 60_000 };
+    fileWaveIo(w.root).enqueue('OP', DESIRED);
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { panes: names.map((name, i) => ({ ...pane(name, 100 + i), ...(at[name] ? { personAt: at[name] } : {}) })),
+        seats: () => names.map((name, i) => row(name, 100 + i, builds.get(name)!, starts.get(name)!)) }),
+      migrate: async name => { w.migrated.push(name); builds.set(name, DESIRED); starts.set(name, starts.get(name)! + 1); return { status: 'success', reason: 'waiting' }; },
+    });
+    await walk(w, 'watched-1', { launch: 'tick' }, d);
+    expect(w.migrated.sort()).toEqual(['MK', 'UX']);
+    const wave = fileWaveIo(w.root).read()!;
+    expect(wave.phase).toBe('waiting');
+    expect(wave.rows.find(r => r.seat === 'TC')?.detail).toMatch(/^A person has this tab open, last used \d+ min ago$/u);
+    w.clock = Math.max(w.clock, used + 10 * 60_000);
+    await walk(w, 'watched-2', { launch: 'tick' }, d);
+    expect(w.migrated).toContain('TC');
+    expect(builds.get('TC')).toBe(DESIRED);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('a person in one pane keeps the whole tab, and a loop view that a person watches is not closed; both move when the person is quiet', async () => {
+  const w = world(), clock = w.clock;
+  try {
+    let build = OLD, started = 1, used = clock - 60_000;
+    const loops: string[] = [];
+    fileWaveIo(w.root).enqueue('OP', DESIRED);
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { panes: [{ ...pane('TC', 100), tab: 't1' }, { ...pane('', 101), address: 'simhost:w1/t1/shell', seat: null, kind: 'shell', command: ['zsh'], tab: 't1', personAt: used },
+        { ...pane('', 102), address: 'simhost:w1/t2/loop', seat: null, kind: 'loop', title: 'cos', command: ['eln', 'loop', 'view', 'cos'], tab: 't2', personAt: used }],
+      seats: () => [row('TC', 100, build, started)] }),
+      migrate: async name => { w.migrated.push(name); build = DESIRED; started++; return { status: 'success', reason: 'waiting' }; },
+      restartLoopView: async ({ agent }) => { loops.push(agent); return { ok: true }; },
+    });
+    await walk(w, 'tab-1', { launch: 'tick' }, d);
+    expect([w.migrated, loops]).toEqual([[], []]);
+    expect(fileWaveIo(w.root).read()!.rows.filter(r => /^A person has this tab open/u.test(r.detail ?? '')).map(r => r.tab).sort()).toEqual(['simhost:w1/t1/TC', 'simhost:w1/t2/loop']);
+    w.clock = Math.max(w.clock, used + 10 * 60_000);
+    await walk(w, 'tab-2', { launch: 'tick' }, d);
+    expect([w.migrated, loops]).toEqual([['TC'], ['cos']]);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
 });
 
 test('(a) no actor: the actor node is refused at the rail door, an incident opens, nothing installs or moves', async () => {

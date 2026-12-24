@@ -9,6 +9,7 @@ import {
   STORE_EVENTS_CONTRACT,
 } from '../../graph-runner/capabilities.js';
 import { createDefaultMarketDataRegistry } from '../../graph-runner/capability-providers/market-data/registry.js';
+import { createComputerUseCapabilityRegistry } from '../../graph-runner/capability-providers/computer-use.js';
 import { withPrivateFileLock } from './private-file-lock.js';
 import { openToOthers } from '../../platform/private-mode.js';
 
@@ -317,8 +318,10 @@ export function storeEventsProvider(store: MemberEventStore): GraphCapabilityPro
   };
 }
 
-export function createNexusCapabilityRegistry(store: MemberEventStore): GraphCapabilityRegistry {
+export function createNexusCapabilityRegistry(store: MemberEventStore,
+  computerUse?: Parameters<typeof createComputerUseCapabilityRegistry>[0]): GraphCapabilityRegistry {
   let registry = registerGraphCapabilityContract(createDefaultMarketDataRegistry(), STORE_EVENTS_CONTRACT);
   registry = registerGraphCapabilityProviderDeclaration(registry, storeEventsProvider(store));
-  return registry;
+  // Without a trusted host this provider stops without sending screen input.
+  return createComputerUseCapabilityRegistry(computerUse, registry);
 }

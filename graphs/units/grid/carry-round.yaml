@@ -1,0 +1,33 @@
+# CARRY-ROUND@1 (GRID-CAPTAIN-HANDS-ON). One round of HQ for one chunk that a captain works off on another server. HQ makes one a minute.
+#   look (what the captain says; HQ copies its book and keeps its commits) --well--> carry (its lease, jobs out, answers back) → done
+#        --leaves--> handover@1, the unit of every body that is cut (the next captain) --moved, waits--> done · --person, fresh--> give-up → over
+#        --quiet--> done (it does not answer, and HQ starts no captain for this chunk)
+# Exits: done = ask again in a minute · over = the chunk is given up, with the reason in its book.
+# Code: src/kit/grid/carry.ts carryOnce. Sim: eln sim run fleet/HANDOVER-GRID-CAPTAIN.
+graph_id: carry-round
+version: 1
+entry_node: look
+terminal_nodes: [done, over]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done, over]
+nodes:
+  - { node_id: look, kind: agent, recipe: 'handler:grid-look', max_visits: 1, contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] } }
+  - node_id: handover
+    kind: subgraph
+    recipe: none
+    call: handover@1
+    max_visits: 1
+    budget: { inner_steps: 12 }
+    contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [result, evidence] }
+    input: { work: '$look.result.work', saved: '$look.result.saved', leaving: '$look.result.leaving', turn: '$look.result.turn' }
+  - { node_id: carry, kind: agent, recipe: 'handler:grid-carry', max_visits: 1, contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: give-up, kind: agent, recipe: 'handler:grid-give-up', max_visits: 1, contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: over, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - { from: look, on: outcome, map: { well: carry, leaves: handover, quiet: done } }
+  - { from: handover, on: outcome, map: { moved: done, waits: done, fresh: give-up, person: give-up } }
+  - { from: carry, on: outcome, map: { ok: done } }
+  - { from: give-up, on: outcome, map: { ok: over } }

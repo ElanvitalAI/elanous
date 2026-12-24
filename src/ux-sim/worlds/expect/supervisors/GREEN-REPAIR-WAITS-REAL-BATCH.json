@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-REPAIR-WAITS-REAL-BATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The shipped placement node and batch launcher enforce repair and running-file boundaries."
+    }
+  }
+}

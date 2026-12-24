@@ -1,7 +1,9 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
+import { compactForLog } from '../../../debug/log.js';
 import type { SimWorldScenario } from '../types.js';
+import { measureSessionLockTurn } from './session-lock-turn-proof.js';
 
 // The OS unlink boundary fails once with EACCES; the real lock and recovery
 // run in a child process, which isolates the injected fault and log observation.
@@ -46,16 +48,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       w.postMessage('release'); await new Promise((ok, fail) => { w.once('message', ok); w.once('error', fail); }); await w.terminate();
       console.log(JSON.stringify({leaked,saved,logged,refused,unchanged}));
     `;
-    const child = Bun.spawnSync([process.execPath, '-e', script], { env: { ...process.env, BUN_OPTIONS: `--preload ${preload}` }, timeout: 10_000 });
-    if (child.exitCode !== 0) {
-      const stderr = child.stderr.toString();
-      return { ok: false, diff: `own-leak execution failed: ${stderr.match(/timed out after[^\n]*/)?.[0] ?? stderr.replaceAll('\n', ' | ')}` };
-    }
-    let seen: Record<string, boolean>;
-    try { seen = JSON.parse(child.stdout.toString()); } catch { return { ok: false, diff: `invalid own-leak output: ${child.stdout.toString()} ${child.stderr.toString()}` }; }
-    for (const key of ['leaked', 'saved', 'logged', 'refused', 'unchanged']) {
-      if (seen[key] !== true) return { ok: false, diff: `own-leak ${key}: ${JSON.stringify(seen)}` };
-    }
     // E1: the shipped session-fork CLI must copy the second message even when
     // removing its own lock after the first message failed. The messages below
     // are input to the parent session; only the CLI can create the fork.
@@ -67,7 +59,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       appendMessage(s.id, {role:'assistant',content:'second input',ts:'2026-01-01T00:00:01Z'});
       console.log(s.id);`;
     const seeded = Bun.spawnSync([process.execPath, '-e', seedScript], { env: cliEnv, timeout: 15_000 });
-    if (seeded.exitCode !== 0) return { ok: false, diff: `E1 seed failed: ${seeded.stderr.toString()}` };
+    if (seeded.exitCode !== 0) return { ok: false, diff: `E1 seed expected exit 0, observed ${seeded.exitCode}: ${seeded.stderr.toString().replaceAll('\n', ' | ')}` };
     const sourceId = seeded.stdout.toString().trim();
     const cliFault = join(root, 'cli-fault.cjs');
     const faultHit = join(root, 'cli-fault-hit');
@@ -75,7 +67,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const fork = spawnElanousSync(['session', 'fork', sourceId], { stateDir: state, env: { ...cliEnv, BUN_OPTIONS: `--preload ${cliFault}` }, timeout: 20_000 });
     if (fork.status !== 0) {
       const stderr = fork.stderr.toString();
-      return { ok: false, diff: `E1 fork failed: ${stderr.match(/timed out after[^\n]*/)?.[0] ?? stderr.replaceAll('\n', ' | ')}` };
+      return { ok: false, diff: `E1 fork expected exit 0, observed ${fork.status}: ${stderr.match(/timed out after[^\n]*/)?.[0] ?? stderr.replaceAll('\n', ' | ')}` };
     }
     const inspectScript = `import { listSessions, loadSession } from ${JSON.stringify(sessionModule)};
       const fork = listSessions().find(s => s.forkedFromId === ${JSON.stringify(sourceId)});
@@ -83,8 +75,80 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const inspected = Bun.spawnSync([process.execPath, '-e', inspectScript], { env: cliEnv, timeout: 15_000 });
     const expected = JSON.stringify([['user', 'first input'], ['assistant', 'second input']]);
     if (inspected.exitCode !== 0 || inspected.stdout.toString().trim() !== expected || !existsSync(faultHit)) {
-      return { ok: false, diff: `E1 fork recovery: ${inspected.stdout.toString().trim()} ${inspected.stderr.toString()}` };
+      return { ok: false, diff: `E1 fork expected ${expected} and one unlink fault, observed ${inspected.stdout.toString().trim()} and fault=${existsSync(faultHit)}: ${inspected.stderr.toString()}` };
     }
+    // U1: a separate CLI fork performs recovery and then encounters a real
+    // worker-owned lock in the same process. The preload only models the OS
+    // failure and schedules the worker; the worker uses the product lock API.
+    const uState = join(root, 'cli-worker-state');
+    const uEnv = { ...process.env, ELANOUS_STATE_DIR: uState, ELANOUS_STATE_DIR_SOURCE: 'explicit' };
+    const uSeed = seedScript.replace('console.log(s.id);', `appendMessage(s.id, {role:'user',content:'third input',ts:'2026-01-01T00:00:02Z'}); console.log(s.id);`);
+    const uSeeded = Bun.spawnSync([process.execPath, '-e', uSeed], { env: uEnv, timeout: 15_000 });
+    if (uSeeded.exitCode !== 0) return { ok: false, diff: `U1 seed expected exit 0, observed ${uSeeded.exitCode}: ${uSeeded.stderr.toString().replaceAll('\n', ' | ')}` };
+    const uSource = uSeeded.stdout.toString().trim();
+    const uLog = join(root, 'cli-log.json');
+    const uObservation = join(root, 'worker-observation.json');
+    const uWorker = join(root, 'cli-holder.ts');
+    writeFileSync(uWorker, `
+      import { workerData } from 'node:worker_threads';
+      import { acquireSessionLock } from ${JSON.stringify(lockModule)};
+      const sync = new Int32Array(workerData.sync);
+      const h = acquireSessionLock(workerData.id, workerData.root);
+      Atomics.store(sync, 0, 1); Atomics.notify(sync, 0);
+      Atomics.wait(sync, 0, 1, 30000);
+      h.release();
+    `);
+    const uPreload = join(root, 'cli-worker-preload.ts');
+    writeFileSync(uPreload, `
+      import fs from 'node:fs';
+      import { dirname, basename } from 'node:path';
+      import { Worker } from 'node:worker_threads';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { debug } from ${JSON.stringify(debugModule)};
+      debug.registerSink({ name:'scene-observer', emit(rec) { if (rec.category === 'session.lock' && rec.event === 'remove-failed') fs.writeFileSync(${JSON.stringify(uLog)}, JSON.stringify(rec)); } });
+      const original = fs.unlinkSync; let failed = false, target = '', removed = 0;
+      fs.unlinkSync = function(path, ...args) {
+        if (!failed && typeof path === 'string' && path.endsWith('.jsonl.lock')) {
+          failed = true; target = path;
+          throw Object.assign(new Error('simulated unlink EACCES'), {code:'EACCES'});
+        }
+        const result = original.call(fs, path, ...args);
+        if (path === target && ++removed === 2) {
+          const sync = new SharedArrayBuffer(4), signal = new Int32Array(sync);
+          const holder = new Worker(${JSON.stringify(uWorker)}, {workerData:{sync, id:basename(target).replace(/\\.jsonl\\.lock$/, ''), root:dirname(target)}, env:{...process.env, BUN_OPTIONS:''}});
+          holder.unref();
+          if (Atomics.wait(signal, 0, 0, 5000) === 'timed-out') throw new Error('worker did not acquire lock');
+          const before = fs.readFileSync(target, 'utf8');
+          process.on('exit', () => { let after = null; try { after = fs.readFileSync(target, 'utf8'); } catch {} fs.writeFileSync(${JSON.stringify(uObservation)}, JSON.stringify({path:target, before, after})); });
+        }
+        return result;
+      };
+      syncBuiltinESMExports();
+    `);
+    const uFork = spawnElanousSync(['session', 'fork', uSource], { stateDir: uState, env: { ...uEnv, BUN_OPTIONS: `--preload ${uPreload}` }, timeout: 25_000 });
+    const uStderr = uFork.stderr.toString();
+    if (uFork.status === 0 || !uStderr.includes('timed out after 10000ms acquiring session lock')) return { ok: false, diff: `U1 expected nonzero CLI exit and lock timeout, observed exit ${uFork.status}: ${uStderr.replaceAll('\n', ' | ')}` };
+    let uObserved: { path: string; before: string; after: string | null } | null = null;
+    try { uObserved = JSON.parse(readFileSync(uObservation, 'utf8')); } catch {}
+    if (!uObserved?.before || uObserved.before !== uObserved.after) return { ok: false, diff: `U1 expected worker lock unchanged during CLI timeout, observed ${JSON.stringify(uObserved)}` };
+    let uLogged: any = null;
+    try { uLogged = JSON.parse(readFileSync(uLog, 'utf8')); } catch {}
+    if (uLogged?.category !== 'session.lock' || uLogged?.event !== 'remove-failed' || uLogged?.data?.path !== compactForLog(uObserved.path) || uLogged?.data?.stage !== 'release' || uLogged?.data?.code !== 'EACCES') return { ok: false, diff: `U1 expected release EACCES log for ${uObserved.path}, observed ${JSON.stringify(uLogged)}` };
+    const uInspect = inspectScript.replaceAll(sourceId, uSource);
+    const uInspected = Bun.spawnSync([process.execPath, '-e', uInspect], { env: uEnv, timeout: 15_000 });
+    if (uInspected.exitCode !== 0 || uInspected.stdout.toString().trim() !== expected) return { ok: false, diff: `U1 expected first two fork messages ${expected} and no third, observed ${uInspected.stdout.toString().trim()}: ${uInspected.stderr.toString().replaceAll('\n', ' | ')}` };
+    const child = Bun.spawnSync([process.execPath, '-e', script], { env: { ...process.env, BUN_OPTIONS: `--preload ${preload}` }, timeout: 10_000 });
+    if (child.exitCode !== 0) {
+      const stderr = child.stderr.toString();
+      return { ok: false, diff: `C1 child expected exit 0, observed ${child.exitCode}: ${stderr.match(/timed out after[^\n]*/)?.[0] ?? stderr.replaceAll('\n', ' | ')}` };
+    }
+    let seen: Record<string, boolean>;
+    try { seen = JSON.parse(child.stdout.toString()); } catch { return { ok: false, diff: `C1 expected JSON observations, observed ${JSON.stringify(child.stdout.toString())}: ${child.stderr.toString().replaceAll('\n', ' | ')}` }; }
+    for (const key of ['leaked', 'saved', 'logged', 'refused', 'unchanged']) {
+      if (seen[key] !== true) return { ok: false, diff: `C1 expected ${key}=true, observed ${JSON.stringify(seen[key])}: ${JSON.stringify(seen)}` };
+    }
+    const turnFailure = measureSessionLockTurn(root);
+    if (turnFailure) return { ok: false, diff: turnFailure };
     ctx.recorder.event('session-lock-own-leak', seen);
     return { ok: true };
   },

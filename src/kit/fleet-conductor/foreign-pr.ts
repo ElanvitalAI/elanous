@@ -28,6 +28,10 @@ import type { PregateRow } from './pregate-ledger.js';
 export interface ForeignPrPolicy {
   readonly fileCap: number;
   readonly idleMin: number;
+  /** Hours a seat's branch must stand still before HQ may push a light repair to it · 0 = never. */
+  readonly idlePushH: number;
+  /** Pull requests whose seat's branch no small body repairs. On the fleet's own branch the repair is the system's work, as ever. */
+  readonly keepPrs: readonly number[];
   readonly autoAcceptOwners: readonly string[];
   readonly sweepLimit: number;
   readonly openScanLimit: number;
@@ -87,7 +91,7 @@ export function parseForeignPrPolicy(raw: unknown): ForeignPrPolicy {
   if (!Array.isArray(owners) || owners.some(x => typeof x !== 'string' || !x.trim())) throw new Error('invalid foreign_pr.auto_accept_owners');
   const policy: ForeignPrPolicy = {
     fileCap: clampOpsNumber('fleet-conductor.yaml#foreign_pr.file_cap', positive('file_cap')),
-    idleMin: positive('idle_min'), autoAcceptOwners: owners.map(x => x.trim()),
+    idleMin: positive('idle_min'), idlePushH: clampOpsNumber('fleet-conductor.yaml#foreign_pr.idle_push_h', Number(o.idle_push_h ?? 0)), keepPrs: (Array.isArray(o.keep_prs) ? o.keep_prs : []).map(Number), autoAcceptOwners: owners.map(x => x.trim()),
     sweepLimit: positive('sweep_limit'), openScanLimit: positive('open_scan_limit'),
     registerMaxAgeH: positive('register_max_age_h'), registerPerTick: positive('register_per_tick'),
     ownBranch: re('own_branch'), ownBody: new RegExp(str('own_body'), 'mu'), delegateLabels: labels.map(x => String(x).trim()), ownerTitle: re('owner_title'),
@@ -105,11 +109,15 @@ export interface RepairPrFacts {
   readonly branch: string;
   readonly title: string;
   readonly labels: readonly string[];
+  /** How many hours nobody has moved this head · null = not known, or the PR is held. Asked only for a branch the fleet does not own. */
+  readonly idleHours?: () => number | null;
 }
 
+export type Proposal = { readonly right: 'proposal'; readonly why: string; readonly owner: string; readonly branch: string; readonly head: string; readonly proposal: string };
 export type PushRight =
-  | { readonly right: 'push'; readonly why: string }
-  | { readonly right: 'proposal'; readonly why: string; readonly owner: string; readonly branch: string; readonly head: string; readonly proposal: string }
+  /** `idle` = the branch is a seat's that nobody has moved for `idle_push_h`: HQ may push a light repair to it; a heavier body still works as this proposal. */
+  | { readonly right: 'push'; readonly why: string; readonly idle?: Proposal }
+  | Proposal
   | { readonly right: 'refuse'; readonly why: string };
 
 const SAFE_BRANCH = /^[A-Za-z0-9._/-]+$/;
@@ -132,6 +140,7 @@ export function hqLaneHead(queueText: string, pr: number): string | null {
  *  - push: the conductor archived this exact orphan head, even on hq-lane.
  *  - refuse: the unadopted PR is on hq-lane with a receipt at its current head. The owner's receipt is never invalidated (no push, no proposal).
  *  - push: the fleet opened the branch (`own_branch`), or the owner delegated it with a label.
+ *  - push for a light repair only: a seat's branch that nobody has moved for `idle_push_h` (12-24: 319 of the 336 that waited; one server could take them).
  *  - proposal: anything else. The fleet pushes to its own proposal branch and comments on the PR.
  *  A PR that cannot be read is refused: an unknown owner is never pushed to. */
 export function repairPushRight(pr: number, facts: RepairPrFacts | null, laneHead: string | null, p: ForeignPrPolicy, adoptedHead?: string): PushRight {
@@ -145,7 +154,9 @@ export function repairPushRight(pr: number, facts: RepairPrFacts | null, laneHea
   const delegated = facts.labels.find(l => p.delegateLabels.includes(l));
   if (delegated) return { right: 'push', why: `${delegated} on #${pr}` };
   const owner = p.ownerTitle.exec(facts.title)?.[1] ?? facts.branch.split('/')[0] ?? 'owner';
-  return { right: 'proposal', why: `#${pr} belongs to ${owner} (${facts.branch})`, owner, branch: facts.branch, head, proposal: fillProposalBranch(p, pr, head) };
+  const proposal: Proposal = { right: 'proposal', why: `#${pr} belongs to ${owner} (${facts.branch})`, owner, branch: facts.branch, head, proposal: fillProposalBranch(p, pr, head) };
+  const idle = p.idlePushH > 0 ? facts.idleHours?.() ?? null : null;
+  return idle !== null && idle >= p.idlePushH ? { right: 'push', why: `nobody has moved ${facts.branch} for ${Math.floor(idle)} hours`, idle: proposal } : proposal;
 }
 
 const fill = (text: string, vars: Record<string, string>): string =>
@@ -422,15 +433,19 @@ export function registerFleetPrs(d: SweepDeps & { ports: { held?(pr: number, vie
   const fresh = list.filter(x => x.state === 'OPEN' && x.isCrossRepository === false && x.baseRefName === d.policy.ship.base && (p.ownBranch.test(x.headRefName ?? '') || p.ownBody.test(x.body ?? ''))
     && !x.headRefName!.startsWith(proposal) && !(x.changedFiles !== undefined && x.changedFiles > p.fileCap) && !ledger.pregates[x.number] && !known.has(x.number)
     && now.getTime() - Date.parse(x.createdAt ?? '') <= p.registerMaxAgeH * 3_600_000);
-  const steps: FleetPrStep[] = [];
+  const steps: FleetPrStep[] = [], waitedMin = (item: ProposalPr) => Math.round((now.getTime() - Date.parse(item.createdAt!)) / 60_000);
+  const heldWhy = (pr: number, view: { title?: string; labels?: readonly string[] }): string | null => { try { return ports.held?.(pr, view) ?? null; } catch { return 'hold state unreadable'; } };
   for (const item of fresh.sort((a, b) => a.number - b.number)) {
     if (steps.filter(s => !('skip' in s)).length >= p.registerPerTick) break;
+    // A held or unfinished one stays so for hours, and the list and the hold file say it. Asking GitHub for each of them was 60
+    // questions in every round (12-24 08:35). Only one that could go on is read again.
+    const listed = fleetPrStep({ number: item.number, state: 'OPEN', isDraft: item.isDraft ?? false, head: item.headRefOid, body: item.body }, heldWhy(item.number, { title: item.title, labels: item.labels?.map(x => x.name) }));
+    if ('skip' in listed) { steps.push(listed); log({ kind: 'fleet-pr-registered', ...listed, waitedMin: waitedMin(item) }); continue; }
     const view = ports.prView(item.number);
     if (!view) { steps.push({ pr: item.number, skip: 'unread' }); log({ kind: 'fleet-pr-registered', pr: item.number, skip: 'unread' }); continue; }
     // The list can be minutes old: only what the PR is now decides. Another branch or base, or too many files, is not ours to touch.
     const ours = (v: typeof view) => v.base === d.policy.ship.base && v.branch === item.headRefName && v.changedFiles! <= p.fileCap;
-    let held: string | null;
-    try { held = ports.held?.(item.number, view) ?? null; } catch { held = 'hold state unreadable'; }
+    const held = heldWhy(item.number, view);
     // How many files it changes is not known: this tick leaves it alone and says so.
     let step = view.changedFiles === undefined ? { pr: item.number, skip: 'file count unread' } as FleetPrStep : ours(view) ? fleetPrStep({ ...view, number: item.number }, held) : { pr: item.number, skip: 'changed since the list' } as FleetPrStep;
     if (!('skip' in step)) {
@@ -448,7 +463,7 @@ export function registerFleetPrs(d: SweepDeps & { ports: { held?(pr: number, vie
       }
     }
     steps.push(step);
-    log({ kind: 'fleet-pr-registered', ...step, waitedMin: Math.round((now.getTime() - Date.parse(item.createdAt!)) / 60_000) });
+    log({ kind: 'fleet-pr-registered', ...step, waitedMin: waitedMin(item) });
   }
   return steps;
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/CELL-REVIEW-READ-BY-JUDGE-FAULTS": {
+      "expect": "green",
+      "greenSince": "SC-1531",
+      "reason": "A failed or unreadable cell review cannot be hidden by clean PR reviews, later measurement faults or a longer cell name."
+    }
+  }
+}

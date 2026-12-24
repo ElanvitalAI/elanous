@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50785": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Hand turn timing and concurrent staging through shipped entry points."
+    }
+  }
+}

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-FU-MAIN-28290AA40901D36616AD-PROOF":{"expect":"green","greenSince":"2026-12-24","reason":"The named test runs and the real conductor replaces a failed capsule and harvests a simulated open PR."}}}

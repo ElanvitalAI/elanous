@@ -12,7 +12,8 @@ import { pushWeaveDraftBlock, type ChatBlock } from '@/lib/chat-runtime';
 import { isAuthorWeaveTool, weaveDraftFromOutput } from '@/lib/rich-widgets';
 import { openWorkflowGraph } from '@/components/workflows/workflow-v2-model';
 import { openChatDraft } from '@/components/workflows/graph-v2-session';
-import { WeaveDraftCard, weaveDraftHref } from './WeaveDraftCard';
+import { WeaveCardChoice, WeaveDraftCard, weaveDraftHref } from './WeaveDraftCard';
+import { ChatMessageView } from '../ChatMessage';
 import type { WeaveDraftCard as WeaveDraft } from '../../../../../../src/graph-v2/author/chat-weave';
 
 const SCENARIOS = join(import.meta.dir, '../../../../../../src/graph-v2/author/fixtures/scenarios');
@@ -21,6 +22,7 @@ const pass = { pass: true };
 const green: WeaveDraft = {
   draftId: 'a'.repeat(20), graphId: 'telegram-link-to-slack', request: '텔레그램 링크를 요약해서 슬랙에', nodeCount: 4,
   nodes: [], edges: [], checks: { schema: pass, lint: pass, cap: pass, scope: pass, dryRun: pass }, applicable: true, reasons: [], draftYaml: telegram,
+  live: { elans: 2, costUsd: 0.03, accounts: ['llm-main'], missing: [] }, // C2 — the live plan on the card before the first live run
 };
 const red: WeaveDraft = { ...green, draftId: 'b'.repeat(20), graphId: null, nodeCount: 0, applicable: false, draftYaml: '',
   checks: { ...green.checks, schema: { pass: false, reason: 'not v2' }, dryRun: { pass: false, reason: 'schema validation required' } },
@@ -38,6 +40,41 @@ test('the tool output (as the chat sees it: a JSON string) becomes one weave_dra
   expect(weaveDraftFromOutput({ weave: { ...green, checks: { schema: pass } } })).toBeNull();
 });
 
+test('ambiguous names render buttons that send the selected id to the existing author door', async () => {
+  const choice = { draftId: green.draftId, request: 'Change the Send card', cardName: 'Send', nodes: [
+    { id: 'first', type: 'call', label: 'Send' }, { id: 'second', type: 'call', label: 'Send' },
+  ] };
+  const blocks: ChatBlock[] = [];
+  pushWeaveDraftBlock(blocks, 'author_weave', JSON.stringify({ error: 'Which card?', choice }));
+  expect(blocks).toEqual([{ kind: 'weave_card_choice', choice }]);
+  const calls: unknown[] = [];
+  const client = { fetchJson: async (_path: string, init: RequestInit) => {
+    calls.push(JSON.parse(String(init.body))); return { weave: { ...green, draftYaml: '' } };
+  } };
+  let view!: ReturnType<typeof create>;
+  await act(async () => { view = create(<DaemonContext.Provider value={{ client } as never}><WeaveCardChoice choice={choice} /></DaemonContext.Provider>); });
+  const buttons = view.root.findAllByType('button');
+  expect(buttons).toHaveLength(2);
+  await act(async () => { buttons[1]!.props.onClick(); await Promise.resolve(); });
+  expect(calls).toEqual([{ request: choice.request, draftId: choice.draftId, cardName: 'Send', nodeId: 'second' }]);
+  expect(view.root.findByProps({ 'data-elanous-weave-draft-card': true })).toBeDefined();
+  await act(async () => view.unmount());
+});
+
+test('choosing from a minimal chat message delivers the draft to conversation state', async () => {
+  const choice = { draftId: green.draftId, request: 'Change the Send card', cardName: 'Send', nodes: [
+    { id: 'first', type: 'call', label: 'Send' }, { id: 'second', type: 'call', label: 'Send' },
+  ] };
+  const next = { ...green, draftId: 'c'.repeat(20), draftYaml: '' };
+  const client = { fetchJson: async () => ({ weave: next }) };
+  const received: unknown[] = [];
+  let view!: ReturnType<typeof create>;
+  await act(async () => { view = create(<DaemonContext.Provider value={{ client } as never}><ChatMessageView minimal message={{ id: 'choice', role: 'assistant', text: '', timestamp: 0, blocks: [{ kind: 'weave_card_choice', choice }] }} onWeaveDraft={(c, d) => received.push([c, d])} /></DaemonContext.Provider>); });
+  await act(async () => { view.root.findAllByType('button')[1]!.props.onClick(); await Promise.resolve(); });
+  expect(received).toEqual([[choice, next]]);
+  await act(async () => view.unmount());
+});
+
 test('a passing card draws the small canvas, the node count, five green checks and the open-in-Weave link (brand key)', () => {
   const html = renderToStaticMarkup(<WeaveDraftCard initial={green} />);
   expect(html).toContain('data-weave-mini-canvas');
@@ -47,6 +84,9 @@ test('a passing card draws the small canvas, the node count, five green checks a
   expect(html).toContain(`href="${weaveDraftHref(green.draftId).replace(/&/g, '&amp;')}"`);
   expect(weaveDraftHref(green.draftId)).toBe(`/app/editor/?mode=workflow&weaveDraft=${green.draftId}`);
   expect(html).toContain('위브에서 열기');
+  expect(html).toContain('data-weave-live'); // C2 — the card shows the live plan before the first live run
+  expect(html).toContain('라이브 실행 예상 0.03달러');
+  expect(html).toContain('llm-main');
   expect(html).not.toMatch(/워크플로|Workflow/u);
   expect(html).not.toContain('role="alert"');
 });
@@ -92,6 +132,8 @@ test('«Open in Weave»: the kept draft opens unapplied — new graph = draft as
     getGraphAuthorDraft: async (id: string) => ({ draftId: id, request: green.request, draftYaml: telegram }) };
   const fresh = await openChatDraft({ ...base, getGraphV2: async () => { throw Object.assign(new Error('nf'), { status: 404 }); } } as never, green.draftId);
   expect(fresh).toEqual({ draftYaml: telegram, request: green.request, session: { id: 'telegram-link-to-slack', baseYaml: telegram, hash: null } });
+  const screen = await openChatDraft({ ...base, getGraphAuthorDraft: async (id: string) => ({ draftId: id, request: '', draftYaml: telegram, screenRun: { run: 'r', graph: 'g' } }), getGraphV2: async () => { throw Object.assign(new Error('nf'), { status: 404 }); } } as never, green.draftId);
+  expect(screen?.screenRun).toBe(true); // only a recorded screen task gets the Play button
   const storedYaml = telegram.replace('purpose:', 'purpose: older ·');
   const stored = await openChatDraft({ ...base, getGraphV2: async () => ({ id: 'telegram-link-to-slack', hash: 'h1', yaml: storedYaml }) } as never, green.draftId);
   expect(stored?.session).toEqual({ id: 'telegram-link-to-slack', baseYaml: storedYaml, hash: 'h1' });

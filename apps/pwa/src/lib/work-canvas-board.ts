@@ -19,7 +19,7 @@ export interface WorkBoard {
   columns: { id: ColumnId; label: string; cards: BoardCard[]; total: number }[];
   progress: { done: number; total: number };
   checks: { id: string; label: string; ok: boolean | null; detail: string | null }[];
-  dissolved: boolean; startedAt: string | null; lastAt: string | null; lastSeq: number;
+  dissolved: boolean; /** absent on an older service = finished */ end?: 'finished' | 'failed' | 'needs-you' | null; startedAt: string | null; lastAt: string | null; lastSeq: number;
 }
 
 export const KIND_LABEL: Record<NodeKind, string> = { llm: 'LLM', code: 'Code', decision: 'Decision', verify: 'Verify', human: 'Human', unit: 'Unit', autopsy: 'Autopsy' };
@@ -50,4 +50,11 @@ export function moveFocus(counts: readonly number[], at: readonly [number, numbe
   else if (key === 'l' || key === 'ArrowRight') { for (let n = c + 1; n < counts.length; n++) if ((counts[n] ?? 0) > 0) { c = n; break; } }
   else if (key === 'h' || key === 'ArrowLeft') { for (let n = c - 1; n >= 0; n--) if ((counts[n] ?? 0) > 0) { c = n; break; } }
   return [c, clampRow(c, r)];
+}
+
+/** The state word of a run (keys of screen-words.ts) and its dot. A run that made nothing is never «Finished». */
+export function runEndWord(live: boolean, board: Pick<WorkBoard, 'dissolved' | 'end'> | null | undefined): { word: string; dot: 'running' | 'ok' | 'need' | 'idle' } {
+  if (live) return { word: 'Live', dot: 'running' };
+  if (!board?.dissolved) return { word: 'Paused', dot: 'idle' };
+  return board.end === 'failed' ? { word: 'Not finished', dot: 'need' } : board.end === 'needs-you' ? { word: 'Waiting for your answer', dot: 'need' } : { word: 'Finished', dot: 'ok' };
 }

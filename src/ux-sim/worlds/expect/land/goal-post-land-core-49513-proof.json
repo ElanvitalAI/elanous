@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-49513-PROOF": {
+      "expect": "green",
+      "reason": "Apply-mode bake executes the staged guest script in an isolated synthetic guest.",
+      "greenSince": "2026-12-24 POST-LAND-CORE-49513"
+    }
+  }
+}

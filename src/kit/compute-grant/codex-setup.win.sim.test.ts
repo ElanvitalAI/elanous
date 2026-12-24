@@ -169,6 +169,9 @@ describe('class code — Windows credential handling', () => {
     expect((await applyClassLlm(setup, pc.deps, 'grant-A')).ok).toBe(true);
     const { rmSync } = await import('node:fs');
     rmSync(codexClassStatePath(pc.home)); // lost (a cleaner, a copy to a new PC …)
+    // With no record the key line may have been edited; require manual cleanup instead of guessing.
+    expect((await applyClassLlm({ ...setup, key: `${KEY}2` }, pc.deps, 'grant-A')).ok).toBe(false);
+    writeFileSync(pc.env(), 'OTHER=1\n');
     expect((await applyClassLlm({ ...setup, key: `${KEY}2` }, pc.deps, 'grant-A')).ok).toBe(true);
     await undoClassLlm(setup.envKey, pc.deps, 'grant-A');
     expect(existsSync(pc.cfg())).toBe(true);

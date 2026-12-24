@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROOF-STANDS": {
+      "expect": "green",
+      "reason": "One door says whether a proof still holds on another commit; what git cannot say and what no rule covers is measured again",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

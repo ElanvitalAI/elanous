@@ -1,0 +1,12 @@
+# Single source of truth for the 01-04 browser demo rehearsal draft (Win + Mac).
+version: 1
+cell: BROWSER-DEMO-REHEARSAL-0104
+platforms:
+  - darwin
+  - win32
+scenes:
+  - A
+  - B
+  - C
+runsPerPlatform: 1
+maxLedgers: 16

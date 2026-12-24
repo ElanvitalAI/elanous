@@ -229,6 +229,8 @@ export interface ConditionProbes {
 export interface PredicateResult {
   /** Keep the matched row with its edge so a later append cannot change the target. */
   eventInput?: { key: string; fields: Record<string, unknown> };
+  /** The urgent request that waits behind the named one that was taken. */
+  urgentBehind?: Record<string, unknown>;
   met: boolean; key: string; evidence: string;
   /** A positive NO-GO (not merely «not yet»): the registry cards the owner once per key and never fires. */
   blocked?: string;
@@ -821,6 +823,10 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       // RAIL-NAMED-REQUEST-FIRST: a request that names its servers and its commit was approved by somebody. 12-23 10:38: an automatic one came 11 s before it
       // and the build nobody had chosen went out. A request that names nothing waits behind it, for `min` minutes at most.
       let named: { row: Record<string, unknown>; line: string } | undefined, gaveWay = '';
+      // A pending rail request for all hosts must not be narrowed by a later request.
+      let allRail: { row: Record<string, unknown>; line: string } | undefined;
+      // An urgent commit for all hosts goes before the ordinary ones: a run that took an older one would count as its answer. A named request stays first.
+      let urgent: { row: Record<string, unknown>; line: string } | undefined;
       const names = (row: Record<string, unknown>) => !!pred.namedFirst?.inputs.every(k => row[k]);
       const lastFire = Date.parse(opts.sinceIso);
       for (const line of probes.readLines(ledger)) {
@@ -829,12 +835,19 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
         if (!row || !Object.entries(pred.match).every(([k, v]) => field(row, k) === v)) continue;
         const at = typeof row.at === 'string' ? Date.parse(row.at) : NaN;
         if (since !== null && !(at >= since)) continue;
+        // The raw event shares the rail door with named requests; leave an unnamed ask pending while the landing clock holds it.
+        if (pred.match.topic === 'rail.now' && !row.hosts && !row.expected_sha && !row.urgent_sha) {
+          const ask = (require('./rail-landing-policy.js') as typeof import('./rail-landing-policy.js')).landingPolicy(opts.expand('{stateRoot}')).ask_now;
+          if (ask.actors.includes(String(row.actor)) && (facts()['rail.askSpacing'] || +now - at >= ask.valid_min * 60_000)) continue;
+        }
         if (row.topic === ROOM_MESSAGE_TOPIC && typeof row.dedupeKey === 'string') {
           if (seen.has(row.dedupeKey)) continue;
           seen.add(row.dedupeKey);
         }
         if (pred.namedFirst) {
           if (at <= lastFire) continue; // the last run answered it, or took a later one
+          if (row.urgent_sha && (!row.hosts || row.hosts === 'all')) urgent = { row, line };
+          if (pred.match.topic === 'rail.now' && (!row.hosts || row.hosts === 'all') && !allRail) allRail = { row, line };
           if (names(row)) {
             if (now.getTime() - at < pred.namedFirst.min * 60_000) named = { row, line };
             else gaveWay = ` · the approved request of ${String(row.at)} could not start for ${pred.namedFirst.min} min and gave way`;
@@ -844,6 +857,8 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
         latestLine = line;
       }
       if (named) { latest = named.row; latestLine = named.line; gaveWay = ''; }
+      else if (urgent) { latest = urgent.row; latestLine = urgent.line; gaveWay = ''; }
+      else if (allRail) { latest = allRail.row; latestLine = allRail.line; }
       else if (latest && names(latest)) gaveWay = ''; // the old one is still the only request: it runs
       if (latest) {
         const evidence = latest.topic === ROOM_MESSAGE_TOPIC
@@ -851,7 +866,7 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
           : `event ${JSON.stringify(pred.match)} at ${String(latest.at ?? '?')}${gaveWay}`;
         const key = `event:${ledger}#${String(latest.id ?? latest.at ?? sha(latestLine))}`;
         const fields = Object.fromEntries((pred.inputs ?? []).map(name => [name, latest[name]]));
-        return { met: true, key, evidence, ...(pred.inputs ? { eventInput: { key, fields } } : {}) };
+        return { met: true, key, evidence, ...(pred.inputs ? { eventInput: { key, fields } } : {}), ...(urgent && latest !== urgent.row ? { urgentBehind: urgent.row } : {}) };
       }
       return { met: false, key: `event:${ledger}@none`, evidence: `event ${JSON.stringify(pred.match)} not in ${ledger}` };
     }
@@ -1324,7 +1339,15 @@ export function defaultConditionProbes(): ConditionProbes {
     },
     mtimeMs: path => existsSync(path) ? statSync(path).mtimeMs : null,
     readJson: path => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return undefined; } },
-    readLines: path => existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean) : [],
+    readLines: path => {
+      // These two move-only ledgers have dated history; other ledger contracts are unchanged.
+      const name = path.split(/[\\/]/u).at(-1);
+      if (name === 'work-next.jsonl' || name === 'git-ref-hygiene.jsonl') {
+        const { datedLedgerFiles } = require('../kit/audit-ledger/dated.js') as typeof import('../kit/audit-ledger/dated.js');
+        return datedLedgerFiles(path).flatMap(file => readFileSync(file, 'utf8').split('\n').filter(Boolean));
+      }
+      return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean) : [];
+    },
     async cells() {
       const { listChecklist } = await import('../release-loop/checklist.js');
       return listChecklist(boardVersion()).items.map(i => ({ id: i.id, status: i.status, owner: i.owner ?? null }));

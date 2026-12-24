@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-313CA29C2ED30E6E017F-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-313CA29C2ED30E6E017F",
+      "reason": "The named re-cut regression passes and the conductor retries a failed capsule and harvests a simulated open PR."
+    }
+  }
+}

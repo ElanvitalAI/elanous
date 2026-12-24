@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49877": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Main evidence uses the pinned main tree from both main and PR checkouts."
+    }
+  }
+}

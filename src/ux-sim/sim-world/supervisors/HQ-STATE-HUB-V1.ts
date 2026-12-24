@@ -73,9 +73,16 @@ async function runHqStateHubV1(ctx: SimWorldScenarioContext) {
     }
     const cliOutputs = new Map<string, { status: number | null; stdout: string }>();
     for (const args of [side, board]) {
+      const requestStartedAt = Date.now();
       const res = await ask(args, true);
       const stdout = await res.text();
+      const responseCompletedAt = Date.now();
       if (res.status !== 200) return simWorldFailure(`C1: hub ${args.join(' ')} returned ${res.status}: ${stdout}`);
+      const asOfHeader = res.headers.get('x-eln-as-of');
+      const asOf = asOfHeader === null ? NaN : Number(asOfHeader);
+      if (!Number.isFinite(asOf) || asOf < requestStartedAt || asOf > responseCompletedAt) {
+        return simWorldFailure(`U1: ${args.join(' ')} fresh asOf expected ${requestStartedAt}..${responseCompletedAt}, observed ${asOfHeader}`);
+      }
       if (!res.headers.has('x-eln-as-of') || !res.headers.has('x-eln-source-offsets')) {
         return simWorldFailure(`C1: hub ${args.join(' ')} missing x-eln-as-of or x-eln-source-offsets`);
       }
@@ -126,7 +133,7 @@ async function runHqStateHubV1(ctx: SimWorldScenarioContext) {
     const cliAfterRewrite = run(side, '1');
     const rewrittenText = await rewritten.text();
     if (rewrittenText !== String(cliAfterRewrite.stdout)) {
-      return simWorldFailure('U1: fresh side ls after rewrite diverged from CLI');
+      return simWorldFailure(`U1: expected fresh side ls to equal CLI, observed different output.\nhub=${JSON.stringify(rewrittenText)}\nCLI=${JSON.stringify(String(cliAfterRewrite.stdout))}`);
     }
     const afterRewriteBytes = await bytesRead();
     if (afterRewriteBytes !== initial + Buffer.byteLength(delta + replacement)) {

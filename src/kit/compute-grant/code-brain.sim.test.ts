@@ -12,7 +12,9 @@ import { registerAiConnectCommand } from '../../cli/ai-connect-cli.js';
 import { _resetKeyCacheForTests, getOpenRouterApiKey } from '../../config.js';
 import { checkSetupStatus, readNexusSetupMode } from '../../nexus/setup-status.js';
 import { hydrateEnvFromVault, liveVaultKeyDeps, nexusBrainBoot } from '../../nexus/boot-vault-keys.js';
-import { buildUserConfig } from '../../user-config.js';
+import { buildUserConfig, resolveRoleLlm } from '../../user-config.js';
+import { liveRoleLlmDeps, roleLlm } from '../../loop-agent/role-llm.js';
+import { llmConfigFor } from '../../llm/provider-credentials.js';
 import type { UserConfig } from '../../user-config/types.js';
 import { decideProviderForConfig, getProviderForConfig, getProviderForConfigAsync } from '../../llm.js';
 import { resolveUsableLlm } from '../../llm/usable-llm.js';
@@ -205,9 +207,14 @@ describe('DESKTOP-WIN-CODE-BRAIN-WSL — a code connects the Elanous brain where
       const boot = await bootDaemon(brain.m, 'auto');
       expect(boot.setup).toEqual({ setupMode: false, setupMissing: [] });
       const calls: string[][] = [];
+      const models: string[] = [];
+      let spent = false;
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const req = new Request(input, init);
         calls.push([req.url, req.headers.get('authorization') ?? '']);
+        models.push((JSON.parse(await req.clone().text()) as { model: string }).model);
+        // 출처: llm-relay.ts — 'seat-cap-reached' is 402 with this code
+        if (spent) return Response.json({ error: { message: 'Your class credit is used up.', code: 'seat-cap-reached' } }, { status: 402 });
         return w.relay.handle(req);
       }) as typeof fetch;
       const firstRun = await bootDaemon(brain.m, 'openai-codex');
@@ -218,6 +225,23 @@ describe('DESKTOP-WIN-CODE-BRAIN-WSL — a code connects the Elanous brain where
       for await (const chunk of runtime.chat([{ role: 'user', content: 'hello' }], {})) answer += chunk;
       expect(calls).toEqual([[`${RELAY}/llm/openai/v1/chat/completions`, `Bearer ${seat.token}`]]);
       expect(answer).toBe('connected');
+      // The same computer has a brain for a named role too (the goal card asks «planning» and got «no brain»): same relay, class model.
+      const role = resolveRoleLlm('planning', { config: boot.cfg });
+      expect(role.provider).toBe('openrouter');
+      const live = liveRoleLlmDeps();
+      const planner = roleLlm('planning', { site: 'test' }, { ...live, resolve: () => role, fallbacks: () => [],
+        provider: (name, model) => getProviderForConfig({ ...boot.cfg, llm: llmConfigFor(boot.cfg.llm, name, model) }, model) });
+      expect((await planner!.complete('Plan.', 'hello')).text).toBe('connected');
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toEqual(calls[0]);
+      expect(models).toEqual([given!.model, given!.model]);
+      // The class credit is used up: the role stops with the chat. Nothing else is asked — no other provider, no second route.
+      spent = true;
+      calls.length = 0;
+      await expect(roleLlm('planning', { site: 'test' }, { ...live, resolve: () => role })!.complete('Plan.', 'hello')).rejects.toThrow();
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.every(([url, auth]) => url === `${RELAY}/llm/openai/v1/chat/completions` && auth === `Bearer ${seat.token}`)).toBe(true);
+      expect(calls).toHaveLength(1);
     } finally {
       globalThis.fetch = original;
       setSystemTime();

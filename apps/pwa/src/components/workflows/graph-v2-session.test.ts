@@ -1,7 +1,7 @@
 // CANVAS-EDIT-DIFF ⊕ CANVAS-IMPORT-DROP (page side) — the session picks the daemon's active version as base when the
 // editor has none for that graph, and a dropped file that cannot be read reaches the editor as an error.
 import { expect, test } from 'bun:test';
-import { afterFreezeApplied, applyV2Draft, canSaveDraft, createLayoutSaver, v2GraphIdOf, type GraphV2Client } from './graph-v2-session';
+import { afterFreezeApplied, applyV2Draft, canSaveDraft, createLayoutSaver, saveRefusal, v2GraphIdOf, type GraphV2Client } from './graph-v2-session';
 import { takeFileDrop } from './WorkflowGraph';
 
 const v2 = (purpose: string) => `apiVersion: elanous.dev/graph/v2\ngraph: { id: g, version: 1.0.0, layer: flow, purpose: ${purpose} }\nentry: a\nnodes: [{ id: a, type: gate }]\nedges: [{ from: a, on: outcome, map: { ok: done } }]\nterminal: [done]\n`;
@@ -91,4 +91,28 @@ test('after a freeze is applied the editor reopens only a clean draft; unapplied
   expect(afterFreezeApplied({ draftYaml: v2('stored'), session })).toBe('reopen');
   expect(afterFreezeApplied({ draftYaml: v2('edited'), session })).toBe('keep-draft');
   expect(afterFreezeApplied({ draftYaml: v2('x'), session: null })).toBe('reopen');
+});
+
+test('a refused save names the step in the person’s language, never the request or its JSON', () => {
+  const draft = 'nodes: [{ id: write, type: prompt }, { id: push, type: git }]';
+  const refused = Object.assign(new Error('nexus 422 on /v1/graphs/g/v2/apply: {"ok":false}'), { status: 422, body: { error: 'checks_failed', issues: [
+    { check: 'owner-words', path: 'nodes[1].type', message: 'The step type «git» cannot be saved from this window.' },
+    { check: 'owner-words', path: 'weave.nodes[1].command', message: 'A command or code cannot be saved in a weave.' },
+  ] } });
+  expect(saveRefusal(refused, draft, 'ko')).toBe('이 단계는 이 앱에서 저장할 수 없습니다: push');
+  expect(saveRefusal(refused, draft, 'en')).toBe('This step cannot be saved from this app: push');
+  // 12-24 on the test Mac: one wrong step gave the checker's own Korean line above the plain one, on an English screen too
+  const internal = { check: 'lower', path: 'g.yaml/nodes/1/hitl', message: 'hitl 옵션은 type: hitl 에서만 허용된다' };
+  for (const [locale, words] of [['ko', '이 단계는 이 앱에서 저장할 수 없습니다: push'], ['en', 'This step cannot be saved from this app: push']] as const)
+    expect(saveRefusal({ status: 422, body: { issues: [internal, { check: 'owner-words', path: 'nodes[1]', message: 'x' }] } }, draft, locale)).toBe(words);
+  expect(saveRefusal({ status: 422, body: { issues: [internal] } }, draft, 'en')).toBe('Something in this step does not fit: push');
+  const top = { status: 422, body: { issues: [{ check: 'owner-words', path: 'plugins', message: 'x' }] } };
+  expect(saveRefusal(top, draft, 'ko')).toBe('이 부분은 이 앱에서 저장할 수 없습니다: plugins');
+  const stale = Object.assign(new Error('nexus 409 on /v1/graphs/g/v2/apply: {}'), { status: 409, body: { error: 'stale_base' } });
+  expect(saveRefusal(stale, draft, 'ko')).toBe('저장하지 못했습니다. 여는 동안 다른 곳에서 바뀌었습니다. 목록에서 다시 열어 주세요.');
+  for (const locale of ['ko', 'en']) {
+    const words = saveRefusal(Object.assign(new Error('nexus 500 on /v1/x: {}'), { status: 500, body: {} }), draft, locale);
+    expect(words).not.toMatch(/nexus|\/v1|[{}]/);
+    expect(saveRefusal(new Error('fetch failed: https://127.0.0.1/v1 {"a":1}'), draft, locale)).not.toMatch(/https|[{}]/);
+  }
 });

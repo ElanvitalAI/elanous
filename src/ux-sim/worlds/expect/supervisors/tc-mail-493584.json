@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-493584": {
+      "expect": "green",
+      "reason": "The existing spot coverage test runs, the pinned synthetic request deduplicates, and E4 retries after a head change or scene supply; live board registration is not established.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -370,7 +370,7 @@ export function placeRemoteBatch(here: string, excluded: string, byHost: NonNull
 
 // ---------- run ----------
 
-export type EnvelopeState = 'done' | 'failed' | 'refused' | 'stopped' | 'timeout' | 'placed' | 'planned';
+export type EnvelopeState = 'done' | 'continue' | 'failed' | 'refused' | 'stopped' | 'timeout' | 'placed' | 'planned';
 
 export interface BatchEnvelope extends BatchBrainEvidence, Partial<CapsuleCode> {
   readonly code?: import('./code-deliverable.js').CodeDeliverable;
@@ -396,6 +396,8 @@ export interface BatchEnvelope extends BatchBrainEvidence, Partial<CapsuleCode> 
   readonly graph?: FleetGraphCollect;
   /** SPLIT-CARRIED-TO-HQ: board rows this host could not write */
   readonly split?: readonly import('../kit/fleet-conductor/split-harvest.js').CarriedCell[];
+  readonly graphRunId?: string;
+  readonly stageTimings?: readonly import('./child-harness-graph.js').CapsuleStageTiming[];
   /** Paths the capsule's cleanup could not remove (target: none). */
   readonly left: readonly string[];
   /** Worktrees kept on purpose after a failure, each with its reason and expiry. The workspace collector removes them. */
@@ -552,7 +554,7 @@ export function batchSummaryLine(plan: BatchPlan, envelopes: readonly BatchEnvel
   const kept = envelopes.reduce((n, e) => n + (e.kept?.length ?? 0), 0);
   const idle = idleRssBytes === null ? 'unmeasured' : `${(idleRssBytes / MIB).toFixed(1)} MiB`;
   const count = (s: EnvelopeState): number => envelopes.filter((e) => e.state === s).length;
-  const states = (['done', 'failed', 'refused', 'stopped', 'timeout', 'placed', 'planned'] as const).filter((s) => count(s) > 0).map((s) => `${s} ${count(s)}`).join(' · ');
+  const states = (['done', 'continue', 'failed', 'refused', 'stopped', 'timeout', 'placed', 'planned'] as const).filter((s) => count(s) > 0).map((s) => `${s} ${count(s)}`).join(' · ');
   const where = plan.placement.mode === 'local' ? `local ${plan.placement.host}${plan.placement.reason ? ` · ${plan.placement.reason}` : ''}` : plan.placement.mode === 'placed' ? `placed:${plan.placement.host}` : `refused:${plan.placement.reason}`;
   return `batch ${plan.kind} · goals ${plan.goals} · slots ${plan.slots.slots} (${plan.slots.limitedBy}) · lanes ${plan.lanes.length} (serial ${plan.lanes.filter((l) => l.serial).length})`
     + ` · max concurrent ${maxConcurrent} · ${states || 'none'} · GB·h/PR ${perPr} · idle RSS ${idle} · worktrees left ${left}${left > 0 ? ' · RED' : ''}${kept > 0 ? ` · kept ${kept}` : ''} · ${where}${costTableMeasured ? '' : ' · cost table unmeasured'}`;
@@ -823,7 +825,7 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
     let spawned;
     try {
       spawned = await fleet.spawn({ target: input.kind, goal: g.contract && 'error' in contractFromDocument(g.goal) ? g.goal.trimEnd() + '\n\n' + contractDocumentBlock(g.contract) : g.goal, owner: input.owner ?? 'fleet-batch',
-        params: { ...(input.params ?? {}), isolationLevel: g.isolationLevel, isolationTags: g.isolationTags ?? input.params?.isolationTags ?? (g.verb ? [`verb:${g.verb}`] : undefined), ...(g.expectedRamMb !== undefined ? { expectedRamMb: g.expectedRamMb } : {}), files: g.files, expectedMinutes: g.expectedMinutes, security4: g.security4, ...(requisitionId ? { requisitionId } : {}), ...(supplyReceiptId ? { supplyReceiptId } : {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.start !== undefined ? { start: g.start } : {}), ...(g.branch !== undefined ? { branch: g.branch } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id, ...(g.recovery ? { recovery: g.recovery } : {}) } : input.params?.goalId === undefined ? { goalId: id } : {}),   // SPOT-WORK-CHECKPOINT-TO-HQ: every capsule knows its goal (the checkpoint ref name)
+        params: { ...(input.params ?? {}), isolationLevel: g.isolationLevel, isolationTags: g.isolationTags ?? input.params?.isolationTags ?? (g.verb ? [`verb:${g.verb}`] : undefined), ...(g.expectedRamMb !== undefined ? { expectedRamMb: g.expectedRamMb } : {}), ...(g.files !== undefined ? { files: g.files } : {}), ...(g.expectedMinutes !== undefined ? { expectedMinutes: g.expectedMinutes } : {}), ...(g.security4 !== undefined ? { security4: g.security4 } : {}), ...(requisitionId ? { requisitionId } : {}), ...(supplyReceiptId ? { supplyReceiptId } : {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.start !== undefined ? { start: g.start } : {}), ...(g.branch !== undefined ? { branch: g.branch } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id, ...(g.recovery ? { recovery: g.recovery } : {}) } : input.params?.goalId === undefined ? { goalId: id } : {}),   // SPOT-WORK-CHECKPOINT-TO-HQ: every capsule knows its goal (the checkpoint ref name)
           ...(g.parent && g.contract ? { splitChild: { contract: g.contract, files: g.files ?? [] } } : {}),
           ...(body.ok ? body.params : {}), phaseCutAfterMs: measurePhases ? input.policy.dominantPhaseCutMin! * 60_000 / 2 : null,
           ...(g.brainEnv ? { brainEnv: g.brainEnv, ...(g.brainReceipt ? { brainReceipt: g.brainReceipt } : {}) } : {}),
@@ -852,17 +854,24 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
           input.onProgress?.(`[${stopReason?.state ?? (c.result?.ok ? 'done' : 'failed')}] ${id} ${workerId} · ${c.result?.summary ?? c.state}`);
           const left = c.cleanup?.left.map((l) => `${l.path} (${l.reason})`) ?? [];
           const kept = c.cleanup?.kept?.map((k) => `${k.path} (${k.reason}${k.expiresAt ? ` · expires ${k.expiresAt}` : ''})`) ?? [];
-          const salvagedPr = stopReason?.state === 'timeout' ? Number(c.result?.outputPr?.split('#').at(-1) ?? 0) : 0;
-          if (salvagedPr > 0) {
-            return { ...base(id), workerId, state: 'done', left, elapsedMs: Math.max(0, now() - started), outputPr: c.result!.outputPr!, ...(c.residence ? { residence: c.residence } : {}), ...(c.measurement ? { measurement: c.measurement } : {}),
-              summary: `${stopReason!.why} · salvaged to PR ${salvagedPr}${c.result?.summary ? ` · ${c.result.summary}` : ''} · CHILD_RESULT ${id} pr=${salvagedPr}` };
+          const local = /CHILD_CLOCK_LOCAL goal=([A-Za-z0-9._-]+) head=([a-f0-9]{40}) branch=([A-Za-z0-9._/-]+)/i.exec(c.result?.summary ?? '');
+          if (input.kind === 'child-harness' && local && local[1] === id && (!stopReason || stopReason.state === 'timeout')) {
+            return { ...base(id), workerId, state: 'continue', left, elapsedMs: Math.max(0, now() - started), ...(kept.length ? { kept } : {}), ...(c.residence ? { residence: c.residence } : {}),
+              ...(c.result?.graphRunId ? { graphRunId: c.result.graphRunId } : {}), ...(c.result?.stageTimings ? { stageTimings: c.result.stageTimings } : {}),
+              ...(c.measurement ? { measurement: c.measurement } : {}), summary: `${stopReason?.why ?? 'graph clock stopped'} · ${local[0]}` };
+          }
+          const marker = /CHILD_CLOCK_CONTINUE pr=(\d+) head=([a-f0-9]{40}) branch=([A-Za-z0-9._/-]+)/i.exec(c.result?.summary ?? '');
+          const outputPr = Number(c.result?.outputPr?.split('#').at(-1) ?? 0);
+          if (input.kind === 'child-harness' && marker && outputPr === Number(marker[1]) && (!stopReason || stopReason.state === 'timeout')) {
+            return { ...base(id), workerId, state: 'continue', left, elapsedMs: Math.max(0, now() - started), ...(kept.length ? { kept } : {}), ...(c.residence ? { residence: c.residence } : {}), outputPr: c.result!.outputPr!, ...(c.result?.graphRunId ? { graphRunId: c.result.graphRunId } : {}), ...(c.result?.stageTimings ? { stageTimings: c.result.stageTimings } : {}), ...(c.measurement ? { measurement: c.measurement } : {}),
+              summary: `${stopReason?.why ?? 'graph clock stopped'} · ${marker[0]} · CHILD_RESULT ${id} pr=${marker[1]} head=${marker[2]}` };
           }
           const state: EnvelopeState = stopReason?.state ?? (c.result?.ok ? 'done' : 'failed');
           const summary = stopReason ? `${stopReason.why}${c.result?.summary ? ` · ${c.result.summary}` : ''}` : (c.result?.summary ?? `ended ${c.state}`);
           const reply = c.result?.reply?.trim();
           // A subagent has no process of its own: it ran in this one, and a captain counts members by host and process.
           const ownPid = input.kind === 'subagent' ? process.pid : undefined;
-          return { ...base(id), workerId, state, summary, elapsedMs: Math.max(0, now() - started), ...(reply && !summary.includes(reply) ? { reply } : {}), ...(c.result?.brains ? { answeredBy: c.result.brains } : {}), left, ...(kept.length ? { kept } : {}), ...(c.residence ? { residence: c.residence } : {}), ...(c.result?.code ? { code: c.result.code, pid: c.result.pid ?? ownPid } : {}), ...(c.graph ? { graph: c.graph } : {}), ...(c.result?.outputPr ? { outputPr: c.result.outputPr } : {}), ...(c.measurement ? { measurement: c.measurement } : {}) };
+          return { ...base(id), workerId, state, summary, elapsedMs: Math.max(0, now() - started), ...(reply && !summary.includes(reply) ? { reply } : {}), ...(c.result?.brains ? { answeredBy: c.result.brains } : {}), left, ...(kept.length ? { kept } : {}), ...(c.residence ? { residence: c.residence } : {}), ...(c.result?.code ? { code: c.result.code, pid: c.result.pid ?? ownPid } : {}), ...(c.graph ? { graph: c.graph } : {}), ...(c.result?.outputPr ? { outputPr: c.result.outputPr } : {}), ...(c.result?.graphRunId ? { graphRunId: c.result.graphRunId } : {}), ...(c.result?.stageTimings ? { stageTimings: c.result.stageTimings } : {}), ...(c.measurement ? { measurement: c.measurement } : {}) };
         }
         const timings = measurePhases ? c.phaseTimings : undefined;
         const measured = !stopReason && timings ? measureGoalTimeout(timings.phases, input.policy.dominantPhaseCutMin) : null;

@@ -10,6 +10,8 @@ const n = (i: number) => 50620 + i; // outside the 10 % share: only the fleet's 
 const MORE = Object.fromEntries([...Array(8).keys()].map(i => [n(i), `src/sim/part-${i}.ts`]));
 const SEAT = 50630, SEATS_BRANCH = 50631, NEW_HEAD = 50632, VAULT = 50640, MONEY = 50641, INSTALLER = 50642, INPUT = 50643, FEWER = 50507;
 const PATHS = { [SEAT]: 'src/sim/seat.ts', [SEATS_BRANCH]: 'src/sim/seat-two.ts', [NEW_HEAD]: 'src/sim/moved.ts', [VAULT]: 'src/vault/open.ts', [MONEY]: 'src/billing/charge.ts', [INSTALLER]: 'src/installer/run.ts', [INPUT]: 'src/skydive/click.ts' };
+// inside the 10 % share, no goal of the fleet: the ordinary door once `source` is named
+const NAMED = { 50800: 'src/sim/plain.ts', 50801: 'src/vault/open.ts', 50802: 'src/billing/charge.ts', 50803: 'src/installer/run.ts', 50804: 'src/skydive/click.ts', 50805: 'src/kit/cleanup/run.ts', 50806: 'src/billing/charge.test.ts' };
 type World = Awaited<ReturnType<typeof world>>;
 function book(w: World, prs: readonly number[]) {
   const dir = join(w.paths.stateRoot, 'loop-agents', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
@@ -31,6 +33,9 @@ const CASES: Record<string, (root: string) => Promise<unknown>> = {
   // no goal in the ledger, a goal on a seat's branch, a head the fleet's gate never saw: the hand line's
   'NOT-A-PERSONS-PR': async root => { const w = await world(root, '0', { ...MORE, ...PATHS }); book(w, [n(0), SEATS_BRANCH, NEW_HEAD]); const r = await serve(w, [n(0), SEAT, SEATS_BRANCH, NEW_HEAD]); return r.merged === `${n(0)}` || r; },
   'NOT-A-PROTECTED-PATH': async root => { const w = await world(root, '0', { ...MORE, ...PATHS }), all = [n(0), VAULT, MONEY, INSTALLER, INPUT, FEWER]; book(w, all); const r = await serve(w, all); return r.merged === `${n(0)}` || r; },
+  // `source` is named for everyone: plain code and a test land, a protected path waits for a person although its review is clear
+  'NAMED-SOURCE-KEEPS-PERSON-PATHS': async root => { const w = await world(root, '100', NAMED); await w.set('system_lands.named', 'docs,tests,source,policy'); const all = Object.keys(NAMED).map(Number), r = await serve(w, all);
+    return (list(r.merged).sort().join() === '50800,50806' && all.slice(1, 6).every(pr => r.has('train.needs-person', pr))) || r; },
   // the other gates hold as before: a person's hold, a core finding, a conflict with main, the share at 0
   'OTHER-GATES-HOLD': async root => {
     const w = await world(root, '0', MORE); book(w, Object.keys(MORE).map(Number)); w.review(n(0), 'fail');

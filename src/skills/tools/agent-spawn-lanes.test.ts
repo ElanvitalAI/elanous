@@ -2,13 +2,15 @@ import { describe, expect, test } from 'bun:test';
 import { AgentSpawnGuard, guardedAgentSpawn, shortLaneArgs } from './agent-spawn-guard.js';
 
 // CAPSULE-POOL-SHORT-LANE — short lane cap 8 and long lane cap 3 counted apart; one short capsule per key; TTL / token cap.
-function harness() {
+function harness(coordinator = false) {
   let clock = 5_000_000;
   const tasks = new Map<string, { state: string; finishedAt?: number; tokens?: number }>();
   const stopped: string[] = [];
   const reports: Array<Record<string, unknown>> = [];
   const guard = new AgentSpawnGuard({
     now: () => clock,
+    // #40349: coordinator capacity is distinct from the ordinary hand capacity.
+    isCoordinator: () => coordinator,
     taskState: (id) => tasks.get(id),
     stopTask: (id) => { stopped.push(id); tasks.set(id, { state: 'aborted', finishedAt: clock }); },
     onShortStopped: (report) => reports.push({ ...report }),
@@ -35,6 +37,18 @@ describe('agent spawn lanes', () => {
     expect(h.guard.runningByLane('OP')).toEqual({ short: 8, long: 3 });
     await expect(h.spawn(shortSpawn(9))).rejects.toThrow('NOT SPAWNED — 8 short-lane capsules are already running for this seat (limit 8): mail pr1, mail pr2, mail pr3, mail pr4, mail pr5, mail pr6, mail pr7, mail pr8.');
     await expect(h.spawn(longSpawn('delta'))).rejects.toThrow('NOT SPAWNED — 3 agents are already running for this seat (limit 3): alpha survey, beta survey, gamma survey.');
+  });
+
+  test('coordinators keep the short lane separate from their larger long lane', async () => {
+    const h = harness(true);
+    const names = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta'];
+    for (const name of names) await h.spawn(longSpawn(name));
+    // 출처: #40349 COORD-RIGHTS — coordinator long-lane limit is eight.
+    expect(h.guard.runningByLane('OP')).toEqual({ short: 0, long: 8 });
+    await expect(h.spawn(longSpawn('iota'))).rejects.toThrow(
+      `NOT SPAWNED — 8 agents are already running for this seat (limit 8): ${names.map(name => `${name} survey`).join(', ')}.`,
+    );
+    await expect(h.spawn(shortSpawn(1))).resolves.toMatchObject({ background: true });
   });
 
   test('a full long lane does not block the short lane', async () => {

@@ -34,7 +34,7 @@ function readEvents(dir: string): Array<Record<string, unknown>> {
   return readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, unknown>);
 }
 
-function makeWorld(root: string, name: string, hosts: string[], ledger: Ledger) {
+export function makeWorld(root: string, name: string, hosts: string[], ledger: Ledger) {
   const dir = join(root, name, 'loop-agents', 'fleet-conductor');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify(ledger, null, 1));

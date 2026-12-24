@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-51632-PROOF": {
+      "expect": "green",
+      "greenSince": "SECURITY-FU-51632",
+      "reason": "Synthetic replay of retirement revokes a lease while another host retains access; the scored finding still requires review."
+    }
+  }
+}

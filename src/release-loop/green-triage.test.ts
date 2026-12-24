@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { ChecklistItem } from './checklist.js';
 import { dispatchReleaseStatus } from '../domains/release-tool.js';
-import { evidencePrRefs, parseMergeLog, readGreenTriageSources, renderGreenTriage, triageGreen } from './green-triage.js';
+import { evidencePrRefs, newestLanes, parseMergeLog, readGreenTriageSources, receiptFor, renderGreenTriage, triageGreen } from './green-triage.js';
 
 const SHA_A = 'a'.repeat(40), SHA_B = 'b'.repeat(40), SHA_C = 'c'.repeat(40);
 const FAKE_GIT_LOG = [
@@ -122,4 +122,11 @@ test('JUD-LOOP-SIGN: no butler queue → judge rows unsplit (no lane) · a stale
   expect(plain.rows.judge.map((row) => row.judge ?? null)).toEqual([null]);
   const stale = triageGreen('0.3.40', items, { merged: parseMergeLog(FAKE_GIT_LOG), greenLanes: [], butlerQueue: null, butlerQueueNote: 'judge butler queue stale (40 min > 30) — lanes not applied' });
   expect(stale.warnings).toEqual(['judge butler queue stale (40 min > 30) — lanes not applied']);
+});
+
+test('BOARD-READ-ONCE: the last-named GREEN lane of a PR is the same from the names and from the table made of them', () => {
+  const names = ['39933-0123456789ab-b', '39933-0123456789ab-a', '399330-ffffffffffff-a', '39933-short-z', '1-aaaaaaaaaaaa-x'];
+  for (const pr of [39933, 399330, 1, 2]) expect(receiptFor(pr, '', newestLanes(names))).toBe(receiptFor(pr, '', names));
+  expect(receiptFor(39933, '', names)).toBe('PREGATE-GREEN/39933-0123456789ab-b');
+  expect(receiptFor(2, '', names)).toBeNull();
 });

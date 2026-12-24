@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-SETTINGS-BY-WORDS": {
+      "expect": "green",
+      "greenSince": "CHAT-SETTINGS-BY-WORDS",
+      "reason": "Partial evidence: chat sets and reads outbound notification quiet hours. Brain, account, updater and full credential safety remain unproven."
+    }
+  }
+}

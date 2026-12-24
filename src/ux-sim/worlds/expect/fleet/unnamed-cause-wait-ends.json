@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/UNNAMED-CAUSE-WAIT-ENDS": {
+      "expect": "green",
+      "reason": "The shipped conductor graph resolves an unnamed cause after the doctor wait without mistaking a full server for an absent one.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

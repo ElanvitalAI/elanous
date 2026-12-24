@@ -17,15 +17,16 @@ export function proveBinding(root: string) {
   const now = Date.now(), at = new Date(now).toISOString();
   const policy = loadReadinessPolicy();
   const min = opsNumber('failure-inbox.yaml#repeat_structural_min', root);
-  // Same roomy single-volume fixture as SPOT-SINGLE-VOLUME-DATA-DISK, with a split temp mount.
+  // Spots substitute data_disk with root_disk: fail the root-space probe while keeping ordinary work-disk capacity.
   const host = (index: number, scratch: boolean): HostFact => {
     const free = 120;
     const judged = judgeReadiness({ epoch: '1', tailnet: 'ok', bun: '1', node: 'v99.0.0', git: 'git', repo: '/source',
-      modules: '/source', native: 'ok', root_free_kb: String(free * 1048576), disk_free_kb: String(free * 1048576),
+      modules: '/source', native: 'ok', root_free_kb: String((scratch ? free : 0) * 1048576), disk_free_kb: String(free * 1048576),
       mem_total_kb: String(128 * 1048576), root_scratch: scratch ? 'ok' : 'failed', data_disk: 'failed',
-      gate_mirror: 'ok', gate_runtime: 'ok', pty_spawn: 'ok', work_tree: 'true', git_name: 'worker', git_email: 'worker@example.invalid',
+      gate_mirror: 'ok', gate_runtime: 'ok', pty_spawn: 'ok', work_tree: 'true', origin_url: 'https://example.invalid/repo.git',
+      eln_version: '1.2.3', git_name: 'worker', git_email: 'worker@example.invalid',
       worker_identity: 'ok', impl_role: 'ok', gate_role: 'ok', relay_status: 'ok', unheld: 'ok', tailnet_name: 'ok',
-    }, policy, 0);
+    }, policy, 0, null, { hqVersion: '1.2.3', maxPatchLag: 0 });
     const readiness = { ...judged, at, repoLagH: 0 };
     return { host: `worker-${index}`, roles: ['hand', 'gate', 'test-shard'], paid: true, paidApproved: true,
       tags: ['billing:spot', 'role:hand', 'role:gate', 'role:test-shard'],

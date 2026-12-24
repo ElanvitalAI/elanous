@@ -46,9 +46,9 @@ const matrixScenario: SimWorldScenario = {
     const expectedRetryKeys = expectedRetries.map(goal => `${goal}/L0/verb:watch`).sort();
     if (JSON.stringify(retryKeys) !== JSON.stringify(expectedRetryKeys))
       errors.push('Unexpected retries: ' + JSON.stringify(remaining));
-    // The source-isolation edge reaches L2b; current runner accounting includes two
-    // worktree folders and four immutable snapshots for this matrix.
-    if (levels.sort().join(',') !== 'L0,L0,L0,L0,L0,L1,L1,L2a,L2a,L2b' || folders.length !== 2 || snapshots !== 4)
+    // Only the L2b source-isolation edge needs a worktree folder; L2a uses an
+    // overlay. This matrix also acquires four immutable snapshots.
+    if (levels.sort().join(',') !== 'L0,L0,L0,L0,L0,L1,L1,L2a,L2a,L2b' || folders.length !== 1 || snapshots !== 4)
       errors.push(JSON.stringify({ levels, folders: folders.length, snapshots }));
     // Negative control: a synthetic ledger over-isolates watch. The default oracle must reject it.
     const excessive = await runLadderBatch(join(ctx.universeRoot, 'excessive'), [goals[0]!],

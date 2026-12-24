@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readJunitFileSeconds, readReleaseGateRehearsal, readReleaseOpsPolicy, selectReleaseGateMethod } from './gate-method';
@@ -71,7 +71,9 @@ test('shard-plan uses outer suite times across reports and excludes nested suite
   scratch.push(dir);
   writeFileSync(join(dir, 'pod-0.junit.xml'), '<testsuites><testsuite file="src/a.test.ts" time="8"><testsuite file="src/inner.test.ts" time="100"/></testsuite><testsuite file="src/b.test.ts" time="2"/></testsuites>');
   writeFileSync(join(dir, 'pod-1.junit.xml'), '<testsuite file="src/a.test.ts" time="4"/>');
-  expect([...readFileDurations(dir)]).toEqual([['src/a.test.ts', 8], ['src/b.test.ts', 2]]);
+  utimesSync(join(dir, 'pod-0.junit.xml'), 1000, 1000);
+  utimesSync(join(dir, 'pod-1.junit.xml'), 2000, 2000);
+  expect([...readFileDurations(dir)]).toEqual([['src/a.test.ts', 4], ['src/b.test.ts', 2]]);
 });
 
 const CUT = 'a'.repeat(40);
@@ -223,7 +225,7 @@ test('root-level and absolute foreign file headers are also rejected; the reques
   }
   const own = { rc: 1, output: `${FILE}:\n3 pass\n0 fail\nRan 3 tests across 1 file.\n` };
   expect(readIsolatedRun(own, 'cut isolated', FILE)).toEqual({ kind: 'rc-nonzero-no-failures', rc: 1, pass: 3 });
-  const pod = { rc: 1, output: `/home/ubuntu/repo/${FILE}:\n3 pass\n0 fail\nRan 3 tests across 1 file.\n` };
+  const pod = { rc: 1, output: `${join('/', 'home', 'ubuntu', 'repo', FILE)}:\n3 pass\n0 fail\nRan 3 tests across 1 file.\n` };
   expect(readIsolatedRun(pod, 'cut isolated', FILE)).toEqual({ kind: 'rc-nonzero-no-failures', rc: 1, pass: 3 });
 });
 

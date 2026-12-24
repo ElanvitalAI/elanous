@@ -8,6 +8,7 @@
  * and records a waiting incident so direct-land never emits false `REFUSE base=` or `현재 PR head() 다르다` errors.
  */
 import { spawnSync } from 'node:child_process';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
@@ -77,7 +78,7 @@ export interface GhFailureClassification {
  * GraphQL exhaustion, or gh-governor refusal (rc=75) from ordinary command failures.
  */
 export function classifyGhQuotaFailure(status: number | null, stdout: string, stderr: string): GhFailureClassification {
-  const combined = `${stderr}\n${stdout}`.trim();
+  const combined = `${stderr}\n${stdout}`.split(/\r?\n/).filter(line => !/^\s*\[land-train-stamp\]\s+ok\b/.test(line)).join('\n').trim();
   const limitHit = detectRateLimit(combined);
   if (status === GOVERNOR_EXIT) {
     return { isQuota: true, code: 'gh-quota', reason: `gh 한도 (gh-governor rc=${GOVERNOR_EXIT}): ${combined.split('\n')[0]?.slice(0, 200) || 'budget/cooldown'}` };
@@ -89,7 +90,7 @@ export function classifyGhQuotaFailure(status: number | null, stdout: string, st
     const line = combined.split(/\r?\n/).find(l => l.trim().length > 0) ?? 'GraphQL/API limit';
     return { isQuota: true, code: 'gh-quota', reason: `gh 한도: ${line.trim().slice(0, 200)}` };
   }
-  const line = combined.split(/\r?\n/).find(l => l.trim().length > 0) ?? `exit ${status ?? 'null'}`;
+  const line = combined.split(/\r?\n/).find(l => l.trim().length > 0) ?? `exit ${status ?? 'null'}, no words from gh`;
   return { isQuota: false, code: 'gh-error', reason: `gh failed (rc=${status ?? 'null'}): ${line.trim().slice(0, 200)}` };
 }
 
@@ -370,10 +371,6 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
     const git = opts.git ?? defaultDirectLandGit;
     const guardMain = opts.guardMain.toLowerCase();
     let moved: string[] | null = [];
-    if (guardMain !== meta.mainSha && opts.fromTrain) {
-      return { ok: false, outcome: 'requeue', pr: opts.pr, head: meta.head, ghCalls: 0, ghCommands,
-        reason: 'HOLD main advanced after train verification. Rebuild on the new tip.' };
-    }
     if (guardMain !== meta.mainSha) {
       const names = (args: string[]) => { const r = git(opts.repo, args, opts.timeoutMs ?? 60_000); return r.ok ? r.stdout.split('\n').map(l => l.trim()).filter(Boolean) : null; };
       // --no-renames: a rename is its old ⊕ new path (main touching the old path of a file the PR renamed is a move on its files)
@@ -387,11 +384,14 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
     if (moved === null || moved.length) {
       const files = moved ?? [];
       const visit = opts.visit ?? 1; const max = opts.reguardMax ?? 0;
-      const spent = visit > max;
+      // TRAIN-MAIN-MOVED-ELSEWHERE (12-24 #53474: GREEN 07:22:00, put back at the merge 07:27:04 since main had moved at all; the hand line, a few lines
+      // up, asked where). A PR of the train merges too when main moved on none of its files. When it did, the train measures it again, not these guards.
+      const spent = !!opts.fromTrain || visit > max;
       return {
         ok: false, outcome: spent ? 'requeue' : 'reguard', pr: opts.pr, head: meta.head, movedFiles: files,
         reason: moved === null
           ? `HOLD main ${guardMain.slice(0, 12)}..${meta.mainSha.slice(0, 12)} unreadable — requeue`
+          : opts.fromTrain ? `HOLD main advanced on this PR's files after train verification (${files.slice(0, 5).join(' ')}). Rebuild on the new tip.`
           : spent ? `HOLD reguard limit ${max} — main kept moving on this PR's files (${files.slice(0, 5).join(' ')})`
             : `REGUARD main ${guardMain.slice(0, 12)}→${meta.mainSha.slice(0, 12)} moved on ${files.length} file(s) of this PR (${files.slice(0, 5).join(' ')}) — guards again (${visit}/${max})`,
         ghCalls: 0, ghCommands,
@@ -593,7 +593,7 @@ export function landReguardMax(repoRoot = join(import.meta.dir, '..', '..')): nu
     const { parseLandTrainPolicy } = require('../land-graph/train/plan.js') as typeof import('../land-graph/train/plan.js');
     const { parse } = require('yaml') as typeof import('yaml');
     const policy = parseLandTrainPolicy(readFileSync(join(repoRoot, 'graphs', 'policies', 'land-train.yaml'), 'utf8')).land?.reguardMax ?? 0;
-    const g = parse(readFileSync(join(repoRoot, 'graphs', 'ops', 'direct-land.yaml'), 'utf8')) as { ops?: { rights?: { nodes?: Record<string, unknown> } }; nodes?: Array<{ node_id: string; max_visits?: number }> };
+    const g = readGraphFile(join(repoRoot, 'graphs', 'ops', 'direct-land.yaml')) as { ops?: { rights?: { nodes?: Record<string, unknown> } }; nodes?: Array<{ node_id: string; max_visits?: number }> };
     const mergeNode = Object.keys(g.ops?.rights?.nodes ?? {})[0];
     const visits = g.nodes?.find(n => n.node_id === mergeNode)?.max_visits ?? 1;
     return Math.max(0, Math.min(policy, visits - 1));

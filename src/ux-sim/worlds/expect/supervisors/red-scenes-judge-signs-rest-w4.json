@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-JUDGE-SIGNS-REST-W4": {
+      "expect": "green",
+      "greenSince": "RED-SCENES-JUDGE-SIGNS-REST-W4",
+      "reason": "A newly scaffolded scene ships its matching expect row, while judge row review remains intact."
+    }
+  }
+}

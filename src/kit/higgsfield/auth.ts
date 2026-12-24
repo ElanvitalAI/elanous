@@ -122,6 +122,19 @@ export class HiggsfieldAuth {
     }
   }
 
+  /** Query this model's price without submitting a generation job. */
+  async estimate(operation: 'image' | 'video', input: Record<string, unknown>): Promise<number | null> {
+    if (this.mode !== 'api-key') return null;
+    try {
+      const path = this.policy[operation].path;
+      const result = await this.#json(await this.#credential(), `/estimate${path}`, input);
+      const value = result.usd;
+      if (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/.test(value)) return null;
+      const price = Number(value);
+      return Number.isFinite(price) && price > 0 ? price : null;
+    } catch { return null; }
+  }
+
   #checkFailure(error: unknown): CheckResult {
     const reason = failureReason(error);
     if (reason === 'cli-install-required') return { ok: false, reason, installCommand: this.policy.cli.installCommand };

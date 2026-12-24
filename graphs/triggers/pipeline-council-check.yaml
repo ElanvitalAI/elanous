@@ -3,7 +3,7 @@
 graph_id: pipeline-council-check
 version: 1
 supervisors:
-  - { ref: 'loop:tc-super-agent@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:tc-super-agent@2', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: TC 파이프라인 회의 확인 — 조치 20분 뒤 결과
   managed_by: trigger-registry

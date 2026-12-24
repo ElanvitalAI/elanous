@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPEN-PR-FILES-CACHE-RETIRE": {
+      "expect": "green",
+      "reason": "The repository shadow does not read the retired cache and repair fixtures have generic names; HQ is not measured.",
+      "greenSince": "2026-12-24 OPEN-PR-FILES-CACHE-RETIRE"
+    }
+  }
+}

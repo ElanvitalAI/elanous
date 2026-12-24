@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { decide, type Focused, type Receipt } from '../land-graph/land-graph.js';
 import { pickSameHeadReceipt, preferReadableRed } from './land-graph-cli.js';
 
@@ -7,6 +7,8 @@ import { pickSameHeadReceipt, preferReadableRed } from './land-graph-cli.js';
 const rc = (host: string) => ({ dir: `/seat/RES/evidence/PREGATE-GREEN/42127-85a7473c1719-${host}`, host, head: '85a7473c1719fabfdf00d19a43e7c0bb573db96c' } as unknown as Receipt);
 const MSB1 = rc('msb1');
 const GCP3 = rc('gcp3');
+const environment = { ...process.env };
+afterEach(() => { process.env = { ...environment }; });
 const reads = (ok: Record<string, Focused>) => (r: Receipt): Focused => ok[r.host] ?? 'unreadable';
 const never = (): Focused => { throw new Error('host must not be asked'); };
 
@@ -48,6 +50,11 @@ describe('a newer readable RED of the same head beats a GREEN stranded on a down
   test('newer focused RED wins only when its raw is readable', () => {
     expect(preferReadableRed(green, [redFocused], { readable: readableOn(['cloud-c']), at }).host).toBe('cloud-c');
     expect(preferReadableRed(green, [redFocused], { readable: readableOn([]), at }).host).toBe('office-a');
+  });
+  test('newer merge failure wins over an unreadable green without fetching focused output', () => {
+    const conflict = { ...redTsc, red: { failed: [{ name: 'merge-main', exit: 1 }], failure: 'merge-main' } } as Receipt;
+    expect(preferReadableRed(green, [conflict], { readable: () => false, at }).host).toBe('cloud-b');
+    expect(preferReadableRed(green, [conflict], { readable: r => r.host === 'office-a', at }).host).toBe('office-a');
   });
   test('AUTOPSY-LAND-NO-FOCUSED-STAGE: a newer no-focused-stage RED wins over a GREEN stranded on a down host', () => {
     const redStage = { ...redTsc, dir: '/r/42086-5d2c850c3ebc-cloud-e', host: 'cloud-e', red: { failed: [{ name: 'no-focused-stage', exit: 1 }], failure: 'no-focused-stage' } } as Receipt;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-RTCU-VOICE-WAKE-WORD-AMBIENT": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A non-addressed final transcript leaves standby unchanged and submits no tool call."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HELD-CHECK-IS-NOT-NEED": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "54 of 55 checks of pull requests with a land hold ask for no server; released, asked by hand or landed, they do."
+    }
+  }
+}

@@ -4,16 +4,18 @@
 // what this file describes, and tests / the sim scene read the same description without a display.
 
 import policyPack from '../../../../graphs/policies/booth-studio.yaml';
+import { formPanels, formPolicy, isBoothForm, shapeBooth, type BoothForm } from './booth-forms.js';
 import { atelierProduct, type AtelierLocale, type AtelierProduct } from './atelier-product.js';
 import { boothStrings } from './booth-strings.js';
 
-export type PanelKind = 'back' | 'left' | 'right' | 'fascia' | 'counter';
+export type PanelKind = 'back' | 'left' | 'right' | 'fascia' | 'counter' | 'floor' | 'central-front' | 'central-back' | 'sign';
 export type Vec3 = readonly [number, number, number];
 
 export interface BoothDims {
   readonly widthM: number;
   readonly depthM: number;
   readonly heightM: number;
+  readonly form?: BoothForm;
 }
 
 export interface BoothStudioPolicy {
@@ -227,6 +229,7 @@ export interface PanelGeometry {
   readonly size: readonly [number, number];
   /** Rotation about +y, radians — the picture faces +z after this rotation. */
   readonly rotationY: number;
+  readonly rotationX?: number;
 }
 
 /** Solid parts drawn plain (walls behind the pictures, floor, counter body). */
@@ -266,7 +269,7 @@ export function boothScene(dims: BoothDims, policy: BoothStudioPolicy = boothStu
     { id: 'fascia-board', center: [0, h - fh / 2, d / 2 - t / 2], size: [w - 2 * t, fh, t], color: 'wall' },
     { id: 'counter-body', center: [cx, ch / 2, cz], size: [cw, ch, cd], color: 'counter' },
   ];
-  const place = (kind: PanelKind): Omit<PanelGeometry, 'id' | 'label' | 'kind'> => {
+  const place = (kind: Exclude<PanelKind, 'floor' | 'central-front' | 'central-back' | 'sign'>): Omit<PanelGeometry, 'id' | 'label' | 'kind'> => {
     switch (kind) {
       case 'back': return { center: [0, h / 2, -d / 2 + t + PANEL_OFFSET_M], size: [w - 2 * t, h], rotationY: 0 };
       case 'left': return { center: [-w / 2 + t + PANEL_OFFSET_M, h / 2, t / 2], size: [d - t, h], rotationY: Math.PI / 2 };
@@ -275,8 +278,8 @@ export function boothScene(dims: BoothDims, policy: BoothStudioPolicy = boothStu
       case 'counter': return { center: [cx, ch / 2, cz + cd / 2 + PANEL_OFFSET_M], size: [cw, ch], rotationY: 0 };
     }
   };
-  const panels = policy.panels.map((p) => ({ id: p.id, label: p.label, kind: p.kind, ...place(p.kind) }));
-  return { dims, parts, panels };
+  const panels = policy.panels.filter((p) => PANEL_KINDS.includes(p.kind)).map((p) => ({ id: p.id, label: p.label, kind: p.kind, ...place(p.kind as Exclude<PanelKind, 'floor' | 'central-front' | 'central-back' | 'sign'>) }));
+  return shapeBooth({ dims, parts, panels }, dims.form ?? 'row', policy);
 }
 
 // ── Studio state ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -301,6 +304,8 @@ export interface StudioState {
   readonly assets: readonly StudioAsset[];
   readonly panels: Readonly<Record<string, PanelAssignment>>;
   readonly selectedPanel: string | null;
+  /** What was on the walls the present booth form does not have. It comes back with the wall. */
+  readonly away?: Readonly<Record<string, PanelAssignment>>;
   /** One English line for the status bar ⊕ the same line as string-table keys (booth-strings.ts) so the page can show it
    *  in the person's language. `error` keeps everything else as it was. */
   readonly status: { readonly level: 'info' | 'error'; readonly text: string; readonly msgs?: readonly StatusMsg[] };
@@ -317,13 +322,14 @@ export type StudioAction =
   | { readonly type: 'assign'; readonly panelId: string; readonly assetId: string }
   | { readonly type: 'clear-panel'; readonly panelId: string }
   | { readonly type: 'set-fit'; readonly panelId: string; readonly fit: PanelFit }
+  | { readonly type: 'set-form'; readonly form: BoothForm }
   | { readonly type: 'set-dims'; readonly input: { widthM: number; depthM: number; heightM: number } }
   | { readonly type: 'error'; readonly text: string; readonly msg?: StatusMsg }
   | { readonly type: 'info'; readonly text: string; readonly msg?: StatusMsg };
 
 export function initialStudioState(policy: BoothStudioPolicy = boothStudioPolicy()): StudioState {
   const panels: Record<string, PanelAssignment> = {};
-  for (const p of policy.panels) panels[p.id] = { assetId: null, fit: 'cover' };
+  for (const p of formPanels('row')) panels[p.id] = { assetId: null, fit: 'cover' };
   const d = defaultDims(policy);
   return { dims: d, assets: [], panels, selectedPanel: null, status: { level: 'info', text: `Booth ${d.widthM} × ${d.depthM} m · wall ${d.heightM} m. Add pictures on the left, then drop one on a wall.`, msgs: [{ key: 'status.initial', vars: { w: d.widthM, d: d.depthM, h: d.heightM } }] } };
 }
@@ -344,7 +350,8 @@ export function studioReducer(state: StudioState, action: StudioAction, policy: 
       if (!asset) return err('That picture is not in the list', { key: 'status.missingPicture' });
       const panels: Record<string, PanelAssignment> = {};
       for (const [id, p] of Object.entries(state.panels)) panels[id] = p.assetId === action.assetId ? { ...p, assetId: null } : p;
-      return info({ assets: state.assets.filter((a) => a.id !== action.assetId), panels }, `Removed ${asset.name}`, [{ key: 'status.removed', vars: { name: asset.name } }]);
+      const away = state.away && Object.fromEntries(Object.entries(state.away).filter(([, p]) => p.assetId !== action.assetId));
+      return info({ assets: state.assets.filter((a) => a.id !== action.assetId), panels, ...(away ? { away } : {}) }, `Removed ${asset.name}`, [{ key: 'status.removed', vars: { name: asset.name } }]);
     }
     case 'select-panel':
       if (action.panelId !== null && !hasPanel(action.panelId)) return err(`No panel ${action.panelId}`, { key: 'status.noPanel', vars: { panel: action.panelId } });
@@ -363,8 +370,21 @@ export function studioReducer(state: StudioState, action: StudioAction, policy: 
       if (!hasPanel(action.panelId)) return err(`No panel ${action.panelId}`, { key: 'status.noPanel', vars: { panel: action.panelId } });
       return info({ panels: { ...state.panels, [action.panelId]: { ...state.panels[action.panelId]!, fit: action.fit } } }, `${labelOf(policy, action.panelId)}: ${action.fit === 'cover' ? 'fill the panel' : 'show the whole picture'}`,
         [{ key: action.fit === 'cover' ? 'status.fitFill' : 'status.fitWhole', vars: { panel: action.panelId } }]);
+    case 'set-form': {
+      if (!isBoothForm(action.form)) return err('That booth form is not available', { key: 'forms.invalid' });
+      const ids = formPanels(action.form).map(p => p.id);
+      const removed = Object.entries(state.panels).filter(([id, p]) => !ids.includes(id) && p.assetId).map(([id]) => id);
+      const panels: Record<string, PanelAssignment> = {};
+      const known = { ...state.away, ...state.panels };
+      for (const id of ids) panels[id] = known[id] ?? { assetId: null, fit: 'cover' };
+      const away = Object.fromEntries(Object.entries(known).filter(([id, p]) => !ids.includes(id) && p.assetId));
+      const text = removed.length ? `Removed pictures from: ${removed.join(', ')}` : 'Booth form changed';
+      return info({ dims: { ...state.dims, form: action.form }, panels, away, selectedPanel: state.selectedPanel && ids.includes(state.selectedPanel) ? state.selectedPanel : null }, text, [{ key: removed.length ? 'forms.removed' : 'forms.changed', vars: { panels: removed.join(', ') } }]);
+    }
     case 'set-dims': {
-      const { dims, notes, noteMsgs } = clampDims(action.input, policy);
+      const result = clampDims(action.input, policy);
+      const { notes, noteMsgs } = result;
+      const dims = state.dims.form ? { ...result.dims, form: state.dims.form } : result.dims;
       return info({ dims }, notes.length > 0 ? notes.join(' · ') : `Booth ${dims.widthM} × ${dims.depthM} m · wall ${dims.heightM} m`,
         noteMsgs.length > 0 ? noteMsgs : [{ key: 'status.size', vars: { w: dims.widthM, d: dims.depthM, h: dims.heightM } }]);
     }
@@ -426,9 +446,9 @@ function boothBounds(scene: BoothScene): { min: Vec3; max: Vec3 } {
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   const parts = [
     ...scene.parts,
-    ...scene.panels.map(({ center, size, rotationY }) => ({
+    ...scene.panels.map(({ center, size, rotationY, rotationX }) => ({
       center,
-      size: [size[0] * Math.abs(Math.cos(rotationY)), size[1], size[0] * Math.abs(Math.sin(rotationY))] as Vec3,
+      size: rotationX ? [size[0], 0, size[1]] as Vec3 : [size[0] * Math.abs(Math.cos(rotationY)), size[1], size[0] * Math.abs(Math.sin(rotationY))] as Vec3,
     })),
   ];
   for (const { center, size } of parts) {
@@ -453,6 +473,8 @@ export function cameraPreset(
   dims: BoothDims,
   policy: BoothStudioPolicy = boothStudioPolicy(),
   aspect = policy.export.widthPx / policy.export.heightPx,
+  azimuthCap = Number.POSITIVE_INFINITY,
+  elevationCap = Number.POSITIVE_INFINITY,
 ): BoothCamera {
   if (!Number.isFinite(aspect) || aspect <= 0) throw new Error('Booth camera aspect must be positive and finite');
   const { min, max } = boothBounds(boothScene(dims, policy));
@@ -460,15 +482,17 @@ export function cameraPreset(
   const preset = policy.camera.presets[name];
   let azimuth = radians(preset.azimuthDeg);
   let elevation = radians(preset.elevationDeg);
-  if (name === 'corner') {
+  if (name === 'corner' && (!dims.form || dims.form === 'row')) {
     // Keep the sightline to the back panel inside the opening, including on narrow, deep booths.
     const clearance = dims.widthM / 2 - policy.booth.wallThicknessM - PANEL_OFFSET_M - Math.abs(target[0]);
     const openingAngle = Math.atan2(Math.max(0, clearance), dims.depthM);
-    azimuth = Math.max(-openingAngle, Math.min(openingAngle, azimuth));
+    const limit = Math.min(openingAngle, azimuthCap);
+    azimuth = Math.max(-limit, Math.min(limit, azimuth));
 
     const fasciaHeight = Math.min(policy.booth.fasciaHeightM, dims.heightM / 4);
     const headroom = dims.heightM / 2 - fasciaHeight - PANEL_OFFSET_M;
-    elevation = Math.min(elevation, Math.atan2(headroom * Math.cos(azimuth), dims.depthM));
+    // A low booth keeps this view: from any lower, the counter would hide the middle of the back wall.
+    elevation = Math.min(elevation, dims.heightM / 2 > policy.booth.counter.heightM ? elevationCap : Math.atan2(headroom * Math.cos(azimuth), dims.depthM));
   }
   const sinAz = Math.sin(azimuth), cosAz = Math.cos(azimuth);
   const sinEl = Math.sin(elevation), cosEl = Math.cos(elevation);
@@ -491,8 +515,19 @@ export function cameraPreset(
       }
     }
   }
-  if (name === 'corner') {
+  if (name === 'corner' && (!dims.form || dims.form === 'row')) {
     distance = Math.max(distance, (dims.depthM / 2 + PANEL_OFFSET_M - target[2]) / back[2]);
+    // The whole back wall stays in sight: a camera beside the side wall would lose its last letters behind that wall.
+    const inner = dims.widthM / 2 - policy.booth.wallThicknessM;
+    const beside = Math.abs(target[0] + back[0] * distance);
+    if (beside > inner + 1e-6) return cameraPreset(name, dims, policy, aspect, Math.abs(azimuth) * Math.max(0.5, (inner / beside) * 0.995), elevationCap);
+    // From above the lower edge of the name board, the board covers the words high on the back wall. A booth so low that
+    // the counter would then hide the middle of that wall keeps the higher view.
+    const boardBottom = dims.heightM - Math.min(policy.booth.fasciaHeightM, dims.heightM / 4) - PANEL_OFFSET_M;
+    if (dims.heightM / 2 > policy.booth.counter.heightM && target[1] + back[1] * distance > boardBottom + 1e-6) {
+      const level = Math.asin(Math.max(0, Math.min(1, (boardBottom - target[1]) / distance)));
+      return cameraPreset(name, dims, policy, aspect, azimuthCap, Math.min(level, elevation * 0.995));
+    }
   }
   return {
     position: [target[0] + back[0] * distance, target[1] + back[1] * distance, target[2] + back[2] * distance],
@@ -535,6 +570,18 @@ export function constrainOrbit(
   dims: BoothDims,
   policy: BoothStudioPolicy,
 ): { position: Vec3; target: Vec3 } {
+  if (dims.form === 'island') {
+    const bounded = clampOrbitTarget(target, dims, policy);
+    if (cameraPosition[1] > dims.heightM + formPolicy.island.tower_height_extra_m) return { position: cameraPosition, target: bounded };
+    const x = cameraPosition[0] - bounded[0], z = cameraPosition[2] - bounded[2];
+    const distance = Math.hypot(x, z);
+    const dx = distance ? x / distance : 0, dz = distance ? z / distance : 1;
+    const clearance = formPolicy.island.camera_clearance_m;
+    const limitX = dx > 0 ? (dims.widthM / 2 + clearance - bounded[0]) / dx : dx < 0 ? (-dims.widthM / 2 - clearance - bounded[0]) / dx : Infinity;
+    const limitZ = dz > 0 ? (dims.depthM / 2 + clearance - bounded[2]) / dz : dz < 0 ? (-dims.depthM / 2 - clearance - bounded[2]) / dz : Infinity;
+    const radius = Math.max(distance, Math.min(limitX, limitZ));
+    return { position: [bounded[0] + dx * radius, cameraPosition[1], bounded[2] + dz * radius], target: bounded };
+  }
   const offsetX = cameraPosition[0] - target[0];
   const offsetZ = cameraPosition[2] - target[2];
   const boundedTarget = clampOrbitTarget(target, dims, policy);

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-CHECKOUT-ONE-AT-A-TIME-PROOF
+    module: src/ux-sim/sim-world/fleet/goal-checkout-one-at-a-time-proof.ts

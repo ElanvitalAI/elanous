@@ -95,6 +95,41 @@ async function bodyHistory(ctx: SimWorldScenarioContext) {
   }
 }
 
+async function sealedBodyParts(ctx: SimWorldScenarioContext) {
+  const base = loadElanImplementPolicy();
+  const actor = base.actors[0]!;
+  const now = new Date('2026-12-21T00:00:00Z');
+  const bodies = ['poor', 'unknown', 'rich'].map(id => ({ id, door: 'main-thread' as const, lineage: id, kinds: ['repair' as const], stallMin: 1 }));
+  const choose = async (label: string, tier: string[], outcomes: Record<string, boolean[]>) => {
+    const root = join(ctx.universeRoot, 'sealed', label);
+    const home = implementHome(root, actor);
+    mkdirSync(home, { recursive: true });
+    const history = Object.entries(outcomes).flatMap(([body, rs]) => rs.map(ok => ({ at: now.toISOString(), do: ok ? 'harvest' : 'giveup', body })));
+    writeFileSync(join(home, 'ledger.jsonl'), history.map(r => JSON.stringify(r)).join('\n') + '\n');
+    const cell = `${base.cellPrefix}1`;
+    const policy = { ...base, bodies, order: { ...base.order, repair: [tier] }, successPrior: 0.5 };
+    const port: BodyDoorPort = { async start() { return { run: 'fixture-run' }; }, async observe() { return { state: 'working' }; }, async stop() {} };
+    const world: ElanImplementWorld = { now: () => now, board: () => ({ version: 'fixture', cells: [{ id: cell, status: 'yellow', updatedAt: new Date(now.getTime() - (base.unpulledMin + 1) * 60_000).toISOString() }] }),
+      openPrs: () => new Map([[1, { number: 1, head: 'a'.repeat(40), branch: 'fixture' }]]), commitsSince: () => 0,
+      weights: () => ({}), doors: { 'main-thread': port, 'harness-child': port, subagent: port } };
+    const tick = await runElanImplementTick(root, actor, world, policy);
+    const rows = readFileSync(join(home, 'ledger.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+    return { status: tick.status, body: tick.state.leases[0]?.body ?? null, rows: rows.filter(r => r.do === 'lease' && r.cell === cell) };
+  };
+  const cases = [
+    { part: 'E1.1', event: () => choose('unknown-over-zero', ['poor', 'unknown'], { poor: [false] }), expect: 'unknown' },
+    { part: 'E1.1', event: () => choose('one-over-unknown', ['unknown', 'rich'], { rich: [true] }), expect: 'rich' },
+  ];
+  const failed: string[] = [];
+  for (const c of cases) {
+    try {
+      const got = await c.event();
+      if (got.status !== 'ok' || got.body !== c.expect) failed.push(`${c.part} no-history candidate is treated as an extreme: expected ${c.expect}, observed ${JSON.stringify(got)}`);
+    } catch (e) { failed.push(`${c.part} no-history candidate selection failed: expected ${c.expect}, observed ${String(e)}`); }
+  }
+  if (failed.length) assert.fail(failed.join('\u2028'));
+}
+
 async function midrunCaptainHandoff(ctx: SimWorldScenarioContext) {
   const world = parse(readFileSync(join(import.meta.dir, 'union-scale-out.facts.yaml'), 'utf8')) as {
     startedAt: string; hosts: [string, string]; workers: { id: string; host: string }[];
@@ -248,7 +283,7 @@ const scenes: readonly SimWorldScenario[] = [
   },
   {
     id: 'M5-BODY-SUCCESS-RATE-WEIGHT', title: 'Recent history selects the successful body within its tier',
-    async run(ctx) { await bodyHistory(ctx); return { ok: true }; },
+    async run(ctx) { await sealedBodyParts(ctx); await bodyHistory(ctx); return { ok: true }; },
   },
 ];
 

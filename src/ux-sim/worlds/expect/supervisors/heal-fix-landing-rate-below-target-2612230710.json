@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-LANDING-RATE-BELOW-TARGET-2612230710": {
+      "expect": "green",
+      "reason": "Partial replay: 24/30m warning, isolated requeue and timed retries despite one unreadable PR; other hold kinds remain unproven.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

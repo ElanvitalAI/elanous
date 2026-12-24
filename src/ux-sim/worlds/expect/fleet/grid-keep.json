@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-CAPTAIN-KEEPS-AT-HQ": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "HQ has the commit of a piece before the piece is called green, so a server that goes away takes none with it."
+    }
+  }
+}

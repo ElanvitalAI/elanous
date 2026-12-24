@@ -79,12 +79,12 @@ describe('DEMO-1121-WEBCHAT-LONG-TEXT · ChatInput 수만 자 붙여넣기', () 
     await (async () => { tree = await mount(() => {}); })();
     try {
       await act(async () => { tree.root.findByType('textarea').props.onChange({ target: { value: LECTURE_NOTES } }); });
-      // composer 는 긴 값을 접는 fold 콘테이너와 «펼치기/접기» 레이블을 노출해야 한다.
+      // composer 는 긴 값을 접는 fold 콘테이너와 «fold/unfold» 레이블(기기 언어)을 노출해야 한다.
       const folds = tree.root.findAll((node) => typeof node.props?.['data-elanous-composer-fold'] === 'string');
       expect(folds.length).toBeGreaterThan(0);
       const labels = tree.root.findAll((node) => typeof node.props?.['data-elanous-composer-fold-label'] === 'string');
       expect(labels.length).toBeGreaterThan(0);
-      expect(labels.some((node) => node.children.join('').includes('펼치기') || node.children.join('').includes('접기'))).toBe(true);
+      expect(labels.some((node) => node.children.join('').includes('characters — unfold'))).toBe(true);
     } finally {
       await act(async () => { tree.unmount(); });
     }
@@ -102,8 +102,9 @@ describe('DEMO-1121-WEBCHAT-LONG-TEXT · ChatInput 수만 자 붙여넣기', () 
       // 제출 직후(응답 스트리밍 중) composer 는 aria-live 스트리밍 상태 라인을 표시해야 한다.
       const streaming = tree.root.findAll((node) =>
         typeof node.props?.['data-elanous-composer-streaming'] === 'string'
-        || (node.props?.['aria-live'] === 'polite' && node.children.join('').includes('스트리밍')));
+        || (node.props?.['aria-live'] === 'polite' && node.children.join('').includes('Writing the answer…')));
       expect(streaming.length).toBeGreaterThan(0);
+      expect(streaming.at(-1)!.children.join('')).toBe('Writing the answer…');
       resolveReply();
     } finally {
       resolveReply?.();

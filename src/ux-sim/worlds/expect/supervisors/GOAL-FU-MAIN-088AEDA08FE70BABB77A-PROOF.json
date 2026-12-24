@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-088AEDA08FE70BABB77A-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-088AEDA08FE70BABB77A",
+      "reason": "Reproduces the current replacement test and exercises a repeated recovery placement and synthetic open-PR harvest through conductor nodes."
+    }
+  }
+}

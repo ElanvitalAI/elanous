@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-53320-PROOF": {
+      "expect": "green",
+      "reason": "A rejected split is retried without occupying the completed host seat.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { assertNotMyInfoId, checkedProfilePayload, isMyInfoId, MY_INFO_PREFIX, myInfoPolicy, validProfile, withoutMyInfo } from '../../../browser-shared/my-info-policy.js';
 // NEXUS · FileBackend (Phase N-3.5 PR σ)
 //
 // Reads / writes `~/.elanous/secrets.json` (0o600). Implementation moved
@@ -66,7 +67,7 @@ export function needsDpapiBackup(): boolean {
   try {
     const snapshot = protectedSnapshot();
     if (!snapshot) return false;
-    try { return readFileSync(snapshot.path + '.member-backup', 'utf8') !== backupDigest(Object.entries(snapshot.secrets)); }
+    try { return readFileSync(snapshot.path + '.member-backup', 'utf8') !== backupDigest(Object.entries(snapshot.secrets).filter(([id]) => !isMyInfoId(id))); }
     catch { return true; }
   } catch { return false; }
 }
@@ -77,7 +78,7 @@ export function dpapiBackupSnapshot(include: (id: string) => boolean, failed: (i
   if (!snapshot) return;
   const { path, file, secrets } = snapshot;
   const adapter = activeDpapi();
-  const selected = Object.entries(secrets).filter(([id]) => include(id));
+  const selected = Object.entries(secrets).filter(([id]) => !isMyInfoId(id) && include(id));
   // Validate the file metadata and decrypt only exportable slots. Never upload a partial set.
   const metadata = { ...file, secrets: {} };
   parseSecretsFile(JSON.stringify(metadata), path, () => adapter);
@@ -292,7 +293,7 @@ function modifySecretsFile(change: (s: SecretsFile) => boolean, beforeDirectoryS
 
 export function createFileBackend(): SecretBackend & { syncReadable: SyncReadableBackend } {
   const syncReadable: SyncReadableBackend = {
-    getSync(id) { return readSecretsFile().secrets[id]; },
+    getSync(id) { assertNotMyInfoId(id); return readSecretsFile().secrets[id]; },
     listSync() { return Object.keys(readSecretsFile().secrets); },
   };
   return {
@@ -303,6 +304,7 @@ export function createFileBackend(): SecretBackend & { syncReadable: SyncReadabl
       modifySecretsFile(s => { s.secrets[id] = value; return true; });
     },
     async delete(id) {
+      assertNotMyInfoId(id);
       const remove = (): boolean => modifySecretsFile(s => {
         if (!Object.hasOwn(s.secrets, id)) return false;
         delete s.secrets[id];
@@ -332,7 +334,8 @@ const syncReadable = fileBackend.syncReadable;
 /** Convenience for callers that want the raw SecretsFile object (the
  *  pre-PR σ patten). Equivalent to fileBackend + manual file read. */
 export function readSecretsFileRaw(): SecretsFile {
-  return readSecretsFile();
+  const file = readSecretsFile();
+  return { ...file, secrets: withoutMyInfo(file.secrets), ...(file.secretGenerations ? { secretGenerations: withoutMyInfo(file.secretGenerations) } : {}) };
 }
 
 export function writeSecretsFileRaw(s: SecretsFile): void {
@@ -340,6 +343,7 @@ export function writeSecretsFileRaw(s: SecretsFile): void {
     || Array.isArray(s.secrets) || Object.values(s.secrets).some(value => typeof value !== 'string')) {
     throw new Error('invalid secrets file version or contents');
   }
+  for (const id of Object.keys(s.secrets)) assertNotMyInfoId(id);
   const path = secretsPath();
   mkdirSync(dirname(path), { recursive: true });
   const release = acquireLockSync(`${path}.lock`);
@@ -369,7 +373,8 @@ export function writeSecretsFileRaw(s: SecretsFile): void {
     }
     const nextAppSecrets = Object.fromEntries(Object.entries(s.secrets).filter(([id]) => isAppSecretId(id)));
     if (JSON.stringify(existingAppSecrets) !== JSON.stringify(nextAppSecrets)) throw new Error('ELANOUS_APP_SECRET_LEDGER_REQUIRED');
-    writeSecretsFile(s, undefined, true);
+    const privateSlots = Object.fromEntries(Object.entries(current).filter(([id]) => isMyInfoId(id)));
+    writeSecretsFile({ ...s, secrets: { ...s.secrets, ...privateSlots } }, undefined, true);
   } finally {
     release();
   }
@@ -401,6 +406,7 @@ export function importSecretsFileRaw(
   overwrite: boolean,
   expectedConflicts?: readonly string[],
 ): { imported: boolean; conflicts: string[]; changedSinceConfirmation: boolean } {
+  for (const id of Object.keys(secrets)) assertNotMyInfoId(id);
   if (Object.keys(secrets).some(isAppSecretId)) throw new Error('ELANOUS_APP_SECRET_LEDGER_REQUIRED');
   if (Object.keys(secrets).some((id) => id.startsWith('cred:'))) throw new Error('ELANOUS_CREDENTIAL_SLOT_IMPORT_UNSUPPORTED');
   return mergeImportedSecretsLocked(secrets, overwrite, expectedConflicts);
@@ -415,6 +421,7 @@ export function importStaticSecretsAndCredentialSlotsRaw(
   overwrite: boolean,
   expectedConflicts?: readonly string[],
 ): { imported: boolean; conflicts: string[]; changedSinceConfirmation: boolean } {
+  for (const id of Object.keys(secrets)) assertNotMyInfoId(id);
   if (Object.keys(secrets).some(isAppSecretId)) throw new Error('ELANOUS_APP_SECRET_LEDGER_REQUIRED');
   for (const [id, value] of Object.entries(secrets)) {
     if (!id.startsWith('cred:')) continue;
@@ -576,4 +583,126 @@ export async function revokeAppSecretValues(app: string, name?: string, testHook
     const revoked = recoveredCount + deleted;
     return { revoked, alreadyAbsent: targets.length === 0 && revoked === 0 };
   });
+}
+
+/** New kind in the existing vault file, sealed by the desktop app's OS key.
+ * The optional outer adapter handles an existing Windows DPAPI file without decrypting unrelated entries.
+ * Generic reads and exports exclude this namespace; only desktop main receives the unsealing capability.
+ */
+export function localMyInfoVault(storage: {
+  isEncryptionAvailable(): boolean;
+  getSelectedStorageBackend?(): string;
+  encryptString(value: string): Buffer;
+  decryptString(value: Buffer): string;
+}, outer?: WritableDpapi) {
+  const path = secretsPath();
+  function ready() {
+    if (!storage.isEncryptionAvailable() || storage.getSelectedStorageBackend?.() === 'basic_text') throw Error('My details vault is locked or unavailable.');
+  }
+  function ref(profile: string) {
+    if (!validProfile(profile)) throw Error('This vault keeps contact and company details only.');
+    return MY_INFO_PREFIX + profile;
+  }
+  function snapshot() {
+    ready();
+    if (!existsSync(path)) {
+      if (existsSync(path + '.bak')) throw Error('My details vault is locked or unavailable.');
+      return { raw: undefined, file: defaultSecrets() as SecretsFile & { protection?: string } };
+    }
+    const raw = readFileSync(path, 'utf8');
+    const file = JSON.parse(raw) as SecretsFile & { protection?: string };
+    if (file?.version !== SECRETS_VERSION || !file.secrets || typeof file.secrets !== 'object' || Array.isArray(file.secrets)
+      || Object.values(file.secrets).some(v => typeof v !== 'string') || (file.protection !== undefined && file.protection !== DPAPI_FORMAT)) throw Error('My details vault is locked or unavailable.');
+    return { raw, file };
+  }
+  async function verify(raw: string | undefined, file: SecretsFile & { protection?: string }, id: string) {
+    if (file.protection === DPAPI_FORMAT) {
+      if (!outer?.available() || !raw) throw Error('My details vault is locked or unavailable.');
+      await parseSecretRef(raw, path, Object.hasOwn(file.secrets, id) ? id : Object.keys(file.secrets)[0] ?? id, () => outer);
+    }
+  }
+  async function read(profile: string) {
+    const id = ref(profile), { raw, file } = snapshot();
+    await verify(raw, file, id);
+    const sealed = file.protection === DPAPI_FORMAT && raw ? await parseSecretRef(raw, path, id, () => outer) : file.secrets[id];
+    if (sealed === undefined) return;
+    if (!sealed.startsWith('desktop-local:v1:')) throw Error('My details vault is locked or unavailable.');
+    const envelope = JSON.parse(sealed.slice('desktop-local:v1:'.length)) as { cipher: string };
+    if (typeof envelope.cipher !== 'string') throw Error('My details vault is locked or unavailable.');
+    return checkedProfilePayload(storage.decryptString(Buffer.from(envelope.cipher, 'base64')));
+  }
+  async function change(profile: string, value?: string) {
+    const id = ref(profile);
+    // Validate before encryption or disk mutation, including callers bypassing the settings service.
+    const checked = value === undefined ? undefined : checkedProfilePayload(value);
+    const { raw, file } = snapshot();
+    await verify(raw, file, id);
+    // A first write on Windows must remain compatible with the existing protected browser-field vault.
+    if (raw === undefined && outer) {
+      if (!outer.available()) throw Error('My details vault is locked or unavailable.');
+      file.protection = DPAPI_FORMAT;
+    }
+    if (checked === undefined) delete file.secrets[id];
+    else {
+      if (!Object.hasOwn(file.secrets, id) && Object.keys(file.secrets).filter(isMyInfoId).length >= myInfoPolicy.limits.profiles) throw Error('This vault keeps contact and company details only.');
+      const cipher = storage.encryptString(checked);
+      if (!cipher.length) throw Error('My details vault is locked or unavailable.');
+      const fields = Object.keys((JSON.parse(checked) as { fields: Record<string, string> }).fields);
+      let sealed = 'desktop-local:v1:' + JSON.stringify({ cipher: cipher.toString('base64'), fields });
+      if (file.protection === DPAPI_FORMAT) sealed = DPAPI_FORMAT + ':' + Buffer.from(await outer!.protect(Buffer.from(JSON.stringify(sealed)))).toString('base64');
+      file.secrets[id] = sealed;
+    }
+    mkdirSync(dirname(path), { recursive: true });
+    const release = acquireLockSync(path + '.lock');
+    try {
+      if (snapshot().raw !== raw) throw Error('My details vault changed; try again.');
+      const backup = recoveryCopy(file);
+      commitSecrets(path, JSON.stringify(file, null, 2), raw === undefined ? undefined : path, backup);
+    } finally { release(); }
+  }
+  /** The recovery copy keeps the step before of every other secret; only this kind follows the present file, so that a deleted detail is gone there too. */
+  function recoveryCopy(file: SecretsFile & { protection?: string }): string {
+    const mine = Object.fromEntries(Object.entries(file.secrets).filter(([id]) => isMyInfoId(id)));
+    const fresh = () => JSON.stringify({ ...file, secrets: restorableSecrets(file.secrets) });
+    if (!existsSync(path + '.bak')) return fresh();
+    let old: SecretsFile & { protection?: string };
+    try { old = JSON.parse(readFileSync(path + '.bak', 'utf8')) as typeof old; } catch { return fresh(); }
+    // A copy of another shape (made before the file was protected, or a sealed unreadable one) cannot hold this kind: keep it as it is.
+    if (!old?.secrets || typeof old.secrets !== 'object' || old.protection !== file.protection) return JSON.stringify(old);
+    return JSON.stringify({ ...old, secrets: { ...withoutMyInfo(old.secrets), ...mine } });
+  }
+  // Redact every OS/file failure before it reaches an error reporter. Refusals carry only a fixed sentence.
+  async function guarded<T>(run: () => T | Promise<T>): Promise<T> {
+    try { return await run(); }
+    catch (e) { throw Error(e instanceof Error && e.message === 'This vault keeps contact and company details only.' ? e.message : 'My details vault is locked or unavailable.'); }
+  }
+  return {
+    read: (profile: string) => guarded(() => read(profile)),
+    write: (profile: string, value: string) => guarded(() => change(profile, value)),
+    remove: (profile: string) => guarded(() => change(profile)),
+    list: () => guarded(async () => {
+      const { raw, file } = snapshot();
+      await verify(raw, file, MY_INFO_PREFIX + 'personal');
+      return Object.keys(file.secrets).filter(isMyInfoId).map(id => id.slice(MY_INFO_PREFIX.length));
+    }),
+  };
+}
+
+/** Bun/CLI metadata only: local even when the selected credential backend is a cloud service.
+ * This opens the outer file envelope, never the desktop app's sealed profile.
+ */
+export function localMyInfoPresence(profile: string): { name: string; exists: boolean; fields: Record<string, boolean> } {
+  try {
+    if (!validProfile(profile)) throw Error('invalid profile');
+    const id = MY_INFO_PREFIX + profile;
+    const sealed = readSecretsFile().secrets[id];
+    let present: string[] = [];
+    if (sealed !== undefined) {
+      if (!sealed.startsWith('desktop-local:v1:')) throw Error('invalid envelope');
+      const parsed = JSON.parse(sealed.slice('desktop-local:v1:'.length)) as { fields: unknown };
+      if (!Array.isArray(parsed.fields) || !parsed.fields.every(f => typeof f === 'string' && Object.hasOwn(myInfoPolicy.fields, f))) throw Error('invalid metadata');
+      present = parsed.fields;
+    }
+    return { name: id, exists: sealed !== undefined, fields: Object.fromEntries(Object.keys(myInfoPolicy.fields).map(f => [f, present.includes(f)])) };
+  } catch { throw Error('My details vault is locked or unavailable.'); }
 }

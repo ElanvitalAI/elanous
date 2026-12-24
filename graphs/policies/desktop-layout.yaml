@@ -15,7 +15,8 @@ cells:
   # What a cell can be. Every kind gets the same header · close · maximise · move · resize.
   # app = an app run from the Apps screen (one app, one cell · DESKTOP-APPS-FIND-RUN).
   # canvas = the Weave canvas cell: Elan cards from agent.yaml through the one canvas view adapter (CANVAS-VIEW-ADAPTER).
-  kinds: [chat, terminal, browser, files, app, canvas]
+  # screen = a screen of the menu tree (Design, Settings, Automations …) opened beside the chat (CHAT-OPENS-EVERY-SCREEN).
+  kinds: [chat, terminal, browser, files, app, canvas, screen]
   # The layout of a project that never had one: one chat cell (the picker offers the rest).
   default_cells: [chat]
   # At most this many cells per project (the picker greys out «New cell» at the limit).
@@ -62,7 +63,7 @@ grid:
   max_rows: 2
 # Who keeps a mini preview (and a grid slot) first when there is no room for every cell: the focus cell is always kept,
 # then these, in order. Folded cells stay in the strip as one line; a folded chat keeps a one-line input.
-collapse_priority: [attention, terminal, chat, app, canvas, browser, files]
+collapse_priority: [attention, terminal, chat, screen, app, canvas, browser, files]
 
 # DESKTOP-LAYOUT-CONTRACT — the layout promised by each desktop mode.
 layout_contract:

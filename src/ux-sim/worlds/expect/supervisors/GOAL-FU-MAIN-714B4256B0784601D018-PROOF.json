@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-714B4256B0784601D018-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Run the recorded file and the actual named mail test, then exercise failed-capsule retry and synthetic open-PR harvest through real conductor nodes."
+    }
+  }
+}

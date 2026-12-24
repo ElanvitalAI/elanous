@@ -10,12 +10,9 @@
  * instead of a hard-coded wall clock. The live rail probe persists the start of an outage; a missing source = the fact is undefined (never guessed).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { askedCommit, inspectLanding, landingFacts, mainHead, type Landing } from './rail-landing.js';
-import { landingPolicy } from './rail-landing-policy.js';
+import type { Landing } from './rail-landing.js';
 import { withFileLockSync } from '../storage/file-lock.js';
-import { currentInstallInfo } from '../version/install-info.js';
 import { dirname, join } from 'node:path';
-import { dueReleaseCutEvents, hasReleaseRunForEvent } from '../release-loop/release-schedule.js';
 
 export type Facts = Record<string, string | number | boolean | null | undefined>;
 
@@ -61,6 +58,7 @@ function rehearsalState(dir: string, version: string, scheduledAt?: string): str
 /** Independent schedule evidence: never substitute another version's graph run. */
 export function absentCutScheduleFacts(stateRoot: string, now: Date): Facts {
   if (!existsSync(join(stateRoot, 'release', 'features.sqlite'))) return {};
+  const { dueReleaseCutEvents, hasReleaseRunForEvent } = require('../release-loop/release-schedule.js') as typeof import('../release-loop/release-schedule.js');
   const due = dueReleaseCutEvents(now.toISOString(), stateRoot)
     .filter(event => !existsSync(join(stateRoot, 'release-graph', event.version, 'state.json'))
       && !hasReleaseRunForEvent(stateRoot, event.id))
@@ -118,7 +116,7 @@ export function railFacts(i: RailFactInputs, now = new Date(), root?: string): F
   const same = known && (main!.startsWith(inst!) || inst!.startsWith(main!)); // installed may be a short (7+) sha
   return {
     'rail.factsUnknown': !!inst && !main,
-    ...(known && i.landing ? landingFacts(i.landing, now, root, i.lastRailAt) : {}),
+    ...(known && i.landing ? (require('./rail-landing.js') as typeof import('./rail-landing.js')).landingFacts(i.landing, now, root, i.lastRailAt) : {}),
     'rail.installedSha': inst,
     'rail.mainSha': main,
     'rail.mainAhead': known ? !same : undefined,
@@ -127,7 +125,8 @@ export function railFacts(i: RailFactInputs, now = new Date(), root?: string): F
 }
 
 /** Live rail inputs: installed commit + time from the current install, main from the canonical bare repo next to seat-state. Unreadable → unknown side. */
-export function liveRailInputs(seatState: string, info = currentInstallInfo(), stateRoot?: string, now?: Date): RailFactInputs {
+export function liveRailInputs(seatState: string, info = (require('../version/install-info.js') as typeof import('../version/install-info.js')).currentInstallInfo(), stateRoot?: string, now?: Date): RailFactInputs {
+  const { askedCommit, inspectLanding, mainHead } = require('./rail-landing.js') as typeof import('./rail-landing.js');
   const out: RailFactInputs = { installedSha: info.commit, lastRailAt: info.installedAt };
   try {
     const repo = join(dirname(seatState), 'repo.git');
@@ -150,6 +149,7 @@ export function railUnknownDueAt(root: string, unknown: boolean, now: Date): str
     const saved = readJson(path);
     const since = typeof saved === 'number' && saved > 0 && saved <= +now ? saved : +now;
     if (since !== saved) writeFileSync(path, JSON.stringify(since));
+    const { landingPolicy } = require('./rail-landing-policy.js') as typeof import('./rail-landing-policy.js');
     return new Date(since + landingPolicy().facts_unknown_min * 60_000).toISOString();
   });
 }

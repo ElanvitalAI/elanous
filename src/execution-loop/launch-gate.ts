@@ -394,7 +394,7 @@ export function decideLaunchAdmission(input: { readonly ta: boolean; readonly no
 }
 
 /** append 전용 요청 원장의 행 종류 — 요청(중복 포함)·소비·거절·강제·실패·단일문 사용 불가 관측. */
-export type LaunchRequestLedgerEvent = 'requested' | 'consumed' | 'refused-duplicate' | 'forced-duplicate' | 'launch-failed' | 'door-unavailable' | 'refused-admission';
+export type LaunchRequestLedgerEvent = 'requested' | 'consumed' | 'refused-duplicate' | 'forced-duplicate' | 'launch-failed' | 'door-unavailable' | 'refused-admission' | 'reopened-no-start';
 
 /** append 전용 요청 원장의 한 행 — 행은 지우거나 고치지 않는다(관측 전용). */
 export interface LaunchRequestLedgerRow {
@@ -505,12 +505,17 @@ export function summarizeLaunchRequestRows(all: readonly LaunchRequestLedgerRow[
 }
 
 /** 단일문 deps — 원장 뿌리(기본 = 이 우주의 실효 인스턴스 루트)·시계·요청 출처 표지. */
+/** One goal of the fleet that came from a request. `started`: a body took it, whatever became of it. */
+export interface AskedRow { readonly status: string; readonly started: boolean; readonly pr?: number | null }
+
 export interface LaunchRequestDoorDeps {
   readonly root?: string;
   readonly now?: () => Date;
   readonly source?: string;
   /** 시험·운영 주입: hold 파일·PREFLIGHT 영수증 위치. */
   readonly admission?: LaunchAdmissionDeps;
+  /** The fleet's rows of this request. Without it a spent request stays spent. */
+  readonly readFleetRows?: (requestId: string) => readonly AskedRow[];
 }
 
 const LAUNCH_REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -526,6 +531,7 @@ export function openLaunchRequestDoor(deps: LaunchRequestDoorDeps = {}): LaunchR
   const receiptsDir = join(dir, 'receipts');
   const now = deps.now ?? (() => new Date());
   const source = deps.source;
+  const reopened = new Set<string>();
 
   const observe = (event: string, data: Record<string, unknown>): void => {
     try { debug.log('execution-loop.launch-gate', event, data, { level: 'warn' }); } catch { /* 관측은 fail-soft */ }
@@ -623,6 +629,7 @@ export function openLaunchRequestDoor(deps: LaunchRequestDoorDeps = {}): LaunchR
       appendRow({ event: 'refused-duplicate', requestId: id, at, ...(source ? { source } : {}), reason });
       return { status: 'refused', requestId: id, receiptId: null, receiptAt: null, reason };
     }
+    if (reopened.has(id)) return { status: 'consumed', requestId: id, receiptId: existing.receiptId, receiptAt: existing.at };
     if (opts.force === true) {
       const reason = `requestId ${id} 는 영수증 ${existing.receiptId} (${existing.at}) 로 이미 소비됐다 — force 로 다시 띄운다`;
       appendRow({ event: 'forced-duplicate', requestId: id, at, ...(source ? { source } : {}), receiptId: existing.receiptId, reason });
@@ -649,20 +656,15 @@ export function openLaunchRequestDoor(deps: LaunchRequestDoorDeps = {}): LaunchR
     if (!hasReceiptFile) {
       try { lstatSync(receiptPath); hasReceiptFile = true; } catch { /* not present */ }
     }
-    if (hasReceiptFile) {
-      if (existing === null) {
-        const reason = `requestId ${id} 의 소비 영수증이 이미 있지만 읽지 못했다 — 중복 발사 거절`;
-        appendRow({ event: 'refused-duplicate', requestId: id, at, ...(source ? { source } : {}), reason });
-        return { status: 'refused', reason };
-      }
-      if (opts.force === true) {
-        const reason = `requestId ${id} 는 영수증 ${existing.receiptId} (${existing.at}) 로 이미 소비됐다 — force 로 다시 띄운다`;
-        appendRow({ event: 'forced-duplicate', requestId: id, at, ...(source ? { source } : {}), receiptId: existing.receiptId, reason });
-        return { status: 'forced', release: () => {} };
-      }
-      const reason = `requestId ${id} 는 영수증 ${existing.receiptId} (${existing.at}) 로 이미 소비됐다 — 중복 발사 거절`;
-      appendRow({ event: 'refused-duplicate', requestId: id, at, ...(source ? { source } : {}), receiptId: existing.receiptId, reason });
+    if (hasReceiptFile && existing === null) {
+      const reason = `requestId ${id} 의 소비 영수증이 이미 있지만 읽지 못했다 — 중복 발사 거절`;
+      appendRow({ event: 'refused-duplicate', requestId: id, at, ...(source ? { source } : {}), reason });
       return { status: 'refused', reason };
+    }
+    if (existing && opts.force === true) {
+      const reason = `requestId ${id} 는 영수증 ${existing.receiptId} (${existing.at}) 로 이미 소비됐다 — force 로 다시 띄운다`;
+      appendRow({ event: 'forced-duplicate', requestId: id, at, ...(source ? { source } : {}), receiptId: existing.receiptId, reason });
+      return { status: 'forced', release: () => {} };
     }
     const inflightPath = join(receiptsDir, `${id}.inflight`);
     const tryLock = (): LaunchRequestClaim => {
@@ -674,7 +676,33 @@ export function openLaunchRequestDoor(deps: LaunchRequestDoorDeps = {}): LaunchR
         if (!fstatSync(fd).isFile()) throw new Error(`선점 잠금이 일반 파일이 아니다: ${id}`);
         writeSync(fd, JSON.stringify({ pid: process.pid, at }));
       } finally { closeSync(fd); }
-      return { status: 'claimed', release: () => { try { unlinkSync(inflightPath); } catch { /* already gone */ } } };
+      const release = () => { reopened.delete(id); try { unlinkSync(inflightPath); } catch { /* already gone */ } };
+      const receipt = readReceipt(id);
+      if (receipt !== null) {
+        let reason = '';
+        if (!deps.readFleetRows) reason = 'fleet reader unavailable';
+        else try {
+          const rows = deps.readFleetRows(id);
+          if (rows.length === 0) reason = 'no fleet rows for request';
+          else if (rows.some(row => row.status !== 'failed' || row.started || row.pr != null)) reason = 'an earlier run waits, ran or has a pull request';
+        } catch (error) { reason = `fleet ledger unreadable: ${error instanceof Error ? error.message : String(error)}`; }
+        if (reason) {
+          release();
+          const detail = `requestId ${id} 는 영수증 ${receipt.receiptId} 로 이미 소비됐다 — ${reason}`;
+          appendRow({ event: 'refused-duplicate', requestId: id, at, ...(source ? { source } : {}), receiptId: receipt.receiptId, reason: detail });
+          return { status: 'refused', reason: detail };
+        }
+        const reopenReason = 'all fleet rows failed without a batch or pull request';
+        if (!appendRow({ event: 'reopened-no-start', requestId: id, at, ...(source ? { source } : {}), receiptId: receipt.receiptId, reason: reopenReason })) {
+          release();
+          return { status: 'refused', reason: 'cannot record reopening in launch ledger' };
+        }
+        reopened.add(id);
+      } else {
+        try { lstatSync(receiptPath); release(); return { status: 'refused', reason: 'receipt unreadable' }; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { release(); return { status: 'refused', reason: 'receipt unavailable' }; } }
+      }
+      return { status: 'claimed', release };
     };
     try {
       return tryLock();

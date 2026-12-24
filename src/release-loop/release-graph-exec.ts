@@ -1,4 +1,5 @@
 import { healReleaseBudgetStop, releaseChildActor } from './release-graph-budget-heal.js';
+import { recordLandingWindow } from './landing-window.js';
 import { activateRoster, readRoster, rosterOffBoard } from '../kit/work-pull/index.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { gatePlacement } from '../kit/gate-desk/placement.js';
@@ -37,7 +38,7 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { evaluatePredicate, type ConditionProbes, type Predicate } from '../loops/trigger-conditions.js';
 import { isAutoSurgeryDue, loadReleaseCadencePolicy, type ReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 import type { CutFenceVerdict } from '../kit/decision-fence/index.js';
-import { DESKTOP_GATE_FILE, VERIFY_RECEIPT_FILE, desktopVerifyGate, readVerifyReceipt, writeDesktopGate, type DesktopVerifyGatePolicy } from '../kit/release-desktop-gate/index.js';
+import { DESKTOP_GATE_FILE, VERIFY_RECEIPT_FILE, desktopPublishGate, desktopVerifyGate, isHandMark, readVerifyReceipt, writeDesktopGate, type DesktopVerifyGatePolicy } from '../kit/release-desktop-gate/index.js';
 
 const defaultRepoRoot = () => join(homedir(), 'elanous-hq', 'repo.git');
 
@@ -96,6 +97,8 @@ export interface ReleaseClock { rehearsalAt: string; hardRehearsalAt?: string; c
 
 export interface StepState {
   /** Preserve the Mac failure while the independent Windows feed finishes. */
+  /** A desktop step of the cut before this one is still at work: the same step waits until that process is gone. */
+  waitPid?: number;
   deferredMacFailure?: { reason: string; cause?: string };
   status: StepStatus;
   readyAt?: string;
@@ -120,6 +123,8 @@ export interface StepState {
   stallWoken?: boolean;
   /** RELEASE-CUT-TRIGGER-OWNER: the cut waits on a half-made hand cut — carded once. */
   handWaitCarded?: boolean;
+  /** CUT-TAKES-THE-MEASURED-COMMIT: the commit the cut started from; one card per wait. */
+  cutFrom?: string; cutWaitCarded?: boolean;
   /** DECISION-FENCE-AT-CUT: the decision epoch already warned at cut so re-ticks emit at most one card per epoch. */
   fenceWarnedEpoch?: number;
   /** RELEASE-STEP-HEAL: retries the decision ladder already spent on this step, per failure class (graphs/release/step-heal.yaml). */
@@ -268,14 +273,29 @@ export const RELEASE_TAIL_DEFAULTS = { pagesHost: DEFAULT_RELEASE_PAGES_HOST } a
 const { windows_first_stable } = parseYaml(readFileSync(new URL('../../graphs/policies/desktop-update-feed.yaml', import.meta.url), 'utf8'));
 const desktopPlan = parseYaml(readFileSync(new URL('../../graphs/policies/release-desktop-steps.yaml', import.meta.url), 'utf8')) as {
   command: string;
-  steps: { id: string; needs: string; minutes: number }[];
+  steps: DesktopStep[]; steps_before: DesktopStep[]; early_from: string;
   verify_gate: DesktopVerifyGatePolicy;
 };
+interface DesktopStep { id: string; needs: string[]; minutes: number; public?: true }
+/** DESKTOP-SIGNED-BEFORE-PUBLISH: this version builds and signs before `publish`, and the Mac feed is a step of its own. A failure there
+ *  holds its platform, never the release. */
+export const desktopBuiltBeforePublish = (version: string): boolean => gte(version, desktopPlan.early_from);
+const desktopEarly = desktopBuiltBeforePublish;
+const desktopSteps = (version: string): readonly DesktopStep[] => desktopEarly(version) ? desktopPlan.steps : desktopPlan.steps_before;
 
 /** Each platform publishes and fails on its own: the first desktop step is the Mac build and feed, the rest are Windows. */
-const [MAC_STEP, ...WINDOWS_STEPS] = desktopPlan.steps.map(({ id }) => id) as [string, ...string[]];
+const [MAC_STEP, ...WINDOWS_STEPS] = desktopPlan.steps_before.map(({ id }) => id) as [string, ...string[]];
+const MAC_FEED = 'desktop-mac-feed';
 
-export function lintDesktopSteps(steps: StepDef[]) {
+export function lintDesktopSteps(steps: StepDef[], version?: string) {
+  if (version && desktopEarly(version)) {
+    for (const want of desktopPlan.steps) {
+      const found = steps.filter(step => step.id === want.id), step = found[0];
+      if (found.length !== 1 || !step?.quick || !step.hard || !step.cmd || !want.needs.every(need => step.needs.includes(need)) || (want.public && !want.needs.includes('publish')))
+        throw new Error(`release graph requires quick ${want.needs.join(', ')} → ${want.id}`);
+    }
+    return;
+  }
   let previous = 'verify';
   for (const id of ['desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish']) {
     const matches = steps.filter(step => step.id === id);
@@ -288,12 +308,13 @@ export function lintDesktopSteps(steps: StepDef[]) {
 
 // A zero exit from a wrapper cannot attest to signing or CDN verification.
 function desktopReceiptError(state: RunState, id: string, receipt?: Record<string, unknown>): string | undefined {
-  if (id !== 'desktop-win-sign' && id !== 'desktop-feed-publish') return;
+  if (id !== 'desktop-win-sign' && id !== 'desktop-feed-publish' && !(desktopEarly(state.version) && (id === MAC_STEP || id === MAC_FEED || id === 'desktop-win-feed-stage'))) return;
   if (!receipt || receipt.version !== state.version || !receipt.commit || receipt.outcome === 'fail') return 'invalid receipt for this cut';
   try {
     if (receipt.commit !== readFileSync(join(dirname(state.prepDir), 'cut.sha'), 'utf8').trim()) return 'invalid receipt for this cut';
   } catch { return 'invalid receipt for this cut'; }
-  const valid = id === 'desktop-win-sign'
+  if (id === MAC_STEP || id === 'desktop-win-feed-stage') return;
+  const valid = id === MAC_FEED ? receipt.macFeedVerified === true : id === 'desktop-win-sign'
     ? receipt.windowsSigned === 'signed' && receipt.signed === true && receipt.signature === 'valid' &&
       receipt.timestamped === true && typeof receipt.assetsDir === 'string' && isAbsolute(receipt.assetsDir) &&
       typeof receipt.sha256 === 'string' && /^[a-f\d]{64}$/i.test(receipt.sha256)
@@ -320,7 +341,7 @@ export function desktopReleaseWarning(state: RunState): string | undefined {
     return step && (step.status === 'skipped' || step.status === 'failed' || (step.exit != null && step.exit !== 0));
   });
   // One line per platform: a Mac failure says nothing about Windows, which publishes on its own.
-  const mac = unconfirmed([MAC_STEP]), windows = unconfirmed(WINDOWS_STEPS);
+  const mac = unconfirmed([MAC_STEP, MAC_FEED]), windows = unconfirmed(WINDOWS_STEPS);
   const lines = [
     ...(mac ? [`⚠ Mac installer and feed publication unconfirmed · ${mac} · ${state.version}`] : []),
     ...(windows ? [`⚠ Windows signed installer and feed publication unconfirmed · ${windows} · ${state.version}`] : []),
@@ -328,10 +349,18 @@ export function desktopReleaseWarning(state: RunState): string | undefined {
   return lines.length ? lines.join('\n') : undefined;
 }
 
-/** A failed Windows step holds only itself and the Windows steps after it. */
-function heldWindowsSteps(state: RunState): ReadonlySet<string> {
-  const failed = WINDOWS_STEPS.findIndex(id => state.steps[id]?.status === 'failed');
-  return new Set(failed < 0 ? [] : WINDOWS_STEPS.slice(failed).filter(id => ['failed', 'pending'].includes(state.steps[id]?.status ?? '')));
+/** A failed step of a platform holds only itself and the steps of that platform after it. */
+function heldDesktopSteps(state: RunState): ReadonlySet<string> {
+  return new Set([WINDOWS_STEPS, ...(desktopEarly(state.version) ? [[MAC_STEP, MAC_FEED]] : [])].flatMap(chain => {
+    const failed = chain.findIndex(id => state.steps[id]?.status === 'failed');
+    return failed < 0 ? [] : chain.slice(failed).filter(id => ['failed', 'pending'].includes(state.steps[id]?.status ?? ''));
+  }));
+}
+/** The two public ends write one pointer file. Windows waits for a running Mac end; Mac waits while a signed Windows file is on its way. */
+function desktopLaneBusy(state: RunState, id: string): boolean {
+  const open = (step: string) => ['pending', 'running'].includes(state.steps[step]?.status ?? '');
+  if (id === MAC_FEED) return state.steps['desktop-win-sign']?.status === 'done' && !heldDesktopSteps(state).has('desktop-feed-publish') && open('desktop-feed-publish');
+  return id === 'desktop-feed-publish' && state.steps[MAC_FEED]?.status === 'running';
 }
 
 /** The rail ledger (graphs/policies/stage-ledger/rail.yaml) refuses an actorless install — the release graph rails as REL. */
@@ -369,6 +398,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
   const preCut = `(bun install --frozen-lockfile && bun scripts/ci-public-export-import-gate.ts --pre-cut) || (rc=$?; cd ${q(repo)} && git worktree remove --force ${W}; exit "$rc")`;
   const NT = q((opts as { npmTokenFile?: string }).npmTokenFile ?? join(getElanousConfigDir(), 'secrets', 'npm-token'));
   const tree = `cd ${W} && bun bin/elanous.mjs${paths.instanceRoot ? ` --config-dir ${q(paths.instanceRoot)}` : ''}`;
+  const preparedTree = `cd ${W} && env ELANOUS_RELEASE_PREPARED_DIR=${D} bun bin/elanous.mjs${paths.instanceRoot ? ` --config-dir ${q(paths.instanceRoot)}` : ''}`;
   const pollLedger = join(seat, 'REL', `poll-${v}.jsonl`);
   const pregateHosts = opts.pregateHosts ?? gatePlacement()({ kind: 'res-pregate', purpose: 'pregate', candidates: [], worldGates: true });
   const preferredPregateHost = opts.pregateHost;
@@ -417,16 +447,16 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
       cmd: `cd ${W} && git push -q origin HEAD:refs/heads/release/${v}` }),
     s({ id: 'pregate', phase: 'L-2', label: 'light pregate on the cut (advisory side branch)', needs: ['cut-push'], host: pregateHost ?? 'none', expectMin: 20,
       ...(preferredPregateHost && preferredPregateHost !== pregateHost && !noPregateHost ? { pregateFallbackFrom: preferredPregateHost } : {}),
-      cmd: noPregateHost ? `echo 'release graph pregate: hosts.pregate has no available hosts (world ledger) — advisory pregate not run' >&2; exit 1` : `python3 ${W}/seat-state/RES/tools/pregate.py --host ${q(pregateHost)} --light --focused test/rules-contract.test.ts --release-ref ${q(`refs/heads/release/${v}`)} --release-repo ${W} --base $(git -C ${W} rev-parse HEAD~1) $(cat ${SHA})` }),
+      cmd: noPregateHost ? `echo 'release graph pregate: hosts.pregate has no available hosts (world ledger) — advisory pregate not run' >&2; exit 1` : `python3 ${W}/seat-state/RES/tools/pregate.py --light --focused test/rules-contract.test.ts --release-ref ${q(`refs/heads/release/${v}`)} --release-repo ${W} --base $(git -C ${W} rev-parse HEAD~1) $(cat ${SHA})` }),
     s({ id: 'prebuild', phase: 'L-2', label: 'gate image prebuild (host pre-warm, advisory side branch)', needs: ['cut'], host: 'msb1', maxWaitMin: 180, expectMin: 10,
       cmd: `cd ${W} && bun scripts/release-loop/version-node.ts gate-image-prebuild --version ${v} --cut $(cat ${SHA}) --json` }),
     // RELEASE-HEAVY-STEPS-REMOTE (0.4.10 · 12-10): the whole prepare runs on the first world-ledger gate host whose mirror holds
     // the cut (scripts/release-loop/prepare-remote.ts · it needs release/<v> pushed) and comes back as the prepared dir; the critpath
     // dry-run after it sees «already prepared». Remote infrastructure exhaustion triggers local recovery and an OP alarm.
     s({ id: 'prepare', phase: 'L-4', label: 'prepare on a ledger gate host (export · PWA · bundle · e2e) → critpath --dry-run (checksum · A158)', needs: ['cut', 'notes', 'cut-push'], host: 'none', hard: true, expectMin: 3,
-      cmd: `cd ${W} && bun scripts/release-loop/prepare-remote.ts --version ${v} --cut $(cat ${SHA}) --out ${D} && ${tree} release critpath --version ${v} --cut-commit $(cat ${SHA}) --notes-file ${N} --dry-run` }),
+      cmd: `cd ${W} && bun scripts/release-loop/prepare-remote.ts --version ${v} --cut $(cat ${SHA}) --out ${D} && ${preparedTree} release critpath --version ${v} --cut-commit $(cat ${SHA}) --notes-file ${N} --dry-run` }),
     s({ id: 'rehearsal', phase: 'L-4', label: 'rehearsal: the same dry-run (publish · npm dry-run) — partial is a warning', needs: ['prepare'], host: 'mshq', expectMin: 1,
-      cmd: `${tree} release critpath --version ${v} --cut-commit $(cat ${SHA}) --notes-file ${N} --dry-run` }),
+      cmd: `${preparedTree} release critpath --version ${v} --cut-commit $(cat ${SHA}) --notes-file ${N} --dry-run` }),
     s({ id: 'go', phase: 'L-3', label: 'OP GO bound to cut — only an explicit NO-GO stops; missing proof is a card', needs: ['prepare', 'roster'], clock: at('publish', -cadence.primary.goBeforePublishMin), expectMin: 0, cmd: null,
       checks: [{ id: 'op-go', onMiss: 'strict', predicate: { kind: 'poll-go', ledger: pollLedger, poll: `${v}:L-3`, voters: ['OP'], sha: { path: join(home, 'cut.json'), field: 'sha' } },
         waive: 'approval none / human proof unverified → card; the per-version live config is the OP delegation (0.3.35 06:02)' }] }),
@@ -446,8 +476,8 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     // post-publish verify distinguishes not-yet-landed public notes from a failed docs deployment.
     s({ id: 'verify', phase: 'L-7', label: 'verify (install · self-update · uninstall · notes page) — RC≠0 is a known-issue', needs: ['publish', 'docs'], expectMin: 1,
       cmd: `${tree} release verify --version ${v} --public-repo ${pub} --docs-result ${DR}` }),
-    ...(gte(v, windows_first_stable) ? desktopPlan.steps : []).map(({ id, needs, minutes }) => s({
-      id, phase: 'L-7', label: id, needs: [needs], hard: true, expectMin: minutes,
+    ...(gte(v, windows_first_stable) ? desktopSteps(v) : []).map(({ id, needs, minutes }) => s({
+      id, phase: 'L-7', label: id, needs, hard: true, expectMin: minutes,
       cmd: `cd ${W} && ${desktopPlan.command} ${q(id)} ${q(v)} ${D} ${SHA}`,
     })),
     // RELEASE-DOCS-ZERO-CHANGE (0.4.10): nothing in this table ever put the public notes on main, so `docs` deployed origin/main with
@@ -486,7 +516,7 @@ export function stepsFor(state: Pick<RunState, 'version' | 'clock' | 'notesFile'
   if ((state as Partial<RunState>).kind === 'rehearsal') return rehearsalSteps(state.version, state.clock, { notesFile: state.notesFile, prepDir: state.prepDir }, opts);
   const all = releaseSteps(state.version, state.clock, { notesFile: state.notesFile, prepDir: state.prepDir }, opts);
   const steps = state.quick ? all.filter(s => s.quick) : all;
-  if (gte(state.version, windows_first_stable)) lintDesktopSteps(steps);
+  if (gte(state.version, windows_first_stable)) lintDesktopSteps(steps, state.version);
   return steps;
 }
 
@@ -498,8 +528,8 @@ export const MAC_SIGN_CHECK_STEP = 'mac-sign-check';
 /**
  * Rehearsal steps: the same commands as the release, run against a rehearsal cut — its own worktree, its own instance root
  * (`--config-dir <release home>/rehearsal/instance`, so the live critpath-prepared dir is untouched) and a throwaway
- * `rehearsal/<v>-<sha12>` ref for pregate (never release/<v>). Every step is advisory: the rehearsal walks to the end and
- * leaves a receipt the release run reads as an advisory input.
+ * `rehearsal/<v>-<sha12>` ref for pregate (never release/<v>). The rehearsal itself walks to the end. A product step that
+ * fails is named on the receipt and holds the real cut; a fault of the rehearsal mechanism is a warning and does not hold.
  */
 export function rehearsalSteps(version: string, clock: ReleaseClock, files: { notesFile: string; prepDir: string }, opts: PlanOptions = {}): StepDef[] {
   const paths = opts as PlanOptions & PlanPaths;
@@ -527,7 +557,68 @@ export function rehearsalSteps(version: string, clock: ReleaseClock, files: { no
 }
 
 export function rehearsalKey(version: string): string { return `${version}-rehearsal`; }
-export function rehearsalReceiptPath(version: string): string { return join(releaseHome(version), 'rehearsal-receipt.json'); }
+/** The receipt the release cut reads. Default is the live release home; a run passes its own state root so a sim stays inside it. */
+export function rehearsalReceiptPath(version: string, stateRoot?: string): string {
+  return stateRoot ? join(stateRoot, 'release', version, 'rehearsal-receipt.json') : join(releaseHome(version), 'rehearsal-receipt.json');
+}
+/** One line, `signed-waiver <seat> <reason>`, releases a product hold on the real cut. */
+export function rehearsalWaiverPath(version: string, stateRoot?: string): string {
+  return stateRoot ? join(stateRoot, 'release', version, 'rehearsal-waiver.txt') : join(releaseHome(version), 'rehearsal-waiver.txt');
+}
+
+/** Bytes of a rehearsal step log the fault split reads. A transport line there is the rehearsal's own fault. */
+export const REHEARSAL_FAULT_TAIL_BYTES = 8192;
+
+export interface RehearsalReceiptStep {
+  step: string;
+  status: StepStatus;
+  exit: number | null;
+  warnings: string[];
+  /** `product` = the step found a real defect (holds the cut). `rehearsal` = the rehearsal mechanism failed (warns). */
+  fault: 'product' | 'rehearsal' | null;
+}
+
+/**
+ * Split one rehearsal step. A non-zero exit whose log names a transport failure (the step-heal network class) is a fault
+ * of the rehearsal itself. Any other non-zero exit or failed step is a product failure; a step that succeeded with exit 0
+ * after step-heal retries (which leave retry warnings) is not a failure.
+ * The public export leak check runs inside `cut`, so a leak is that step's product failure.
+ */
+export function rehearsalReceiptRow(step: string, state: Pick<StepState, 'status' | 'exit' | 'warnings'>, logTail = ''): RehearsalReceiptStep {
+  const warnings = state.warnings ?? [];
+  const exit = state.exit ?? null;
+  const failed = state.status === 'failed' || (exit !== null && exit !== 0);
+  const rehearsal = failed && exit !== 0 && isNetworkFailure(logTail, loadStepHealPolicy());
+  return { step, status: state.status, exit, warnings, fault: !failed ? null : rehearsal ? 'rehearsal' : 'product' };
+}
+
+/** A signed waiver is one line: `signed-waiver <seat> <reason>`. Anything else does not release the cut. */
+export function rehearsalWaiverSigned(text: string | null | undefined): boolean {
+  return /^signed-waiver\s+\S+\s+\S.*$/u.test((text ?? '').trim());
+}
+
+/**
+ * What the real cut does with a rehearsal receipt. A product failure holds the cut and names the step. A fault of the
+ * rehearsal mechanism warns and does not hold. A missing or unreadable receipt is that same warning (the rehearsal
+ * never ran). A signed waiver releases a product hold.
+ */
+export function rehearsalCutVerdict(receipt: unknown, waiver: string | null | undefined): { hold: boolean; step: string | null; warning: string | null } {
+  // Missing or unreadable: the cut's own advisory check already records it. Not a product hold.
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return { hold: false, step: null, warning: null };
+  const row = receipt as { productFailures?: unknown; rehearsalFaults?: unknown; ok?: unknown };
+  const products = Array.isArray(row.productFailures) ? row.productFailures.filter((s): s is string => typeof s === 'string' && s.length > 0) : [];
+  const faults = Array.isArray(row.rehearsalFaults) ? row.rehearsalFaults.filter((s): s is string => typeof s === 'string' && s.length > 0) : [];
+  if (products.length > 0) {
+    if (rehearsalWaiverSigned(waiver)) return { hold: false, step: products[0]!, warning: `rehearsal product failure ${products.join(', ')} released by signed waiver` };
+    return { hold: true, step: products[0]!, warning: null };
+  }
+  if (faults.length > 0) {
+    return { hold: false, step: null, warning: `rehearsal fault (${faults.join(', ')}) — warning, cut not held` };
+  }
+  // An older receipt says only ok:false. The cut's own advisory check already records that; do not add a second warning.
+  if (row.ok === false && !Array.isArray(row.productFailures)) return { hold: false, step: null, warning: null };
+  return { hold: false, step: null, warning: null };
+}
 
 /** Create the rehearsal run for <v> (stored under <v>-rehearsal), fired at clock.rehearsalAt. Idempotent. */
 export function createRehearsal(stateRoot: string, input: { version: string; clock: ReleaseClock }, now: Date, opts?: PlanOptions): RunState {
@@ -622,6 +713,8 @@ export interface ExecDeps {
   rolloverAtCut?(version: string): string[];
   /** RELEASE-CUT-TRIGGER-OWNER ③: a cut already in place for `version` (null = none → the cut step runs). Absent = no probe. */
   handCut?(version: string, state: RunState): HandCut | null;
+  /** CUT-TAKES-THE-MEASURED-COMMIT: the commit a real cut starts from. Absent = the tip of main (simulations). */
+  cutCommit?(now: Date): import('./cut-commit.js').CutCommit;
   flipBoard?(published: string, input: { by: string; cause: string; now: Date }): BoardFlipResult;
   /** RELEASE-ROSTER-NEXT-AUTO: cell ids on `version`'s board — after the flip activates the pre-written rank, rank ids not on
    *  the board are reported (log ⊕ step warning). Absent / throws = no off-board report (the rank still applies). */
@@ -957,7 +1050,7 @@ export function resumeFrom(stateRoot: string, version: string, target: string, b
   const preserved: string[] = [];
   for (const s of steps) {
     const st = state.steps[s.id] ?? { status: 'pending' as const };
-    if (descendants.has(s.id)) { state.steps[s.id] = { status: 'pending', ...(st.actualAt ? { actualAt: st.actualAt, actualEvidence: st.actualEvidence } : {}) }; continue; }
+    if (descendants.has(s.id)) { const old = st.status === 'running' ? st.pid : st.waitPid; state.steps[s.id] = { status: 'pending', ...(old && desktopEarly(version) && desktopSteps(version).some(d => d.id === s.id) && alive(old) ? { waitPid: old } : {}), ...(st.actualAt ? { actualAt: st.actualAt, actualEvidence: st.actualEvidence } : {}) }; continue; }
     if (st.status === 'done' || st.status === 'skipped') continue;
     if (st.status === 'running' && st.pid && alive(st.pid)) { preserved.push(s.id); continue; }
     // RELEASE-DEV-BUMP-AFTER-TAG: a resume never marks the dev bump done without its PR (0.4.5 lost its bump this way).
@@ -1084,6 +1177,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   const retryHost = state.steps.pregate?.pregateRetryHost;
   const pregateHosts = deps.planOptions?.pregateHosts ?? gatePlacement()({ kind: 'res-pregate', purpose: 'pregate', candidates: [], worldGates: true });
   const steps = stepsFor(state, { ...deps.planOptions, pregateHosts: retryHost ? pregateHosts.filter(host => host === retryHost) : pregateHosts, ...(retryHost ? { pregateHost: retryHost } : {}) });
+  if (steps.some(s => s.id === MAC_FEED)) state.steps[MAC_FEED] ??= { status: 'pending' };   // a run made by the build before this step existed
   const byId = new Map(steps.map(s => [s.id, s]));
   const ancestorsSatisfied = (step: StepDef) => stepAncestorsSatisfied(state, byId, step, mode, nowMs);
   const events: LedgerRow[] = [];
@@ -1118,15 +1212,17 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   };
 
   // DESKTOP-WIN-SIGN-LEASE-WAIT · DESKTOP-FEED-PLATFORM-SPLIT: a failed Windows step is a named failure of Windows, never of the release.
-  const holdWindows = (step: string, reason: string, cause?: string) => {
+  const heldAlone = (id: string) => WINDOWS_STEPS.includes(id) || (desktopEarly(state.version) && (id === MAC_STEP || id === MAC_FEED));
+  const holdDesktop = (step: string, reason: string, cause?: string) => {
+    const name = WINDOWS_STEPS.includes(step) ? 'Windows' : 'Mac', key = `${name.toLowerCase()}-held`;
     const resume = `eln release graph run ${version} --resume ${step}`;
     // Only the publish step writes the live feed, so only its failure leaves the live version in doubt.
-    const live = step === WINDOWS_STEPS.at(-1)
-      ? 'The live Windows feed for this version is not confirmed (check: eln release feed check)'
-      : 'No unsigned installer was published and the last signed Windows version stays live';
-    log({ kind: 'windows-held', step, reason, held: [...heldWindowsSteps(state)] });
-    wake(step, `[release graph Windows held · ${version}] ${reason}. The other steps continue. Fix, then: ${resume}`);
-    card(step, 'windows-held', `[release graph Windows held · ${version}] ${reason}. ${live}. The other steps continue. Resume Windows only: ${resume}`, cause);
+    const live = step === WINDOWS_STEPS.at(-1) || step === MAC_FEED
+      ? `The live ${name} feed for this version is not confirmed (check: eln release feed check)`
+      : `No unsigned installer was published and the last signed ${name} version stays live`;
+    log({ kind: key, step, reason, held: [...heldDesktopSteps(state)] });
+    wake(step, `[release graph ${name} held · ${version}] ${reason}. The other steps continue. Fix, then: ${resume}`);
+    card(step, key, `[release graph ${name} held · ${version}] ${reason}. ${live}. The other steps continue. Resume ${name} only: ${resume}`, cause);
   };
 
   // 0a. Auto-switch: a normal run blocked only by a non-critical refusal becomes the quick-surgery publish at publish − auto_surgery_before_publish_minutes.
@@ -1281,7 +1377,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
         st.status = 'failed';
         st.invalidDesktopReceipt = true;
         log({ kind: 'step-failed', step: step.id, exit, hard: true, causeKind: 'invalid-receipt', cause: reason });
-        if (WINDOWS_STEPS.includes(step.id)) holdWindows(step.id, reason); else stop(step.id, 'graph', reason);
+        if (heldAlone(step.id)) holdDesktop(step.id, reason); else stop(step.id, 'graph', reason);
         continue;
       }
       st.status = 'done';
@@ -1313,7 +1409,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     }
     if (step.hard) {
       const desktopBuild = step.id === 'desktop-build' || step.id === 'desktop-win-sign';
-      const windowsStep = WINDOWS_STEPS.includes(step.id);
+      const windowsStep = heldAlone(step.id);
       if ((desktopBuild || windowsStep) && !cause) cause = rc === null ? 'Process gone without a receipt' : `No failure receipt (exit ${exit})`;
       // Never promote raw child logs to public blocker cards: they can contain credentials.
       const causeDetail = cause ? ` (${causeKind ? `${causeKind}: ` : ''}${cause})` : '';
@@ -1327,12 +1423,12 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       const diagnostic = step.id === 'cut' ? await firstCutImportDiagnostic(logPath) : undefined;
       const pathDetail = desktopBuild ? ` · windows-signed=${windowsSigned}` : '';
       const reason = `${step.id} exited ${exit}${rc === null ? ' (process gone without rc)' : ''}${causeDetail}${pathDetail}`;
-      if (step.id === MAC_STEP && WINDOWS_STEPS.some(id => state.steps[id]?.status === 'pending')) {
+      if (step.id === MAC_STEP && !windowsStep && WINDOWS_STEPS.some(id => state.steps[id]?.status === 'pending')) {
         st.deferredMacFailure = { reason, cause };
         log({ kind: 'desktop-mac-stop-deferred', step: step.id, reason });
         continue;
       }
-      if (windowsStep) { holdWindows(step.id, reason, cause); continue; }
+      if (windowsStep) { holdDesktop(step.id, reason, cause); continue; }
       stop(step.id, 'graph', reason + (diagnostic ? ` · ${diagnostic} (see ${logPath})` : ''), false, desktopBuild ? cause : undefined);
     } else if (strict) {
       st.status = 'failed';
@@ -1445,28 +1541,33 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       else {
         if (!ancestorsSatisfied(step)) continue;
         // A waived exit can unblock the rest of the release, never a signed feed.
-        const desktop = desktopPlan.steps.find(node => node.id === step.id);
+        const desktop = desktopSteps(state.version).find(node => node.id === step.id);
         if (desktop && mode === 'live') {
-          const need = step.id === 'desktop-win-sign' && state.steps[desktop.needs]?.deferredMacFailure
-            ? 'verify' : desktop.needs;
+          const early = desktopEarly(state.version);
+          if (early && desktopLaneBusy(state, step.id)) continue;
+          if (early && st.waitPid) { if (deps.alive(st.waitPid)) continue; delete st.waitPid; rmSync(join(logs, `${step.id}.rc`), { force: true }); }
+          const last = desktop.needs.at(-1)!;
+          const need = !early && step.id === 'desktop-win-sign' && state.steps[last]?.deferredMacFailure ? 'verify' : last;
           const prior = state.steps[need]!;
           // DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL: verify is advisory — its soft-fail waiver or a hand mark passes the
           // desktop tail unless the verify receipt names a desktop hard cause (graphs/policies/release-desktop-steps.yaml).
-          const gate = need === 'verify' ? desktopVerifyGate(prior, readVerifyReceipt(logs), desktopPlan.verify_gate) : null;
-          if (gate ? !gate.pass : prior.status === 'skipped' || (prior.exit != null && prior.exit !== 0)) {
+          const gate = desktop.public ? desktopPublishGate(state.steps.publish, readVerifyReceipt(logs), desktopPlan.verify_gate)
+            : need === 'verify' ? desktopVerifyGate(prior, readVerifyReceipt(logs), desktopPlan.verify_gate) : null;
+          const failed = prior.status === 'skipped' || (prior.exit != null && prior.exit !== 0 && !(early && isHandMark(prior)));
+          if ((gate && !gate.pass) || (failed && (!gate || desktop.public))) {
             st.status = 'skipped'; st.by = 'graph'; st.endedAt = at;
             if (gate) rmSync(join(logs, DESKTOP_GATE_FILE), { force: true }); // a blocked verdict never leaves an old pass behind
-            const reason = gate?.reason ?? `${desktop.needs} ${prior.status === 'skipped' ? 'skipped' : `exited ${prior.exit}`}`;
+            const reason = gate && !gate.pass ? gate.reason : `${need} ${prior.status === 'skipped' ? 'skipped' : `exited ${prior.exit}`}`;
             st.warnings = [...(st.warnings ?? []), `desktop blocked: ${reason}`];
-            log({ kind: 'desktop-blocked', step: step.id, prerequisite: desktop.needs, reason, ...(gate ? { basis: gate.basis } : {}) });
+            log({ kind: 'desktop-blocked', step: step.id, prerequisite: need, reason, ...(gate ? { basis: gate.basis } : {}) });
             // Never silent: one OP card at the root of the block (a chained skip below a skipped desktop step adds none).
-            if (gate || prior.status !== 'skipped') card(step.id, 'desktop-blocked', `[release graph · ${version}] desktop tail blocked at ${step.id}: ${reason} — Mac/Windows installers and the update feed are NOT published. Fix, then: eln release graph run ${version} --resume ${step.id}`);
+            if ((gate && !gate.pass) || prior.status !== 'skipped') card(step.id, 'desktop-blocked', `[release graph · ${version}] desktop tail blocked at ${step.id}: ${reason} — Mac/Windows installers and the update feed are NOT published. Fix, then: eln release graph run ${version} --resume ${step.id}`);
             progress(); changed = true; continue;
           }
           if (gate) {
             try { mkdirSync(logs, { recursive: true }); writeDesktopGate(logs, version, gate); }
             catch (e) { log({ kind: 'desktop-gate-write-failed', step: step.id, error: String(e) }); continue; } // retried next tick
-            if (gate.basis !== 'ok') log({ kind: 'desktop-gate-pass', step: step.id, prerequisite: desktop.needs, basis: gate.basis, reason: gate.reason });
+            if (gate.basis !== 'ok') log({ kind: 'desktop-gate-pass', step: step.id, prerequisite: need, basis: gate.basis, reason: gate.reason });
           }
         }
         const earliest = earliestStart(step, state.clock);
@@ -1485,7 +1586,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
           log({ kind: 'heal-net-give-up', step: step.id, waitedMin: Math.round((nowMs - since) / 60_000) });
           st.status = 'failed'; st.exit = st.exit ?? -1; st.endedAt = at; delete st.retryAfter; progress();
           const netReason = `${step.id}: network did not come back within ${heal.network.giveUpAfterMin} min`;
-          if (WINDOWS_STEPS.includes(step.id)) holdWindows(step.id, netReason);
+          if (heldAlone(step.id)) holdDesktop(step.id, netReason);
           else if (step.hard) stop(step.id, 'graph', netReason);
           else { st.status = 'done'; st.by = 'graph(soft-fail)'; card(step.id, `soft:${step.id}`, `[release graph warning · ${version}] ${netReason} — waived and continuing.`); }
           changed = true; continue;
@@ -1546,6 +1647,26 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       if (preauthFailure) warnings.push(preauthFailure);
       if (state.hardStop && !step.always) { continue; }
       if (step.id === 'cut' && state.kind !== 'rehearsal') {
+        // REHEARSAL-FAIL-STOPS-CUT: a product failure named on the rehearsal receipt holds the real cut. A fault of the
+        // rehearsal mechanism warns and the cut proceeds. A signed waiver (one line in the release home) releases the hold.
+        let receipt: unknown = null;
+        try { receipt = deps.probes.readJson(rehearsalReceiptPath(version, deps.stateRoot)); } catch { receipt = null; }
+        const verdict = rehearsalCutVerdict(
+          receipt,
+          (() => { try { return readFileSync(rehearsalWaiverPath(version, deps.stateRoot), 'utf8'); } catch { return null; } })(),
+        );
+        if (verdict.hold) {
+          const reason = `rehearsal product failure at ${verdict.step} — real cut held until a fix or a signed waiver`;
+          st.warnings = [...(st.warnings ?? []).filter(w => !w.startsWith('rehearsal product failure at ')), reason];
+          log({ kind: 'rehearsal-hold', step: verdict.step ?? undefined, reason });
+          stop(step.id, 'rehearsal', reason);
+          continue;
+        }
+        if (verdict.warning) {
+          warnings.push(verdict.warning);
+          log({ kind: 'advisory', step: step.id, warnings: [verdict.warning] });
+          card(step.id, 'adv:rehearsal-fault', `[release graph advisory · ${version}] ${verdict.warning} — continuing.`);
+        }
         // DECISION-FENCE-AT-CUT: memory barrier before cut — every required seat must confirm decision epoch N.
         if (deps.checkDecisionFence) {
           let fence: CutFenceVerdict | null = null;
@@ -1581,29 +1702,48 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
         continue;
       }
       if (running(step.host) >= (GOLDEN_HOST_CAP[step.host] ?? 1)) { log({ kind: 'host-cap-wait', step: step.id, host: step.host }); continue; }
+      let cmd = step.cmd;
+      if (step.id === 'cut' && state.kind !== 'rehearsal' && deps.cutCommit) {
+        let from: import('./cut-commit.js').CutCommit;
+        try { from = deps.cutCommit(now); } catch (e) { from = { wait: `the measured commits cannot be read: ${String(e).slice(0, 200)}` }; }
+        if ('wait' in from) {
+          if (st.cutWaitCarded !== true) {
+            st.cutWaitCarded = true; progress();
+            log({ kind: 'cut-wait-measured', step: step.id, reason: from.wait });
+            card(step.id, 'cut-wait-measured', `[release graph · ${version}] The cut waits: ${from.wait}. It starts by itself with the next such commit. The failure inbox has what is broken (main-web-build, main-desktop-build).`);
+          }
+          continue;
+        }
+        cmd = cmd.replace(' origin/main && cd ', ` ${from.sha} && cd `);
+        if (cmd === step.cmd) { stop(step.id, 'graph', 'the cut command does not name its commit'); continue; }
+        st.cutFrom = from.sha;
+        log({ kind: 'cut-from', step: step.id, sha: from.sha, tip: from.tip, behind: from.behind });
+        if (from.behind > 0) card(step.id, 'cut-from', `[release graph · ${version}] The cut takes the newest measured commit ${from.sha.slice(0, 12)}, ${from.behind} commits behind main (${from.tip.slice(0, 12)}).`);
+      }
       mkdirSync(logs, { recursive: true });
       const logPath = join(logs, `${step.id}.log`); const rcPath = join(logs, `${step.id}.rc`);
       rmSync(rcPath, { force: true });
-      if (desktopPlan.steps.some(node => node.id === step.id)) rmSync(join(logs, `${step.id}.receipt.json`), { force: true });
+      if (desktopSteps(state.version).some(node => node.id === step.id)) rmSync(join(logs, `${step.id}.receipt.json`), { force: true });
       // DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL: a new verify attempt voids the previous attempt's receipt and desktop verdict.
-      if (step.id === desktopPlan.steps[0]?.needs) for (const file of [VERIFY_RECEIPT_FILE, DESKTOP_GATE_FILE]) rmSync(join(logs, file), { force: true });
+      // From 0.4.27 on each public step writes its own verdict right before it starts, and verify may start in the same tick.
+      if (step.id === 'verify') for (const file of [VERIFY_RECEIPT_FILE, ...(desktopEarly(state.version) ? [] : [DESKTOP_GATE_FILE])]) rmSync(join(logs, file), { force: true });
       try {
         if (step.id === 'pregate') st.pregateAttemptHost = step.host;
-        st.pid = deps.start(step, step.cmd, logPath, rcPath, join(logs, `${step.id}.security4`));
+        st.pid = deps.start(step, cmd, logPath, rcPath, join(logs, `${step.id}.security4`));
         st.status = 'running'; st.startedAt = at; st.logSize = fileSize(logPath); st.lastOutputAt = at; st.stallWoken = false; progress(); changed = true;
-        log({ kind: 'started', step: step.id, pid: st.pid, cmd: step.cmd, host: step.host });
+        log({ kind: 'started', step: step.id, pid: st.pid, cmd, host: step.host });
       } catch (e) {
         st.status = 'failed'; st.exit = -1; st.endedAt = at; progress();
         log({ kind: 'start-failed', step: step.id, error: String(e) });
         if (step.id === 'pregate') card(step.id, 'soft:pregate', `[release graph warning · ${version}] Pregate not run: could not start (${String(e)}).`);
-        if (WINDOWS_STEPS.includes(step.id)) holdWindows(step.id, `${step.id} could not start: ${String(e)}`);
+        if (heldAlone(step.id)) holdDesktop(step.id, `${step.id} could not start: ${String(e)}`);
         else if (step.hard) stop(step.id, 'graph', `${step.id} could not start: ${String(e)}`);
       }
     }
   }
 
   const mac = state.steps['desktop-build'];
-  const held = heldWindowsSteps(state);
+  const held = heldDesktopSteps(state);
   if (mac?.status === 'failed' && mac.deferredMacFailure &&
       (held.size > 0 || ['done', 'skipped'].includes(state.steps['desktop-feed-publish']?.status ?? ''))) {
     stop('desktop-build', 'graph', mac.deferredMacFailure.reason, false, mac.deferredMacFailure.cause);
@@ -1631,17 +1771,23 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   } else if (finished && !state.done) {
     state.done = true; log({ kind: 'finished', hardStop: state.hardStop?.reason ?? null });
     if (state.kind === 'rehearsal' && mode === 'live') {
-      const rows = steps.map(s => ({ step: s.id, status: state.steps[s.id]!.status, exit: state.steps[s.id]!.exit ?? null, warnings: state.steps[s.id]!.warnings ?? [] }));
-      const ok = !state.hardStop && rows.every(r => r.status === 'done' && r.warnings.length === 0);
+      const rows = steps.map(s => rehearsalReceiptRow(s.id, state.steps[s.id]!, readTail(join(logs, `${s.id}.log`), REHEARSAL_FAULT_TAIL_BYTES)));
+      const productFailures = rows.filter(r => r.fault === 'product').map(r => r.step);
+      const rehearsalFaults = rows.filter(r => r.fault === 'rehearsal').map(r => r.step);
+      const ok = !state.hardStop && rows.every(r => r.status === 'done' && r.warnings.length === 0 && r.fault === null);
       let cutSha: string | null = null;
       try { cutSha = readFileSync(join(dirname(state.prepDir), 'cut.sha'), 'utf8').trim() || null; } catch { /* no cut */ }
-      const receipt = rehearsalReceiptPath(state.version);
+      const receipt = rehearsalReceiptPath(state.version, deps.stateRoot);
       mkdirSync(dirname(receipt), { recursive: true });
-      writeFileSync(receipt, `${JSON.stringify({ version: state.version, kind: 'rehearsal', at, ok, cutSha, hardStop: state.hardStop?.reason ?? null, steps: rows }, null, 1)}\n`);
-      log({ kind: 'rehearsal-receipt', path: receipt, ok });
+      writeFileSync(receipt, `${JSON.stringify({ version: state.version, kind: 'rehearsal', at, ok, cutSha, hardStop: state.hardStop?.reason ?? null, productFailures, rehearsalFaults, steps: rows }, null, 1)}\n`);
+      log({ kind: 'rehearsal-receipt', path: receipt, ok, productFailures, rehearsalFaults });
     }
   }
   saveRun(deps.stateRoot, state);
+  if (mode === 'live' && state.kind !== 'rehearsal') {
+    try { recordLandingWindow(deps.stateRoot, deps.planOptions?.repo ?? defaultRepoRoot(), state, now); }
+    catch (error) { log({ kind: 'landing-window-unmeasured', reason: String(error) }); }
+  }
   return { version, mode, events, done: !!state.done, hardStop: state.hardStop ?? null };
 }
 

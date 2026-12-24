@@ -20,7 +20,7 @@ export interface QueueRule { readonly min: number; readonly ratio: number; reado
 export interface StageRule { readonly id: StageId; readonly label: string; readonly unit: string; readonly domain: string; readonly owner: string; readonly queue: QueueRule; readonly doctorStage: string; readonly action: string }
 /** `stage` = the organ's own stage for the upstream rule (default = fromStage): a front red BEFORE it suppresses the KPI (the organ's
  *  lever cannot move a number an earlier stage starves — 12-18 sim: TRAIN-MANAGER pulled ~40× in 6 h on upstream reds) */
-export interface OrganKpiRule { readonly kpi: string; readonly dir: 'at_least' | 'at_most'; readonly fromStage?: StageId; readonly stage?: StageId; readonly violateAt?: number; readonly limit?: number }
+export interface OrganKpiRule { readonly kpi: string; readonly dir: 'at_least' | 'at_most'; readonly fromStage?: StageId; readonly lands?: 'system'; readonly stage?: StageId; readonly violateAt?: number; readonly limit?: number }
 /** Why the waiting work of a stage waits, and who can take that reason away. `owner` null = the ledgers do not say. */
 export interface StageCause { readonly id: string; readonly label: string; readonly owner: string | null; readonly n: number; readonly detail?: string }
 export interface CauseCount { readonly id: string; readonly n: number; readonly detail?: string }
@@ -127,8 +127,9 @@ export function parseStageCapacityPolicy(raw: unknown, ownerOf: DomainOwner): { 
       const violateAt = k.violate_at === undefined ? undefined : num(k.violate_at, `organs.${address}[${i}].violate_at`, errors, true);
       const limit = k.limit === undefined ? undefined : num(k.limit, `organs.${address}[${i}].limit`, errors);
       const stage = k.stage === undefined ? undefined : STAGE_IDS.includes(k.stage as StageId) ? k.stage as StageId : (errors.push(`organs.${address}[${i}].stage: a stage id`), undefined);
+      if (k.lands !== undefined && k.lands !== 'system') errors.push(`organs.${address}[${i}].lands: system`);
       if (!fromStage && violateAt === undefined && limit === undefined && kpi !== 'working_hand_ratio' && kpi !== 'hand_prs_per_hour') errors.push(`organs.${address}[${i}]: from_stage or violate_at`);
-      organs[address]!.push({ kpi, dir, ...(fromStage ? { fromStage } : {}), ...(stage ? { stage } : {}), ...(limit !== undefined ? { limit } : {}), ...(violateAt !== undefined ? { violateAt } : {}) });
+      organs[address]!.push({ kpi, dir, ...(fromStage ? { fromStage } : {}), ...(stage ? { stage } : {}), ...(k.lands === 'system' ? { lands: k.lands } : {}), ...(limit !== undefined ? { limit } : {}), ...(violateAt !== undefined ? { violateAt } : {}) });
     }
   }
   // wait_causes: `domain` = who takes the reason away (liaison-map A) · `author` = the PR's own author, who has no address
@@ -165,7 +166,7 @@ export function parseStageCapacityPolicy(raw: unknown, ownerOf: DomainOwner): { 
 
 /** What the live gatherer measured (null = unmeasured · never a made-up 0). Per-hour = the last 60 min. */
 export interface FlowSample {
-  queue?: number | null; running?: number | null; room?: number | null; waits?: number[];
+  queue?: number | null; running?: number | null; room?: number | null; waits?: number[]; endUnknown?: number;
   throughput?: number | null; hourlyTarget?: number; median?: number | null;
 }
 export interface StageReadings {
@@ -194,6 +195,8 @@ export interface StageReadings {
   readonly trainTakenPerHour: number | null;
   readonly trainQueue?: number | null;
   readonly landsPerHour: number | null;
+  /** Of those, the ones the train and the single-PR lane merged themselves (train.jsonl) · null = the ledger does not cover the hour. */
+  readonly systemLandsPerHour?: number | null;
   /** review waiting (requests with no result on that head ⊕ the doctor's review_waiting · train review waiting — the larger) */
   readonly reviewWaiting?: number | null;
   /** oldest waiting item per queue (min) · absent = not measured */
@@ -337,7 +340,15 @@ const queueOf = (r: StageReadings, id: StageId): number | null => ({
   hands: r.claimable, impl: r.flow?.impl?.queue ?? r.handsWorking, pregate: r.pregateWaiting, review: r.reviewWaiting ?? null,
   train: r.trainQueue ?? null, land: r.trainQueue ?? null,
 } as const)[id];
-const queueAgeOf = (r: StageReadings, id: StageId): number | null => (id === 'pregate' ? r.pregateOldestMin ?? null : id === 'review' ? r.reviewOldestMin ?? null : null);
+const queueAgeOf = (r: StageReadings, id: StageId): number | null => {
+  if (id === 'pregate') return r.pregateOldestMin ?? null;
+  if (id === 'review') return r.reviewOldestMin ?? null;
+  if (id === 'judge') {
+    const waits = r.flow?.judge?.waits;
+    return waits?.length ? Math.max(...waits) : null;
+  }
+  return null;
+};
 
 // STAGE-CAPACITY-TRAIN-COUNTS-LANDED (12-18 16:15 «train 1/31.6 · land 12/30»): `train.take` rows count only the train lane — the
 // single-PR land graph claims GREEN cars off the same queue (7 of 15 lands in that hour) and a take is lumpy (6 cars at 06:04 landed
@@ -478,6 +489,16 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
       // a stage-throughput KPI breaches only on its OWN bottleneck (below ∧ queue piled): an earlier front red · or its own stages starved
       // (below with an empty queue — the cause is upstream) suppress it · its queue unmeasured = unmeasured (12-18 hole ⑧ ⊕ TC flow sim)
       const mine = [...new Set([k.stage, k.fromStage].filter((x): x is StageId => !!x))].map(id => stages.find(x => x.id === id)!);
+      // TRAIN-MANAGER-COUNTS-ITS-OWN (12-24 «73 landed, the goal 50 is met» while the system had landed 16 and the hand line the rest): the
+      // system's own landings are judged by themselves against its own line. Unread = the whole count can still prove a shortfall, never a met goal.
+      const mineOnly = k.lands === 'system' && r.systemLandsPerHour !== undefined ? r.systemLandsPerHour : undefined;
+      if (typeof mineOnly === 'number' && target !== null) {
+        const row = stages.find(x => x.id === k.fromStage)!, short = mineOnly < target;
+        const piled = row.queue === null || row.queueNeed === null ? null : row.queue >= row.queueNeed;
+        organs.push({ actor, kpi: k.kpi, dir: k.dir, value: mineOnly, target, breached: !short ? false : piled ? true : null, ...(short && piled === false ? { suppressed: `starved:${row.id}` } : {}) });
+        continue;
+      }
+      if (mineOnly === null && value !== null && target !== null && value >= target) value = null;
       const starved = mine.length > 0 && mine.some(x => x.starved) && !mine.some(x => x.red);
       // QW-3 (12-18 TRAIN-MANAGER 진단): an organ whose OWN stage is red (below ∧ its queue piled — 12-18 09:26Z train 10 < 56.6 · queue 25 ≥ 15)
       // is never suppressed by an earlier front — the jam in front of it is its own whatever happens upstream

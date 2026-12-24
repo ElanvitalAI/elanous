@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-GATE-URL-ONE-SOURCE": {
+      "expect": "green",
+      "greenSince": "HQ-GATE-URL-ONE-SOURCE",
+      "reason": "Partial evidence: an open mail stream follows a changed source. Registry integration and wrapper remain."
+    }
+  }
+}

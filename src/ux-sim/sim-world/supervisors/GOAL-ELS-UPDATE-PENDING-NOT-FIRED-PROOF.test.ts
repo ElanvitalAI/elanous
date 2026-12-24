@@ -44,7 +44,7 @@ function readPendingRaw(stateRoot: string): Record<string, unknown> {
   return JSON.parse(readFileSync(join(stateRoot, 'els', 'update-all', 'pending.json'), 'utf8')) as Record<string, unknown>;
 }
 
-test('16:10 pending.json fires after 16:08 failure, closes stale target, and failure mail carries run ID + timestamp', async () => {
+test('pending requests fire after cooldown and follow the current build instead of their stale target', async () => {
   const root = mkRoot('els-pending-fire-');
   const stateRoot = join(root, 'state');
   mkdirSync(stateRoot, { recursive: true });
@@ -61,6 +61,7 @@ test('16:10 pending.json fires after 16:08 failure, closes stale target, and fai
     const waveIo = fileWaveIo(stateRoot);
     const cards: Array<{ owner: string; body: string }> = [];
     const dispatchedRunIds: string[] = [];
+    let broken = false;
 
     const runOneGraph = async (runId: string) => {
       const ports: UpdateAllGraphPorts = {
@@ -74,9 +75,11 @@ test('16:10 pending.json fires after 16:08 failure, closes stale target, and fai
         deps: (sender) => ({
           sender,
           target: () => ({ desired: currentDesired, installed: currentDesired }),
-          prepare: async () => {},
-          list: async () => ({ panes: [], hosts: [] }),
+          prepare: async () => { if (broken) throw new Error('install-failed'); },
+          list: async () => ({ panes: [{ address: 'local:human', host: 'local', reach: 'local', kind: 'codex', seat: 'DIRECTOR', state: 'idle', cwd: '/seats/DIRECTOR', pid: 10 }], hosts: [{ name: 'local', reach: 'local' }] }),
           seats: () => [],
+          now: () => clock.getTime(),
+          sleep: async () => {},
         }) as never,
       };
       return runGraph(GRAPH_PATH, {
@@ -107,28 +110,38 @@ test('16:10 pending.json fires after 16:08 failure, closes stale target, and fai
       scheduleAction: async () => {},
     };
 
-    // 16:08 — first pending request fires, fails in install (approved-desired-changed), closes pending.json, sends mail with runId + timestamp.
+    // Both queued standing approvals must fire and use the current desired build.
     waveIo.enqueue('OP', oldTarget1);
     const tick1 = await tickTriggers(db, deps, { only: 'els-update-all' });
-    expect(tick1.some(e => e.event === 'exception')).toBe(true);
+    expect(tick1.filter(e => e.event === 'exception')).toEqual([]);
     expect(dispatchedRunIds).toHaveLength(1);
-    expect(readPendingRaw(stateRoot)).toMatchObject({ pending: 'no', closedReason: 'approved-desired-changed' });
-    const exceptionCards = () => cards.filter(c => c.body.startsWith('[graph-trigger exception]'));
-    expect(exceptionCards()).toHaveLength(1);
-    expect(exceptionCards()[0]!.body).toContain(`Run: ${dispatchedRunIds[0]} at 2026-12-22T16:08:00.000Z`);
-    expect(exceptionCards()[0]!.body).toContain('approved-desired-changed');
+    expect(readPendingRaw(stateRoot)).toMatchObject({ pending: 'no' });
+    expect(waveIo.read()?.desired).toBe(currentDesired);
+    expect(waveIo.read()?.rc).toBe(0);
 
-    // 16:10 (after 2 min cooldown) — second pending request (3af8f83c...) arrives.
-    // Must fire within cooldown, detect stale target, and close it instead of staying silent for >2 hours.
     await Bun.sleep(10);
     clock = new Date('2026-12-22T16:10:01.000Z');
     waveIo.enqueue('OP', oldTarget2);
     const tick2 = await tickTriggers(db, deps, { only: 'els-update-all' });
     expect(dispatchedRunIds).toHaveLength(2);
-    expect(tick2.some(e => e.event === 'exception')).toBe(true);
-    expect(readPendingRaw(stateRoot)).toMatchObject({ pending: 'no', closedReason: 'approved-desired-changed' });
-    expect(exceptionCards()).toHaveLength(2);
-    expect(exceptionCards()[1]!.body).toContain(`Run: ${dispatchedRunIds[1]} at 2026-12-22T16:10:01.000Z`);
+    expect(tick2.some(e => e.event === 'exception')).toBe(false);
+    expect(readPendingRaw(stateRoot)).toMatchObject({ pending: 'no' });
+    expect(waveIo.read()?.desired).toBe(currentDesired);
+    expect(waveIo.read()?.rc).toBe(0);
+    expect(cards.filter(c => c.body.startsWith('[graph-trigger exception]'))).toHaveLength(0);
+
+    // A wave that really fails still says which run, when and why.
+    await Bun.sleep(10);
+    clock = new Date('2026-12-22T16:13:00.000Z');
+    broken = true;
+    waveIo.enqueue('OP', currentDesired);
+    const tick3 = await tickTriggers(db, deps, { only: 'els-update-all' });
+    expect(tick3.some(e => e.event === 'exception')).toBe(true);
+    expect(readPendingRaw(stateRoot)).toMatchObject({ pending: 'no', closedReason: 'install-failed' });
+    const failed = cards.filter(c => c.body.startsWith('[graph-trigger exception]'));
+    expect(failed).toHaveLength(1);
+    expect(failed[0]!.body).toContain(`Run: ${dispatchedRunIds[2]} at 2026-12-22T16:13:00.000Z`);
+    expect(failed[0]!.body).toContain('install-failed');
   } finally {
     db.close();
   }
@@ -239,7 +252,7 @@ test('self-check 3: failed wave result is preserved when remote or install fails
     deps: (sender) => ({
       sender,
       target: () => ({ desired, installed: desired }),
-      prepare: async () => {},
+      prepare: async () => { throw new Error('install-failed'); },
     }) as never,
   };
   const run = await runGraph(GRAPH_PATH, {
@@ -255,6 +268,6 @@ test('self-check 3: failed wave result is preserved when remote or install fails
   });
   expect(run.status).toBe('failed');
   expect(waveIo.read()?.rc).toBe(1);
-  expect(waveIo.read()?.reason).toBe('approved-desired-changed');
-  expect(readPendingRaw(stateRoot)).toMatchObject({ pending: 'no', closedReason: 'approved-desired-changed' });
+  expect(waveIo.read()?.reason).toBe('install-failed');
+  expect(readPendingRaw(stateRoot)).toMatchObject({ pending: 'no', closedReason: 'install-failed' });
 });

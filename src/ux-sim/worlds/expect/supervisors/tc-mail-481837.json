@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-481837": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-481837 partial evidence",
+      "reason": "The requested proof test and registered scene pass, and synthetic E4 requests deduplicate and reopen on a new head or supplied scene. Live hand-cell registration is not established."
+    }
+  }
+}

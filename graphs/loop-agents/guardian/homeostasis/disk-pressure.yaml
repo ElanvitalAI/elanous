@@ -7,9 +7,6 @@ owner: guardian
 recipe: K-GUARDIAN-DUTY-DISK
 for_each: hosts
 inputs:
-  pressure_pct: 92       # at/above → relief doors
-  exclude_pct: 97        # still at/above after relief → exclude the host from placement
-  include_below_pct: 85  # a host this kit excluded for its disk comes back only below this (hysteresis)
   hold_alarm_min: 30     # held longer than this: one incident message. A shorter hold stays in the COS ledger.
 entry_node: recipe
 nodes:

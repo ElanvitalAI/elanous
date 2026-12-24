@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MARKS-STAY": {
+      "expect": "green",
+      "reason": "A mark of a PR against main stays on the shared list for its head, and the reading goes round all open PRs",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

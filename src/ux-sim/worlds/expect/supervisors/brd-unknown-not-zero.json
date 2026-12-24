@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRD-UNKNOWN-NOT-ZERO": {
+      "expect": "green",
+      "greenSince": "0.4.27",
+      "reason": "Unread idle sources stay unmeasured rather than making supply look ample."
+    }
+  }
+}

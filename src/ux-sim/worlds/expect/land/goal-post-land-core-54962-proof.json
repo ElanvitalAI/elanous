@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-54962-PROOF": {
+      "expect": "green",
+      "reason": "Real placement completes three-start waiting goals when their board turns green or their PR lands, while unfinished and other retry cases retain their results.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

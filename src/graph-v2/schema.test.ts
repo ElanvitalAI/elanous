@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { productReader } from '../ux-sim/sim-world/product-files.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simWorldScenarios } from '../ux-sim/sim-world/graph/weave-human-door-apply-lint.js';
@@ -22,6 +23,14 @@ describe('GRAPH-YAML-SCHEMA (GAP row 21)', () => {
     expect(schema.capLevels).toEqual(['L0', 'L1', 'L2', 'L3']);
     expect(() => parseGraphV2Schema(null)).toThrow();
     expect(() => parseGraphV2Schema({ apiVersion: 'bad' })).toThrow();
+  });
+
+  test('canonical schema carries the grow top-level word', () => {
+    const schema = loadGraphV2Schema();
+    expect(schema.topLevelFields.optional).toContain('grow');
+    const yaml = `apiVersion: elanous.dev/graph/v2\ngraph: { id: grow-test, version: 1.0.0, layer: flow, purpose: test }\ngrow: {}\nentry: start\nnodes: [{ id: start, type: gate }]\nedges: [{ from: start, to: done }]\nterminal: [done]\n`;
+    expect(validateGraphV2AgainstSchema(yaml, schema).issues.filter(issue => issue.path === 'grow')).toEqual([]);
+    expect(lowerGraphV2(yaml).errors.filter(issue => issue.path.endsWith('/grow'))).toEqual([]);
   });
 
   test('schema == parser parity holds across runtime vocabularies and release-graph.schema.yaml superset', () => {
@@ -117,7 +126,7 @@ test('apply scene refuses all six unsafe paths and admits same-head landing acro
       expect(await scenario.run({
         seed, universeRoot, world, engine, scenarioId: scenario.id,
         recorder: { ...recorder, event: (_name, row) => { events.push(row); } },
-        random: () => 0.5,
+        readProduct: productReader(process.cwd(), recorder, new Set()), random: () => 0.5,
         device: () => { throw new Error('No devices are registered for this scene'); },
       })).toEqual({ ok: true });
       expect(events).toHaveLength(7);

@@ -54,7 +54,7 @@ describe('SPOT-HOSTCAP-FROM-POLICY', () => {
         roles: ['gate'], priority: 40, health: 'healthy', loadAt: now.toISOString(), paid: true, paidApproved: true, hq: false, source: 'ledger', note: null,
         guardian: { capacity: { cores: 8, memGb: 61, slots: 3 } },
       }];
-      expect(deskHostSlots(settings, now.getTime(), undefined, deskFacts).capOf('spot-61g')).toBe(3);
+      expect(deskHostSlots(settings, now.getTime(), undefined, deskFacts).capOf('spot-61g')).toBe(2);   // the knob is a ceiling: 61 GB hold two checks of 21 GB
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

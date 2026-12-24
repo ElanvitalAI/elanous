@@ -9,7 +9,7 @@ period_min: 5
 check_limit_min: 5 # verification timeout; independent of measurement cadence
 status_max_age_min: 10
 result_overdue_min: 15 # no result for main for so long: one case with every server's reason goes to HEAL (DIRECTOR 2026-12-24)
-open_repair_cap: 20
+open_repair_cap: 20 # main repairs at work at once, from the start to the PR. Open PRs are not counted: they wait for the landing line, not for a body
 open_repairs_keep_min: 120 # GitHub unread: the last list of open repair PRs still counts for the cap this long
 known_goals_per_tick: 20 # new repair goals one tick opens for failures the gates saw on main, newest first
 running_max: 4 # main repairs the fleet runs at once, ahead of the roster (DIRECTOR 2026-12-22)

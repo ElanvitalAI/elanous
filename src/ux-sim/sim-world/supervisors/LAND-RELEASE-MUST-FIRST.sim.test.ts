@@ -31,6 +31,38 @@ test('LAND-RELEASE-MUST-FIRST scene is green twice in the same folder', async ()
   }
 }, 60_000);
 
+test('a changed must-land list is reread on the next pick and retains order and parents', async () => {
+  let lines: QueueLine[] = [
+    { pr: 99, note: '' }, { pr: 20, note: 'p0' }, { pr: 11, note: 'stack-parent:#10' },
+    { pr: 12, note: '' }, { pr: 10, note: '' },
+  ];
+  let must = [99];
+  const landed = new Set<number>();
+  const base = parseLandTrainPolicy(await Bun.file(join(REPO, 'graphs/policies/land-train.yaml')).text());
+  const policy = { ...base, train: { ...base.train, minCars: must.length, maxCars: must.length } };
+  const deps: ServeDeps = {
+    queue: {
+      read: () => lines,
+      take: (prs) => { lines = lines.filter(q => !prs.includes(q.pr)); },
+      requeue: (back) => { lines = [...back, ...lines]; },
+    },
+    mustLandList: () => must, landed: pr => landed.has(pr),
+    resolve: async prs => ({ cars: prs.map(pr => ({ pr, head: 'a'.repeat(40), files: [`src/${pr}.ts`], changedLines: 1, priorRefusals: 0, receipt: `receipt-${pr}` })), skipped: [] }),
+    runTrain: async () => { throw new Error('unused'); }, wait: async () => {}, ledger: () => {},
+  };
+  const pick = async () => {
+    const prs = (await pickTrain(deps, policy, new Set(), new Set())).map(car => car.pr);
+    prs.forEach(pr => landed.add(pr));
+    return prs;
+  };
+  expect(await pick()).toEqual([99]);
+  must = [12, 11];
+  expect(await pick()).toEqual([12]);
+  expect(await pick()).toEqual([10]);
+  expect(await pick()).toEqual([11]);
+  expect(await pick()).toEqual([20]);
+});
+
 test('must-land parse/format validates release and PR numbers and rejects malformed values', () => {
   expect(parseMustLandValue('')).toBeNull();
   expect(parseMustLandValue('0.4.25:102,101,102')).toEqual({ release: '0.4.25', prs: [102, 101] });

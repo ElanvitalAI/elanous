@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { buildFederationLadder } from '../../../msg/hand-raise-ladder.js';
 import { MsgStore } from '../../../msg/msg-store.js';
 import { seatAssign, type SeatAssignDeps } from '../../../seat/seat-assign.js';
-import { readPrescriptionMailPolicy } from '../../../kit/mail-door/prescription-mail.js';
+import { readPrescriptionMailPolicy, unansweredRows } from '../../../kit/mail-door/prescription-mail.js';
 import { createBody as createHandStewardBody, type DspDeps as HandStewardDeps } from '../../../loop-agent/bodies/hand-steward.js';
 import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
@@ -24,6 +24,21 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   const storePath = join(stateRoot, 'msg', 'messages.sqlite');
   const policy = readPrescriptionMailPolicy();
   if (!policy) return fail('policy-missing', 'graphs/policies/prescription-mail.yaml unreadable');
+
+  const base = { from: 'OP', to: 'HAND-1', deadlineAt: atMin(0).toISOString(), createdAt: atMin(0).toISOString() };
+  const classified = unansweredRows([
+    { ...base, id: 101, kind: 'assign', body: 'ordinary assignment' },
+    { ...base, id: 102, kind: 'request', body: '[SEAT-ASSIGN] ordinary request' },
+    { ...base, id: 103, from: 'DSP', kind: 'assign', body: '[SEAT-ASSIGN] real assignment' },
+  ], policy, 'COS', atMin(35));
+  const actual = classified.map(row => ({ to: row.to, refs: row.refs }));
+  const expected = [
+    { to: 'DSP', refs: ['cos:unanswered', 'cos:unanswered:assign', 'msg:103', 'owner:HAND-1'] },
+    { to: 'OP', refs: ['cos:unanswered', 'msg:101', 'owner:HAND-1'] },
+    { to: 'OP', refs: ['cos:unanswered', 'msg:102', 'owner:HAND-1'] },
+  ];
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) return fail('seat-assign-classification', actual);
+  ctx.recorder.event('classification', { actual });
 
   let clock = atMin(0);
   const now = () => clock;

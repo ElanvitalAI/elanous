@@ -41,7 +41,7 @@ export interface ChecklistAmendPlan {
 }
 
 /** Read and guard the amend options before the write: a registered contract is replaced only with a reason. */
-export function prepareChecklistAmend(version: string, ids: readonly string[], opts: ChecklistAmendOpts): ChecklistAmendPlan {
+export function prepareChecklistAmend(version: string, ids: string[], opts: ChecklistAmendOpts): ChecklistAmendPlan {
   const amends = opts.contract !== undefined || opts.proofUniverse !== undefined || opts.proofCommand !== undefined;
   if (!amends) return { patch: opts.reason?.trim() ? { reason: opts.reason.trim() } : {} };
   const rows = listChecklist(version).items;
@@ -51,12 +51,19 @@ export function prepareChecklistAmend(version: string, ids: readonly string[], o
     throw new CliUserError('Provide both --proof-universe and --proof-command.', '--proof-universe test --proof-command "bun test src/example.test.ts"');
   const contract = checklistContractOpt(opts);
   // The cell's own edge and event change through one door only, which asks for a checker of another company (AMEND-ROWS-ONE-DOOR).
+  const rejected = new Map<string, CliUserError>();
   if (contract.contract) for (const id of ids) {
     const old = rows.find((row) => row.id === id)?.contract;
     const moved = [old?.edges[0] && old.edges[0].case !== contract.contract.edges[0]?.case && 'first edge', old?.universe?.[0] && old.universe[0].event !== contract.contract.universe?.[0]?.event && 'first event'].filter(Boolean);
-    if (moved.length) throw new CliUserError(`${id}: --contract cannot change the ${moved.join(' and the ')} of a registered cell`, `Keep both as they are here. To change them: eln release checklist rows ${id} --file <rows.json>`);
+    if (moved.length) rejected.set(id, new CliUserError(`${id}: --contract cannot change the ${moved.join(' and the ')} of a registered cell`, `Keep both as they are here. To change them: eln release checklist rows ${id} --file <rows.json>`));
   }
   const proof = doneProofOpt(opts);
+  if (rejected.size === ids.length && rejected.size) throw rejected.values().next().value!;
+  if (rejected.size) {
+    for (const error of rejected.values()) console.error(`❌ ${error.message}\n  ↳ ${error.hint}`);
+    ids.splice(0, ids.length, ...ids.filter((id) => !rejected.has(id)));
+    process.exitCode = 1;
+  }
   return {
     patch: { origin: { by: 'hand', via: 'cli' } as const, ...contract, ...(proof ? { doneProof: proof } : {}), ...(opts.reason?.trim() ? { reason: opts.reason.trim() } : {}) },
     ...(opts.contract !== undefined ? { statusBefore: new Map(ids.map((id) => [id, rows.find((row) => row.id === id)?.status])) } : {}),

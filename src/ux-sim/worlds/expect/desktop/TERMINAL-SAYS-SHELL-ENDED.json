@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINAL-SAYS-SHELL-ENDED": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TERMINAL-SAYS-SHELL-ENDED",
+      "reason": "The page gets the last output, then the end with its code, once."
+    }
+  }
+}

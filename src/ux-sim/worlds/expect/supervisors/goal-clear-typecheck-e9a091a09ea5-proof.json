@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-TYPECHECK-E9A091A09EA5-PROOF": {
+      "expect": "green",
+      "reason": "Pinned diagnostics reproduce and repaired behavior remains correct",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -45,7 +45,7 @@ export interface BrainDoorPolicy {
   readonly paidSuspectCardKey?: string;
   /** what each brain family can and must not do, and how the rest are ranked (absent = listed order) */
   readonly fit?: { readonly families: Readonly<Record<string, { readonly has: readonly string[]; readonly never: readonly string[] }>>; readonly nearResetHours: number; /** % of a subscription window one run uses, until the next snapshot shows it */ readonly runPct: number;
-    readonly success: { readonly windowDays: number; readonly minRuns: number; readonly gapPct: number; /** runs in a row without a result, after which a brain gets one new goal at a time (0 = never) */ readonly oneAtATimeAfter: number } };
+    readonly success: { readonly windowDays: number; readonly minRuns: number; readonly gapPct: number; /** times the brain gave no answer since its last result, on one server or on this many servers, after which it gets one new goal at a time there or everywhere (0 = never) */ readonly oneAtATimeAfter: number; /** at most this many at once for such a brain when no other can take the work */ readonly aloneMax: number; /** causes of a goal or a host: no run of the brain */ readonly notTheBrain: readonly string[]; /** causes that say the brain gave no answer */ readonly brainFaults: readonly string[] } };
   /** used percent from which an account takes new long work only when no other subscription can */
   readonly nearFullPercent?: number;
   readonly paidOnlyWhenSubscriptionsOut: boolean;
@@ -125,7 +125,8 @@ export function parseBrainDoorPolicy(text: string, file = 'brain-door.yaml'): { 
     loginUsageMin: num(facts.login_usage_min, 'facts.login_usage_min'),
     paidSuspectCardKey: String(obj(doc.paid).suspect_card_key ?? ''),
     ...(doc.fit ? { fit: { families, nearResetHours: num(ft.near_reset_hours, 'fit.near_reset_hours'), runPct: num(ft.run_pct, 'fit.run_pct'), success: { windowDays: num(sc.window_days, 'fit.success.window_days'),
-      minRuns: num(sc.min_runs, 'fit.success.min_runs', 1), gapPct: num(sc.gap_pct, 'fit.success.gap_pct'), oneAtATimeAfter: num(sc.one_at_a_time_after ?? 0, 'fit.success.one_at_a_time_after') } } } : {}),
+      minRuns: num(sc.min_runs, 'fit.success.min_runs', 1), gapPct: num(sc.gap_pct, 'fit.success.gap_pct'), oneAtATimeAfter: num(sc.one_at_a_time_after ?? 0, 'fit.success.one_at_a_time_after'),
+      aloneMax: num(sc.alone_max ?? 1, 'fit.success.alone_max', 1), notTheBrain: strs(sc.not_the_brain), brainFaults: strs(sc.brain_faults) } } } : {}),
     nearFullPercent: num(obj(doc.near_full).percent, 'near_full.percent', 1),
     paidOnlyWhenSubscriptionsOut: obj(doc.paid).only_when_subscriptions_out !== false,
     failoverMaxPerRun: num(obj(doc.failover).max_per_run, 'failover.max_per_run', 1),

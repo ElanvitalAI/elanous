@@ -29,6 +29,7 @@ supervises:
   - { graph: fleet-refill, kpis: [] }
   - { graph: fleet-ship, kpis: [] }
   - { graph: fleet-spot-move, kpis: [] }
+  - { graph: fleet-lend, kpis: [] }
 body:
   entry_node: finish
   terminal_nodes: [done, failed]

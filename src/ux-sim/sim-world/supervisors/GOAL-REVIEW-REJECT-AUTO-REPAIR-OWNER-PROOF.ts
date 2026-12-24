@@ -74,6 +74,7 @@ export interface OwnerWorldOptions { readonly onlyPr?: number;
   readonly prs?: readonly SimPr[]; readonly landsAfterPlan?: readonly number[];
   /** No policy port: the owner nodes load the shipped policy with this world's operating values, as the live run does. */
   readonly shippedPolicy?: boolean;
+  readonly notice?: (to: string, text: string, correlationId: string) => void;
   readonly failFirstSpawn?: boolean; readonly activityReads?: number[][]; readonly ownDiffId?: (head: string) => string | null; readonly pushedAgoMin?: Readonly<Record<number, number>> }
 
 export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld {
@@ -110,6 +111,7 @@ export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld 
     reviewHoldPolicy: () => hold, callLLM: null, reviewTriagePolicy: () => loadReviewTriagePolicy(),
     repairOwner: {
       ...live,
+      ...(o.notice ? { notice: o.notice } : {}),
       // REPAIR-GATE-OPEN (12-15): the shipped policy has no gate · the scene keeps proving the gated path on a gated copy
       ...(o.shippedPolicy ? {} : { policy: () => { const p = loadRepairOwnerPolicy(); return { ...p, launch: { ...p.launch, gateCell: GATE } }; } }),
       cellStatus: id => {

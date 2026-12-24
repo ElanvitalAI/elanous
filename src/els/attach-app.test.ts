@@ -1413,6 +1413,38 @@ test('idle relaunch waits while the pane context menu is open', async () => {
   h.app.key('\u0002q');
 });
 
+// ELS-WAVE-FOLLOWS-NEWEST-BUILD, scene 7: els restarts right after the headquarters has the new build, while a person types without a pause.
+test('a person types through the restart of els and the offer of a new build: every key arrives once and in order, and the screen changes only at the first quiet moment', async () => {
+  const idleMs = 3_000, panes = [row('operator', 'p1', 'One', 'idle'), row('review', 'p2', 'Two', 'idle')], attempted: string[] = [];
+  let now = 0, typed = '';
+  const h = harness(listOf(...panes), { cols: 120, rows: 24 }, {}, undefined, {
+    now: () => now, reconnect: RAIL_POLICY, ownBuild: { sha: 'old', builtAt: 1 }, relaunch: { idleMs, prepare: async sha => { attempted.push(sha); return true; } },
+  });
+  const type = async (from: number, to: number) => {
+    for (let i = from; i < to; i++) { const key = String.fromCharCode(97 + i % 26); typed += key; h.app.key(key); now += 500; h.tick(); await Bun.sleep(0); }
+  };
+  await h.app.start('p2');
+  const frame = (screen: string) => h.attachments.at(-1)!.handlers.onFrame({ pane: 'p2', seq: 1, screen, back: 0, rows: 12, cols: 80 });
+  frame('BEFORE');
+  await type(0, 20);
+  h.setLsAway('els: read ECONNRESET');                       // the server restarts under the typing person
+  h.attachments.at(-1)!.handlers.onEnd(1, 'els: read ECONNRESET');
+  await type(20, 30);
+  expect(h.lastScreen()).toContain('BEFORE');                // the screen stays
+  h.setLsAway(undefined);
+  h.setListing(JSON.stringify({ panes, serverBuild: { sha: 'new', builtAt: 2 }, clientRefreshSha: 'new' }));
+  for (let i = 0; i < 20 && h.attachments.length < 2; i++) await type(30 + i, 31 + i);
+  expect(h.attachments.at(-1)!.pane).toBe('p2');
+  frame('AFTER');
+  await type(50, 90);                                        // 20 s more without a pause: the new build is offered and waits
+  expect(attempted).toEqual([]);
+  expect(h.lastScreen()).toContain('AFTER');
+  expect(h.attachments.flatMap(view => view.typed).join('')).toBe(typed);
+  now += idleMs; h.tick(); await Bun.sleep(5);               // the first quiet moment
+  expect(attempted).toEqual(['new']);
+  expect((await h.app.done).relaunch).toMatchObject({ pane: 'p2' });
+});
+
 test('relaunch scene: a newer installed build waits for typing and restores the selected pane and scrollback', async () => {
   let now = 0;
   const idleMs = 3_000;
@@ -1445,6 +1477,7 @@ test('relaunch scene: a newer installed build waits for typing and restores the 
   old.tick(); await Bun.sleep(0);
   expect(attempted).toEqual([serverBuild.sha]);
   old.app.key('more');
+  expect(attachment.typed).toEqual(['still typing', 'more']);
   installReady(true);
   await Bun.sleep(0);
   expect(attachment.detached).toBe(false);

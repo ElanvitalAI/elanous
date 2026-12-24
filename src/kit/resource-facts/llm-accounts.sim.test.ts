@@ -52,7 +52,8 @@ describe('pack — lint and the live values of 11-27', () => {
     expect(l.errors).toEqual([]);
     expect(l.revision).toMatch(/^[0-9a-f]{12}$/u);
     const codex = l.pack!.providers['openai-codex']!;
-    expect(codex.order).toEqual(['team', 'third', 'default']);
+    expect(codex.order).toEqual(['team', 'third', 'fourth', 'default']);
+    expect([codex.accounts.fourth!.credits, codex.accounts.fourth!.capPercent]).toEqual([false, 95]);
     expect(codex.accounts.team!.credits).toBe(false);
     expect(codex.accounts.third!.credits).toBe(false);
     expect(codex.accounts.default!.credits).toBe(true);
@@ -169,14 +170,14 @@ describe('YAML edit (credits off) → the next decision stops credits, no restar
       expect(Date.now() - t0).toBeLessThan(30_000);
       expect(loadLlmAccountPack().revision).not.toBe(rev0);
       expect(decidedCodexQuotaPolicy()).toBe('fallback');
-      expect(decidedRotationThresholds()).toEqual({ team: 95, third: 95, default: 85 });
+      expect(decidedRotationThresholds()).toEqual({ team: 95, third: 95, fourth: 95, default: 85 });
     });
   }
 });
 
 describe('overrides — ranked, expiring, explained', () => {
   test('CEO «no credits» beats the guardian phase credits-default and an OP allow; the conflict is reported', () => {
-    state('credits-default', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3' });
+    state('credits-default', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:fourth': 'L3', 'openai-codex:default': 'L3' });
     expect(decidedCreditAccounts('openai-codex')).toEqual(['default']);
     const op = setOverride({ by: 'OP', scope: 'openai-codex:default', action: 'credits_allow', why: 'keep the train moving', until: '6h' });
     const ceo = setOverride({ by: 'CEO', scope: 'openai-codex', action: 'credits_deny', why: 'no credits today', until: '12h', ref: 'dec-1630', crownApproves });
@@ -223,7 +224,7 @@ describe('overrides — ranked, expiring, explained', () => {
     expect(after.accounts.find(x => x.account === 'default')!.credits.value).toBe(true);
   });
   test('safety (credit floor) denies above OP and guardian; only the CEO lifts it', () => {
-    state('credits-default', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3', 'openai-codex:default:credits': 'L3' });
+    state('credits-default', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:fourth': 'L3', 'openai-codex:default': 'L3', 'openai-codex:default:credits': 'L3' });
     setOverride({ by: 'OP', scope: 'openai-codex:default', action: 'credits_allow', why: 'push through' });
     let def = llmAccountDecision().accounts.find(a => a.account === 'default')!;
     expect([def.credits.value, def.credits.winner!.layer]).toEqual([false, 'safety']);
@@ -242,7 +243,7 @@ describe('overrides — ranked, expiring, explained', () => {
     expect(decidedFallbackChain()).toEqual(['openrouter']);
   });
   test('a skipped account with credits is NOT on the subscription route — credits path only; rotation leaves it at once', () => {
-    state('credits-default', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3' });
+    state('credits-default', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:fourth': 'L3', 'openai-codex:default': 'L3' });
     const def = llmAccountDecision().accounts.find(a => a.account === 'default')!;
     expect([def.subscriptionRoutable, def.credits.value, def.routable, def.rotateAtPercent]).toEqual([false, true, true, 0]);
     expect(decidedCreditAccounts('openai-codex')).toEqual(['default']);
@@ -282,7 +283,7 @@ describe('overrides — ranked, expiring, explained', () => {
   test('demote moves an account behind the others even at L0', () => {
     const { decidedAccountOrder } = require('./llm-decide.js') as typeof import('./llm-decide.js');
     setOverride({ by: 'OP', scope: 'openai-codex:team', action: 'demote', why: 'team flaky' });
-    expect(decidedAccountOrder('openai-codex')).toEqual(['third', 'default', 'team']);
+    expect(decidedAccountOrder('openai-codex')).toEqual(['third', 'fourth', 'default', 'team']);
   });
   test('a consumer deciding right after a change is written at once (stale within the grace, not 5 min later)', () => {
     const { reportApplied, readAppliedReports } = require('./llm-decide.js') as typeof import('./llm-decide.js');
@@ -305,8 +306,8 @@ describe('overrides — ranked, expiring, explained', () => {
   });
   test('a valid pack with nothing routable answers [] — never the old config order', () => {
     const { decidedAccountOrder } = require('./llm-decide.js') as typeof import('./llm-decide.js');
-    expect(decidedAccountOrder('openai-codex')).toEqual(['team', 'third', 'default']);
-    state('fallback-openrouter', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3', 'openai-codex:default:credits': 'L2' });
+    expect(decidedAccountOrder('openai-codex')).toEqual(['team', 'third', 'fourth', 'default']);
+    state('fallback-openrouter', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:fourth': 'L3', 'openai-codex:default': 'L3', 'openai-codex:default:credits': 'L2' });
     expect(decidedAccountOrder('openai-codex')).toEqual([]);
   });
   test('a level action mode:<phase> is a phase claim (rank level) and shows in explain', () => {
@@ -334,12 +335,12 @@ describe('overrides — ranked, expiring, explained', () => {
     expect([def.skip.value, def.credits.value, def.routable]).toEqual([false, false, true]);
   });
   test('phase fallback-openrouter: codex not routable, chain from step 0', () => {
-    state('fallback-openrouter', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3', 'openai-codex:default:credits': 'L2' });
+    state('fallback-openrouter', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:fourth': 'L3', 'openai-codex:default': 'L3', 'openai-codex:default:credits': 'L2' });
     const d = llmAccountDecision();
     expect(d.route['openai-codex']).toEqual([]);
     expect(decidedCreditAccounts('openai-codex')).toEqual([]);
     expect(decidedFallbackChain()).toEqual(['openrouter']);
-    expect(decidedRotationThresholds()).toEqual({ team: 0, third: 0, default: 0 });
+    expect(decidedRotationThresholds()).toEqual({ team: 0, third: 0, fourth: 0, default: 0 });
   });
   for (const seed of [1, 2, 3, 4, 5]) {
     test(`rank invariant under random override order (seed ${seed})`, () => {
@@ -392,7 +393,7 @@ function creditState(levels: Record<string, string>, balances: Record<string, nu
 describe('credit mix as YAML — every provider · until_reset · credit_order · uses · [overlay] layer', () => {
   test('paid-credit phase: team 14k · third 22k · default 8.5k → credit route third → team → default (by_balance_desc)', () => {
     writeFileSync(join(dir, 'overlay.yaml'), HQ_OVERLAY);
-    creditState({ 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3' },
+    creditState({ 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:fourth': 'L3', 'openai-codex:default': 'L3' },
       { 'openai-codex:team': 14_000, 'openai-codex:third': 22_000, 'openai-codex:default': 8_500 });
     const d = llmAccountDecision();
     expect(d.creditRoute['openai-codex']).toEqual({ order: 'by_balance_desc', accounts: ['third', 'team', 'default'] });
@@ -403,7 +404,7 @@ describe('credit mix as YAML — every provider · until_reset · credit_order �
   });
   test('team resets → team back to subscription, credits off; third and default keep the credit route', () => {
     writeFileSync(join(dir, 'overlay.yaml'), HQ_OVERLAY);
-    creditState({ 'openai-codex:team': 'L0', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3' },
+    creditState({ 'openai-codex:team': 'L0', 'openai-codex:third': 'L3', 'openai-codex:fourth': 'L3', 'openai-codex:default': 'L3' },
       { 'openai-codex:team': 14_000, 'openai-codex:third': 22_000, 'openai-codex:default': 8_500 });
     const d = llmAccountDecision();
     const team = d.accounts.find(a => a.id === 'openai-codex:team')!;
@@ -413,7 +414,7 @@ describe('credit mix as YAML — every provider · until_reset · credit_order �
   });
   test('listed credit_order keeps the pack order', () => {
     writeFileSync(join(dir, 'overlay.yaml'), HQ_OVERLAY.replace('credit_order: by_balance_desc', 'credit_order: listed'));
-    creditState({ 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3' },
+    creditState({ 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:fourth': 'L3', 'openai-codex:default': 'L3' },
       { 'openai-codex:team': 14_000, 'openai-codex:third': 22_000, 'openai-codex:default': 8_500 });
     expect(llmAccountDecision().creditRoute['openai-codex']).toEqual({ order: 'listed', accounts: ['team', 'third', 'default'] });
   });
@@ -469,7 +470,7 @@ describe('GUARDIAN-STATE-STALE-CREDITS — a frozen guardian state is unknown, n
   const frozenAt = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
   test('fresh (10 min): the guardian phase and levels hold — credits path only, team skipped', () => {
     writeFileSync(join(dir, 'overlay.yaml'), HQ_OVERLAY);
-    creditState({ 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3' },
+    creditState({ 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:fourth': 'L3', 'openai-codex:default': 'L3' },
       { 'openai-codex:team': 6094, 'openai-codex:third': 6094, 'openai-codex:default': 4572 }, frozenAt(10));
     const d = llmAccountDecision();
     expect(d.phase.value).toBe('credits-default');
@@ -479,7 +480,7 @@ describe('GUARDIAN-STATE-STALE-CREDITS — a frozen guardian state is unknown, n
   });
   test('stale (295 min > 45): subscription levels read L0 · the stale phase is not applied · until_reset credits OFF · one warning', () => {
     writeFileSync(join(dir, 'overlay.yaml'), HQ_OVERLAY);
-    creditState({ 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3' },
+    creditState({ 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:fourth': 'L3', 'openai-codex:default': 'L3' },
       { 'openai-codex:team': 6094, 'openai-codex:third': 6094, 'openai-codex:default': 4572 }, frozenAt(295));
     const d = llmAccountDecision();
     expect(d.phase.value).toBe('normal');
@@ -488,13 +489,13 @@ describe('GUARDIAN-STATE-STALE-CREDITS — a frozen guardian state is unknown, n
     const team = d.accounts.find(a => a.id === 'openai-codex:team')!;
     const third = d.accounts.find(a => a.id === 'openai-codex:third')!;
     expect([team.subscriptionRoutable, team.credits.value, third.subscriptionRoutable, third.credits.value]).toEqual([true, false, true, false]);
-    expect([...d.route['openai-codex']!].sort()).toEqual(['default', 'team', 'third']);
+    expect([...d.route['openai-codex']!].sort()).toEqual(['default', 'fourth', 'team', 'third']);
     expect(d.warnings.some(w => w.includes('is 295 min old (> levels.state_max_age_min 45) — unknown: subscription levels read L0 (subscription first) · its phase credits-default is not applied'))).toBe(true);
     expect(explainLines(d)[0]).toContain('⚠ STALE 295 min > 45 — unknown: subscription first, its phase not applied');
   });
   test('stale: a credit safety stop (balance at the floor → credits L3) is kept — a stale stop only ever stops spending', () => {
     writeFileSync(join(dir, 'overlay.yaml'), HQ_OVERLAY);
-    state('credits-default', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:default': 'L3', 'openai-codex:default:credits': 'L3' }, frozenAt(120));
+    state('credits-default', { 'openai-codex:team': 'L3', 'openai-codex:third': 'L3', 'openai-codex:fourth': 'L3', 'openai-codex:default': 'L3', 'openai-codex:default:credits': 'L3' }, frozenAt(120));
     const def = llmAccountDecision().accounts.find(a => a.account === 'default')!;
     expect([def.subscriptionRoutable, def.credits.value, def.credits.winner!.layer]).toEqual([true, false, 'safety']);
   });

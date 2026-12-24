@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { graphDocument } from '../src/graph-v2/graph-document.js';
 import { compileGraphTemplate, defaultGraphsDir } from '../src/self-implement/graph-templates.js';
 import { parseGraphOverlayYaml } from '../src/self-implement/graph-overlay-yaml.js';
 import { parseGraphTemplateYaml } from '../src/self-implement/graph-yaml.js';
@@ -34,8 +34,8 @@ function yamlFiles(directory: string, list: (path: string) => string[]): string[
   }
 }
 
-function rawUnknownNodeKeys(source: string): readonly string[] {
-  const document = parseYaml(source);
+function rawUnknownNodeKeys(source: string, file: string): readonly string[] {
+  const document: unknown = graphDocument(source, file);
   if (document === null || typeof document !== 'object') return [];
   const nodes = (document as Record<string, unknown>).nodes;
   if (!Array.isArray(nodes)) return [];
@@ -74,7 +74,7 @@ export function measureGraphDeclarationLoss(options: GraphDeclarationLossOptions
       continue;
     }
     try {
-      for (const key of rawUnknownNodeKeys(source)) {
+      for (const key of rawUnknownNodeKeys(source, path)) {
         unknownNodeKeys += 1;
         increment(unknownNodeKeysByKey, key);
       }

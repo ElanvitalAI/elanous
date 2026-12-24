@@ -30,9 +30,13 @@ describe('liveSiteVault (ELANOUS-BROWSER-EXT-ACCOUNT-1)', () => {
     await setSecretAsync('site:alpha.example.test:username', 'vault-user-alpha');
     await setSecretAsync('site:alpha.example.test:password', 'vault-pass-alpha!');
     await setSecretAsync('site:beta.example.test:password', 'vault-pass-beta!');
+    await setSecretAsync('site:alpha.example.test:password:pending', 'not-a-password-value');
+    await setSecretAsync('site:bad:host:password:pending', 'ignored');
+    await setSecretAsync('site:beta.example.test:password:revision:pending', 'ignored');
 
     const vault = liveSiteVault(parseCompanionPolicy().credentials);
-    expect(await vault.has('Alpha.Example.Test')).toEqual({ username: true, password: true });
+    expect(await vault.listPendingRotations!()).toEqual([{ site: 'alpha.example.test', since: '' }]);
+    expect(await vault.has('Alpha.Example.Test')).toEqual({ username: true, password: true, pendingRotation: true });
     expect(await vault.has('beta.example.test')).toEqual({ username: false, password: true });
     expect(await vault.has('missing.example.test')).toEqual({ username: false, password: false });
 

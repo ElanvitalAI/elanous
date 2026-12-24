@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: WEAVE-WORDS-AND-OUR-RECIPES
+    module: src/ux-sim/sim-world/graph/WEAVE-WORDS-AND-OUR-RECIPES.ts

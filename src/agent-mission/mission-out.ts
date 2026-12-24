@@ -1,6 +1,6 @@
 import { registerMissionScratch } from './mission-scratch.js';
 import { assertSessionHome, continuedArgs, continueMismatch, continueRefusal, firstGoalOf, sessionIdOf, type MissionContinues, type MissionSession } from './mission-continue.js';
-import { AccountAtLineError, TAKEOVER_NOTE, codexAccountLine, watchCodexLine } from './codex-line-stop.js';
+import { AccountAtLineError, SessionAccountClosedError, TAKEOVER_NOTE, codexAccountLine, watchCodexLine } from './codex-line-stop.js';
 import { codexMissionEffort, codexMissionModel, codexPrompt, measureModel, modelArgs, modelRefusal } from './mission-model.js';
 import { approvalWait, waitingMissions } from './approval-wait.js';
 import { missionBlockedJudge, missionRowsJudge, type MissionBlockedJudge } from './mission-blocked.js';
@@ -17,7 +17,7 @@ import type { Command } from 'commander';
 import { isPidAlive } from '../process/pid-liveness.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import type { AsyncLockHandle } from '../storage/file-lock.js';
-import { applyMissionCodexHome, liveCodexHomePorts, pinCodexWorkerHome, type LiveCodexHomePorts } from './codex-cli-home.js';
+import { applyMissionCodexHome, codexAccountClosed, liveCodexHomePorts, pinCodexWorkerHome, type CodexCliHomeChoice, type LiveCodexHomePorts } from './codex-cli-home.js';
 import type { HeldSeat } from '../worker/body-seat.js';
 import { missionBodyReady, nextMissionBody, reportMissionBody, type MissionBodyChoice, type MissionBodyReady } from './mission-body.js';
 import { applyMissionWorkerPin, MISSION_PINNED_ELN_BIN, resolvePinnedMissionWorker } from './cli-worker-session.js';
@@ -765,7 +765,7 @@ export type MissionWorkerDeps = {
   /** MISSION-BODY-ROTATE-ON-NO-PROGRESS: the work tree's HEAD and whether it has edits (null = not a git work tree) — default: git. */
   progress?: MissionProgressProbe;
   relay?: Parameters<typeof import('./hq-relay-mission.js').prepareHqRelayMission>[1];
-  /** Is the test this mission repairs green already? — default: worker/already-green.ts greenAlready. */
+  /** Is the test this mission repairs green already, in each of three runs? — default: worker/already-green.ts greenAlready. */
   greenAlready?: typeof import('../worker/already-green.js').greenAlready;
   /** The memory seat of this host — default: body-seat.ts missionSeat. */
   seat?: (missionId: string, stopped: () => boolean) => Promise<HeldSeat | null>;
@@ -783,7 +783,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     if (!runAgent || deps.seat) seat = await (deps.seat ?? (await import('../worker/body-seat.js')).missionSeat)(missionId, () => store.read(missionId)?.status !== 'running');
     if (store.read(missionId)?.status !== 'running') return;
     // MISSION-ASKS-TEST-FIRST: the test is the witness, never a brain's word. Red, cut or unread = the body starts as before.
-    const already = await import('../worker/already-green.js'), first = record.continues ? null : already.askFirstOf(record.prompt);
+    const already = await import('../worker/already-green.js'), named = record.continues ? [] : already.testsOf(record.prompt), first = named.length === 1 ? named[0]! : null;
     const green = first && await (deps.greenAlready ?? already.greenAlready)({ repo: record.cwd, file: first.file, goal: first.goal, most: 600 });   // not-policy: work_limits.command_default_sec decides first
     if (store.read(missionId)?.status !== 'running') return;
     if (green) {
@@ -942,6 +942,8 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       // Probe the final body too: exhausted empty turns must persist as failed.
       const after = before && result.code === 0 ? probe(record.cwd) : null;
       result = rejectEmptyTurn(result, before, after);
+      const submitted = store.read(missionId)?.pendingFinalReply;
+      if (needsCommit === false && result.code === 0 && submitted && (!existsSync(record.outputPath) || statSync(record.outputPath).size === 0)) writeFileSync(record.outputPath, submitted);
       const answered = existsSync(record.outputPath) && statSync(record.outputPath).size > 0;
       const noProgress = result.failureClass === 'no-progress' || (needsCommit === false && result.code === 0 && !relay && !answered) || (!!before && !!after && after.head === before.head && !after.dirty && !answered && startupClass(result) === undefined);
       const failureClass = await recordTry(currentRecord.agent, result, noProgress);
@@ -1101,19 +1103,23 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     try {
       const task = prompt + '\nUse $TMPDIR for all temporary working copies. It is removed on exit.';
       const child = { ...record, agent: record.agent };
-      const full: AccountAtLineError[] = [];
+      const full: (AccountAtLineError | SessionAccountClosedError)[] = [];
       for (;;) {
         try {
           if (!full.length) return await runChild(child, task, line, scratch.path);
           const ports = codexHomePorts ?? liveCodexHomePorts(baseEnv.HOME?.trim() || undefined);
           // As the door's own choice: an account that may bill credits is never taken.
-          return await runChild({ ...child, account: undefined, doorChosen: true, continues: undefined, takeover: true }, `${TAKEOVER_NOTE}\n\n${task}`, line, scratch.path,
+          // A new session has read nothing: a later turn's text alone (a red check) would not say what the work is.
+          const kept = createMissionOutStore(root), goal = record.continues ? firstGoalOf(id => kept.read(id), record.missionId) : '';
+          const said = goal ? kept.replies(record.missionId).at(-1)?.text ?? (record.continues ? kept.replies(record.continues.missionId).at(-1)?.text : undefined) : undefined;
+          const whole = goal && !task.includes(goal) ? `${goal}\n\n${said ? `## What the last worker reported\n${said}\n\n` : ''}## What the last turn was told\n${task}` : task;
+          return await runChild({ ...child, account: undefined, doorChosen: true, continues: undefined, takeover: true }, `${TAKEOVER_NOTE}\n\n${whole}`, line, scratch.path,
             { ...ports, accounts: () => ports.accounts().filter(a => !full.some(f => f.account === a.account)) });
         } catch (error) {
-          if (error instanceof AccountAtLineError) {
+          if (error instanceof AccountAtLineError || error instanceof SessionAccountClosedError) {
             full.push(error);
             appendMissionWorkerEvent(root, record.missionId, { kind: 'tool', name: 'account.left', phase: 'end', summary: error.message });
-            debug.log('agent-mission', 'account-at-line', { missionId: record.missionId, account: error.account, usedPercent: error.usedPercent, line: error.line }, { level: 'warn' });
+            debug.log('agent-mission', 'account-at-line', { missionId: record.missionId, account: error.account, ...(error instanceof AccountAtLineError ? { usedPercent: error.usedPercent, line: error.line } : { why: error.message }) }, { level: 'warn' });
             continue;
           }
           if (full.length) return { code: 1, stderr: `${full.map(f => f.message).join(' · ')} · no other account took it: ${redactSecretText(String((error as Error)?.message ?? error))}`, turns: 1 };
@@ -1137,9 +1143,15 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     env.TMPDIR = env.TMP = env.TEMP = path;
     // CODEX-CLI-BODY-ACCOUNT-HOME: the account (pin · else lowest pace) → its CODEX_HOME (llm/accounts.yaml homes) before the login probe.
     const continued = record.continues?.session;
-    const picked = record.agent === 'codex' ? applyMissionCodexHome(env as Record<string, string | undefined>, baseEnv, continued?.account ? { ...record, account: continued.account } : record, homePorts) : null;
+    let picked: CodexCliHomeChoice | null = null;
+    try {
+      if (record.agent === 'codex') picked = applyMissionCodexHome(env as Record<string, string | undefined>, baseEnv, continued?.account ? { ...record, account: continued.account } : record, homePorts);
+      if (continued) assertSessionHome(continued, record.agent === 'codex' ? (env.CODEX_HOME ?? null) : null);
+    } catch (error) {
+      const closed = record.agent === 'codex' && continued?.account ? codexAccountClosed(continued.account, baseEnv, homePorts) : null;
+      throw closed ? new SessionAccountClosedError(continued!.account!, closed) : error;
+    }
     const home = record.agent === 'codex' ? (env.CODEX_HOME ?? null) : null;
-    if (continued) assertSessionHome(continued, home);
     // No model named: the policy's own, never the CLI's default (it may be a far dearer one).
     const model = record.model ?? (record.agent === 'codex' ? codexMissionModel(picked?.account ?? record.account) : undefined);
     if (record.agent !== 'grok') backend.args = modelArgs(record.agent, backend.args, model, record.agent === 'codex' ? codexMissionEffort(model) : undefined);

@@ -39,6 +39,10 @@ export interface ChildHarnessContinueResult {
   readonly resumeCount?: number;
   /** Upper bound including restart delay. */
   readonly lostMinutes?: number;
+  /** A repair's focused tests were incomplete; the PR check decides. */
+  readonly repairTestsNotFinished?: true;
+  readonly graphRunId?: string;
+  readonly stageTimings?: readonly import('./child-harness-graph.js').CapsuleStageTiming[];
   readonly state: ChildHarnessEndState;
   readonly turns: number;
   readonly sessionId: string | null;

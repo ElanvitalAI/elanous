@@ -145,3 +145,30 @@ test('default text idle uses the existing reasoning-family and provider ceilings
     (globalThis as { setTimeout: typeof setTimeout }).setTimeout = realSetTimeout;
   }
 });
+
+test('a stop ends a text answer before the next word comes when the brain ignores its signal, and no other brain is asked', async () => {
+  const stop = new AbortController();
+  const events: string[] = [];
+  let waiting!: () => void, nextWord!: () => void;
+  const waitingForNextWord = new Promise<void>(resolve => { waiting = resolve; });
+  const nextWordComes = new Promise<void>(resolve => { nextWord = resolve; });
+  const provider = textProvider((async function* (): AsyncGenerator<LLMStreamEvent> {
+    events.push('asked');
+    yield { type: 'text', delta: 'half' };
+    waiting();
+    await nextWordComes; // the brain does not hear the stop: it goes on until its next word is ready
+    events.push('next word');
+    yield { type: 'text', delta: ' more' };
+  })());
+  const answer = streamLLM(message, (_delta, full) => { events.push(`shown: ${full}`); }, { initialProvider: provider, signal: stop.signal });
+  const ended = answer.then(() => 'answered', (error: Error) => error.name).then(how => { events.push(`ended: ${how}`); });
+  await waitingForNextWord;
+  events.push('stop');
+  stop.abort();
+  // The answer gets several turns to end by itself; only then does the next word come.
+  for (let turn = 0; turn < 10; turn++) await new Promise<void>(resolve => { setImmediate(resolve); });
+  nextWord();
+  await ended;
+  await new Promise<void>(resolve => { setImmediate(resolve); });
+  expect(events).toEqual(['asked', 'shown: half', 'stop', 'ended: AbortError', 'next word']);
+});

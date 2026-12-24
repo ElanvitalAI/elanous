@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-WAIT-IGNORES-DEAD-REQUESTS": {
+      "expect": "green",
+      "reason": "Live rail waits exclude abandoned requests and thrown work leaves a result.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

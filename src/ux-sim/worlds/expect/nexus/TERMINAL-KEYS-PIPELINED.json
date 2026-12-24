@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/TERMINAL-KEYS-PIPELINED": {
+      "expect": "green",
+      "reason": "Sixty keys are queued without awaiting prior responses; the terminal sender preserves input order and completes all 100ms round trips within one second.",
+      "greenSince": "2026-12-23 TERMINAL-KEYS-PIPELINED"
+    }
+  }
+}

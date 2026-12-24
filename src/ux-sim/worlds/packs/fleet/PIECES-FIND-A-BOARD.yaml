@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: PIECES-FIND-A-BOARD
+    module: src/ux-sim/sim-world/fleet/PIECES-FIND-A-BOARD.ts

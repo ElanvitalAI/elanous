@@ -21,7 +21,8 @@
 // raw `fetch`. This module is opt-in per call site.
 
 import { debug } from '../debug/log.js';
-import { llmNetworkFetch, notifyRequest, type LlmCallContext } from './llm-call-gateway.js';
+import { PaidSpendStoppedError } from '../kit/resource-facts/paid-stop.js';
+import { llmCallerNow, llmNetworkFetch, notifyRequest, type LlmCallContext } from './llm-call-gateway.js';
 import {
   decideRetry,
   DoomLoopTracker,
@@ -151,7 +152,7 @@ export async function fetchApiWithRetry(
     try {
       response = await fetchWithHeaderTimeout(url, init, opts.headerTimeoutMs ?? 120_000, { ...opts.callContext, provider: opts.provider });
       if (response.ok) {
-        recordLlmCallOutcome(opts.provider, response.status, 'ok');
+        recordLlmCallOutcome(opts.provider, response.status, 'ok', opts.callContext);
         overloadStreak = 0;
         return response;
       }
@@ -206,9 +207,11 @@ export async function fetchApiWithRetry(
       // latter). We don't try to introspect the AbortSignal here; that
       // would couple the helper to the caller's signal.
       if (isAbortLike(err)) throw err;
+      // Our own daily limit: nothing was sent, so there is no outcome to count and nothing to try again.
+      if (err instanceof PaidSpendStoppedError) throw err;
       const status = err instanceof ApiHttpError ? err.status : 0;
       const kind = llmCallOutcomeKind(status, err instanceof Error ? err.message : String(err));
-      recordLlmCallOutcome(opts.provider, status, kind);
+      recordLlmCallOutcome(opts.provider, status, kind, opts.callContext);
 
       // A few OpenRouter reasoning models reject an explicit reasoning field.
       // Rebuild only that request once, and only when the provider says the
@@ -243,6 +246,14 @@ export async function fetchApiWithRetry(
         && /Provider returned error/i.test(err.bodyText);
       if (err instanceof ApiHttpError && err.status === 400 && opts.provider !== 'codex' && !openRouterUpstreamError) {
         debug.log('llm.retry', 'abort', { provider: opts.provider, status: 400, reason: 'non-retryable-format-error' });
+        throw err;
+      }
+      // SAME-REFUSAL-NOT-ASKED-AGAIN — signed out, no such door, gone, not open yet: the same request gets the same answer, so the
+      // person is told at once. (402 and 403 already stop in decideRetry; busy and lost connections are still asked again there.)
+      // A request that is built anew each time may come out different, and codex keeps the retry pinned above.
+      if (err instanceof ApiHttpError && [401, 404, 405, 410, 425].includes(err.status)
+        && opts.provider !== 'codex' && !opts.refreshInit && !openRouterUpstreamError) {
+        debug.log('llm.retry', 'abort', { provider: opts.provider, status: err.status, attempt, reason: 'decided-refusal' });
         throw err;
       }
 
@@ -432,7 +443,7 @@ async function readErrorBody(response: Response, maxBytes: number, timeoutMs: nu
   return { text: new TextDecoder().decode(Buffer.concat(chunks)), timedOut, failed };
 }
 
-type OutcomeWriter = (row: { provider: string; status: number; kind: LlmCallOutcomeKind }) => void;
+type OutcomeWriter = (row: { provider: string; status: number; kind: LlmCallOutcomeKind; by?: string; why?: string; model?: string }) => void;
 
 let outcomeWriterForTesting: OutcomeWriter | undefined;
 
@@ -442,11 +453,12 @@ export function setLlmCallOutcomeWriterForTesting(writer: OutcomeWriter | undefi
 }
 
 /** The one event launch failover is allowed to read.
- *  Category `llm.call`, event `outcome`, payload {provider,status,kind}.
+ *  Category `llm.call`, event `outcome`, payload {provider,status,kind} — failover reads these three; by · why · model say who
+ *  called and why this provider answered (PAID-CALL-SAYS-WHO-AND-WHY: 79 OpenRouter rows of 12-23 named nobody).
  *  Written straight to the log store — `debug.log` drops the row when no
  *  sink is armed, which is the normal launch path. */
-export function recordLlmCallOutcome(provider: string, status: number, kind: LlmCallOutcomeKind): void {
-  const data = { provider, status, kind };
+export function recordLlmCallOutcome(provider: string, status: number, kind: LlmCallOutcomeKind, call?: LlmCallContext): void {
+  const data = { provider, status, kind, ...llmCallerNow(call) };
   // Trace only — a store sink would otherwise write a second `llm.call`/`outcome` row and halve the streak threshold.
   debug.log('llm.call', 'outcome-trace', data);
   if (outcomeWriterForTesting) {

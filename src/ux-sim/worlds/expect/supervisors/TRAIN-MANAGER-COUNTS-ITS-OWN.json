@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-MANAGER-COUNTS-ITS-OWN": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TRAIN-MANAGER-COUNTS-ITS-OWN",
+      "reason": "75 landings of which the system merged 16 is 16 of 50 for the train manager: it breaches and pulls its first lever. 50 of its own is met, an empty queue is held, and an unread ledger never reads as met."
+    }
+  }
+}

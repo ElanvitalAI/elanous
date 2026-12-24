@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/FACTS-STALE-SKIPS-HOSTS-OFF-ON-PURPOSE-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FACTS-STALE-SKIPS-HOSTS-OFF-ON-PURPOSE-REST-E1",
+      "reason": "Standby hosts are excluded while active stale hosts are refreshed."
+    }
+  }
+}

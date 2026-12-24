@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-77E1F664382574F9D61A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-77E1F664382574F9D61A",
+      "reason": "The existing recovery scenario checks that same-second malformed DR requests retain separate evidence, and empty requests fail closed."
+    }
+  }
+}

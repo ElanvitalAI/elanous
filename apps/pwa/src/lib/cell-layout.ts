@@ -169,13 +169,14 @@ export function cellLabel(cell: CellSpec, launcherLabel: (id: string | null) => 
   if (cell.kind === 'terminal') return launcherLabel(cell.launcher ?? null);
   if (cell.kind === 'app') return cell.app?.name ?? 'App';
   if (cell.kind === 'canvas') return workflowText('workflow.brand');
+  if (cell.kind === 'screen') return cell.screen?.label ?? 'Screen';
   return cell.kind === 'browser' ? 'Browser' : 'Files';
 }
 
 // ── DESKTOP-STATUS-VOCAB (대표 12-06 12:5x): one status word per terminal cell, the same as the Overview's tiles ───────────
 
 /** A terminal cell's status as the daemon reads its pane (GET /v1/desktop/overview `panes[]`). */
-export interface CellPaneStatus { readonly state: PaneState; readonly reason: string }
+export interface CellPaneStatus { readonly state: PaneState; readonly reason: string; readonly commandRunning?: boolean }
 
 export interface CellStatusView {
   /** The dot word (STATUS_COLOR key): need · running · ok · idle. */
@@ -186,11 +187,12 @@ export interface CellStatusView {
 }
 
 /** The Overview's panes → one status per PTY id (only the desktop's own `split-…` panes matter here). */
-export function cellPaneStatuses(panes: ReadonlyArray<{ terminalId?: unknown; state?: unknown; reason?: unknown }> | undefined): Map<string, CellPaneStatus> {
+export function cellPaneStatuses(panes: ReadonlyArray<{ terminalId?: unknown; state?: unknown; reason?: unknown; commandRunning?: unknown }> | undefined): Map<string, CellPaneStatus> {
   const out = new Map<string, CellPaneStatus>();
   for (const pane of panes ?? []) {
     if (typeof pane.terminalId !== 'string' || typeof pane.state !== 'string' || !(pane.state in PANE_STATE_DOT)) continue;
-    out.set(pane.terminalId, { state: pane.state as PaneState, reason: typeof pane.reason === 'string' ? pane.reason : '' });
+    out.set(pane.terminalId, { state: pane.state as PaneState, reason: typeof pane.reason === 'string' ? pane.reason : '',
+      ...(typeof pane.commandRunning === 'boolean' ? { commandRunning: pane.commandRunning } : {}) });
   }
   return out;
 }
@@ -244,7 +246,7 @@ export function mergeCellPaneStatuses(prev: ReadonlyMap<string, CellPaneStatus>,
   const out = new Map(prev);
   for (const [id, status] of read) {
     const was = prev.get(id);
-    if (was && was.state === status.state && was.reason === status.reason) continue;
+    if (was && was.state === status.state && was.reason === status.reason && was.commandRunning === status.commandRunning) continue;
     out.set(id, status);
     changed = true;
   }

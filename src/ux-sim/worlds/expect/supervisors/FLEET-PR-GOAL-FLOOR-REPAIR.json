@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-PR-GOAL-FLOOR-REPAIR": {
+      "expect": "green",
+      "greenSince": "FLEET-PR-GOAL-FLOOR-REPAIR",
+      "reason": "The shipped tick refuses a PR missing its declared goal floor and retains the no-floor verdict."
+    }
+  }
+}

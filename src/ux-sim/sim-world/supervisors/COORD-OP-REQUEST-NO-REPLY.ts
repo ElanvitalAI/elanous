@@ -44,7 +44,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     } });
     const butlerPorts: ButlerPorts = { memory, merged: new Set(), sign: () => {}, readCell: () => null, freshFacts: () => new Map(), expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null };
     let butlerError = '';
-    const butlerResult = await answerOwnInbox({ address: butler, store, l0: fixture.sender, now: start, voice: async m => {
+    const butlerResult = await answerOwnInbox({ address: 'REVIEW-LOOP', store, l0: fixture.sender, now: start, voice: async m => {
       entered.push(String(m.id));
       try { return await voiceOnce({ view: { version: '', now: start, cells: [], prFacts: new Map(), hands: [], holds: [], blocks: [] }, ports: butlerPorts, llm }, m); }
       catch (error) { butlerError = String(error); throw error; }

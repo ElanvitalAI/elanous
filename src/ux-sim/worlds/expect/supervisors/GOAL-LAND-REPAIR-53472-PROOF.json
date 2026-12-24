@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-53472-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LAND-REPAIR-53472",
+      "reason": "The queue retries expired unmeasured checks and the landing tick admits only a matching green receipt."
+    }
+  }
+}

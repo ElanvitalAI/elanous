@@ -100,6 +100,7 @@ describe('essential fixed catalog and coding profile parity', () => {
       parameters: logsSpec?.parameters,
     });
     expect(essentialWithLogs.filter(spec => spec.name === 'logs_query')).toHaveLength(1);
+    expect(essentialWithLogs.filter(spec => spec.name === 'propose_schedule')).toHaveLength(1);
 
     const withoutLogs = buildSessionRuntimeToolSpecs({
       userText: '최근 로그를 조회해줘',

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: INCIDENT-STAYS-OPEN-WHEN-BOARD-WRITE-FAILS
+    module: src/ux-sim/sim-world/supervisors/INCIDENT-STAYS-OPEN-WHEN-BOARD-WRITE-FAILS.ts

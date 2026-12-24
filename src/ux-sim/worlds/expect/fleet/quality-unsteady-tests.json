@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/QUALITY-UNSTEADY-TESTS": {
+      "expect": "green",
+      "greenSince": "2026-12-24 QUALITY-UNSTEADY-TESTS",
+      "reason": "Explicit conflicting test outcomes on identical code are recorded with their share and a repair is requested."
+    }
+  }
+}

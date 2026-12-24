@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GREEN-REVISION-AFTER-DEVICE-EDIT
+    module: src/ux-sim/sim-world/ops/green-revision-after-device-edit.ts

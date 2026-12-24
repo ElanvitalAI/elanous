@@ -205,6 +205,15 @@ export function classifyExternalResumeEvent(event: GraphEvent): ClassifiedExtern
     };
   }
 
+  // The release graph records its own successful npm publication before later approvals.
+  // This is not a new external publication while the run was paused.
+  if (type === 'release.published' && event.source.kind === 'node'
+    && typeof event.source.nodeId === 'string' && event.source.nodeId.length > 0
+    && data.releaseRunId === event.runId && data.externalPublish !== true
+    && impact !== 'external-publish' && data.boardDrift !== true && data.changesAllowedScope !== true) {
+    return { blocking: false, internal: true, reason: 'same-run release publication announcement' };
+  }
+
   if (
     /\bexternal[._-]?publish(?:ed)?\b|\bpublish(?:ed)?[._-]?impact\b|\brelease[._-]published\b/u.test(type)
     || data.externalPublish === true

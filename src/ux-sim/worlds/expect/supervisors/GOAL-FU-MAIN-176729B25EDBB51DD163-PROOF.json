@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-176729B25EDBB51DD163-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-176729B25EDBB51DD163",
+      "reason": "The recorded regression runs and passes; no repair mutation is claimed."
+    }
+  }
+}

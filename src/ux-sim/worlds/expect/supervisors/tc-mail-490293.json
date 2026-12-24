@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-490293": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-490293",
+      "reason": "The registered hand proof, real mail intake and E4 resume paths are exercised."
+    }
+  }
+}

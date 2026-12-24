@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SHIP-REFUSAL-SAYS-WHY": {
+      "expect": "green",
+      "reason": "HQ reports redacted push refusals",
+      "greenSince": "0.4.27"
+    }
+  }
+}

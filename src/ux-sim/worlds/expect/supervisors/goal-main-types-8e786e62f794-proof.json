@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-8E786E62F794-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-8E786E62F794",
+      "reason": "The affected files have no reported implicit-any or missing-property diagnostics and the offline product paths run."
+    }
+  }
+}

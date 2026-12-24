@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-WIDER-REQUEST-WINS": {
+      "expect": "green",
+      "reason": "A pending all-host request wins over a later HQ-only request, while a lone HQ-only request stays narrow.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

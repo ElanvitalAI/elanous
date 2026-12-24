@@ -66,13 +66,20 @@ export function logPlanWalltime(wall: { shards: number; scaledFiles: number } | 
 /** Read per-file seconds from previous cut Pod reports; missing or damaged reports are not estimates. */
 export function readFileDurations(dir: string): Map<string, number> {
   const durations = new Map<string, number>();
+  const recordedAt = new Map<string, number>();
   let names: string[];
   try { names = readdirSync(dir).filter((name) => name.endsWith('.junit.xml')).sort(); }
   catch { return durations; }
   for (const name of names) {
     try {
-      for (const [file, seconds] of readJunitFileSeconds(readFileSync(join(dir, name), 'utf8'))) {
-        durations.set(file, Math.max(durations.get(file) ?? 0, seconds));
+      const path = join(dir, name);
+      const mtimeMs = statSync(path).mtimeMs;
+      for (const [file, seconds] of readJunitFileSeconds(readFileSync(path, 'utf8'))) {
+        // Names are sorted, so equal timestamps resolve deterministically to the last name.
+        if (mtimeMs >= (recordedAt.get(file) ?? -Infinity)) {
+          recordedAt.set(file, mtimeMs);
+          durations.set(file, seconds);
+        }
       }
     } catch { /* One unreadable report must not discard the others. */ }
   }

@@ -1,15 +1,24 @@
 import index from '../../../../graphs/policies/booth-studio-strings.yaml';
 import brandShard from '../../../../graphs/policies/booth-studio-strings/brand.yaml';
 import canvasShard from '../../../../graphs/policies/booth-studio-strings/canvas.yaml';
+import conceptWordsShard from '../../../../graphs/policies/booth-studio-strings/concept-words.yaml';
 import conceptShard from '../../../../graphs/policies/booth-studio-strings/concept.yaml';
 import editorShard from '../../../../graphs/policies/booth-studio-strings/editor.yaml';
+import editShard from '../../../../graphs/policies/booth-studio-strings/edit.yaml';
 import errorShard from '../../../../graphs/policies/booth-studio-strings/error.yaml';
+import lookShard from '../../../../graphs/policies/booth-studio-strings/look.yaml';
+import formsShard from '../../../../graphs/policies/booth-studio-strings/forms.yaml';
 import miscShard from '../../../../graphs/policies/booth-studio-strings/misc.yaml';
+import projectShard from '../../../../graphs/policies/booth-studio-strings/project.yaml';
 import settingsShard from '../../../../graphs/policies/booth-studio-strings/settings.yaml';
+import shelfShard from '../../../../graphs/policies/booth-studio-strings/shelf.yaml';
+import setupShard from '../../../../graphs/policies/booth-studio-strings/setup.yaml';
 import statusShard from '../../../../graphs/policies/booth-studio-strings/status.yaml';
 import storyboardShard from '../../../../graphs/policies/booth-studio-strings/storyboard.yaml';
+import promoShard from '../../../../graphs/policies/booth-studio-strings/promo.yaml';
 import tourShard from '../../../../graphs/policies/booth-studio-strings/tour.yaml';
 import uiShard from '../../../../graphs/policies/booth-studio-strings/ui.yaml';
+import proposalShard from '../../../../graphs/policies/booth-studio-strings/proposal.yaml';
 
 import { atelierProduct, type AtelierLocale, type AtelierProduct } from './atelier-product.js';
 
@@ -94,17 +103,28 @@ export const boothStringShards: Readonly<Record<string, unknown>> = {
   brand: brandShard,
   canvas: canvasShard,
   concept: conceptShard,
+  'concept-words': conceptWordsShard,
   editor: editorShard,
+  edit: editShard,
   error: errorShard,
+  look: lookShard,
+  forms: formsShard,
   misc: miscShard,
+  project: projectShard,
   settings: settingsShard,
+  shelf: shelfShard,
+  setup: setupShard,
   status: statusShard,
   storyboard: storyboardShard,
+  promo: promoShard,
   tour: tourShard,
   ui: uiShard,
+  proposal: proposalShard,
 };
 export const boothStrings = parseBoothStringShards(index, boothStringShards);
 export function t(locale: BoothLocale, key: string, vars: Readonly<Record<string, string | number>> = {}, product: AtelierProduct = atelierProduct): string {
+  if (key.startsWith('panel.') && Object.hasOwn(boothStrings.locales[locale], `forms.${key.slice(6)}`)) key = `forms.${key.slice(6)}`;
+  if (key === 'forms.removed' && typeof vars.panels === 'string') vars = { ...vars, panels: vars.panels.split(', ').map(id => t(locale, `panel.${id}`)).join(', ') };
   const table = boothStrings.locales[locale];
   if (!table) throw new Error(`Unknown locale: ${locale}`);
   if (!Object.hasOwn(table, key)) { console.warn(`booth-studio-strings: unknown key ${key}`); return key; }

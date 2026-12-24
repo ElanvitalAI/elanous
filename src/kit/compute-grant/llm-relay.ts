@@ -76,7 +76,9 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
   const doFetch: Fetch = deps.fetch ?? ((u, i) => fetch(u, i));
   const now = deps.now ?? Date.now;
   const maxBody = deps.maxBodyBytes ?? 16 * 1024 * 1024;
-  /** seat id → its key, in memory only · a mint in flight is shared so two first calls never mint twice */
+  /** whose key pays: the seat's own, or the code's when its PCs share one (CLASS-CODE-MANY-PCS) */
+  const payer = (grant: GrantRow, seat: SeatRow): string => deps.store.oneShare(grant.id) ? grant.id : seat.id;
+  /** payer → its key, in memory only · a mint in flight is shared so two first calls never mint twice */
   const keys = new Map<string, { key: string; keyId: string }>();
   const creditBlocked = new Set<string>();
   const minting = new Map<string, Promise<{ ok: true; key: string } | { ok: false; code: string }>>();
@@ -84,10 +86,11 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
 
   /** The seat's live key — minted (limit = what is left of its share · expiry = the grant's) the first time it is needed. */
   async function seatKey(grant: GrantRow, seat: SeatRow, spec: LlmKeyProviderSpec): Promise<{ ok: true; key: string } | { ok: false; code: string }> {
-    const have = keys.get(seat.id);
-    if (have && deps.store.keys(grant.id, { seatId: seat.id, live: true }).some((k) => k.id === have.keyId)) return { ok: true, key: have.key };
-    keys.delete(seat.id);
-    const running = minting.get(seat.id);
+    const who = payer(grant, seat);
+    const have = keys.get(who);
+    if (have && deps.store.seatKeys(grant.id, seat.id, true).some((k) => k.id === have.keyId)) return { ok: true, key: have.key };
+    keys.delete(who);
+    const running = minting.get(who);
     if (running) return running;
     const p = (async () => {
       let client: LlmKeysClient | null = null;
@@ -95,10 +98,10 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
       if (!client) return { ok: false as const, code: 'unavailable' };
       const r = await issueSeatKey(deps.store, client, spec, grant, seat, { now });
       if (!r.ok) return { ok: false as const, code: r.refusal };
-      keys.set(seat.id, { key: r.issued.key, keyId: r.issued.keyId });
+      keys.set(who, { key: r.issued.key, keyId: r.issued.keyId });
       return { ok: true as const, key: r.issued.key };
-    })().finally(() => minting.delete(seat.id));
-    minting.set(seat.id, p);
+    })().finally(() => minting.delete(who));
+    minting.set(who, p);
     return p;
   }
 
@@ -179,7 +182,7 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
           try { const j = JSON.parse(new TextDecoder().decode(buf)) as unknown; parsed = j && typeof j === 'object' && !Array.isArray(j) ? j as Record<string, unknown> : null; } catch { parsed = null; }
           if (surface.pinModel || surface.maxOutputTokens) {
             // CLASS-MODEL-LUNA-TERRA: the call goes out with the grant's class model (the tool's own pick is replaced) and a capped
-            // max_output_tokens — a body we cannot read is not passed on, since its model could not be held to the class model
+            // answer length — a body we cannot read is not passed on, since its model could not be held to the class model
             if (!parsed) return no('model-not-allowed');
             // the surface allow-list still holds on the pinned path: the model asked for and the model sent must both be on it
             // (a pinned grant model outside the list is never sent) — r1 core of the duplicate fleet PR #46376
@@ -187,7 +190,12 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
             if (surface.pinModel && (!allowed(parsed.model) || !allowed(classModelOf(spec, grant)))) return no('model-not-allowed');
             if (surface.pinModel) pinned = parsed.model = classModelOf(spec, grant);
             const cap = surface.maxOutputTokens;
-            if (cap) { const m = parsed.max_output_tokens; if (typeof m !== 'number' || !Number.isFinite(m) || m <= 0 || m > cap) parsed.max_output_tokens = cap; }
+            if (cap) {
+              // Chat Completions names the same limit max_tokens or max_completion_tokens: whichever the tool sent is held, none sent = the cap.
+              const body = parsed, chat = path === 'v1/chat/completions';
+              const given = chat ? ['max_tokens', 'max_completion_tokens'].filter((f) => body[f] != null) : ['max_output_tokens'];
+              for (const f of given.length ? given : ['max_tokens']) { const m = body[f]; if (typeof m !== 'number' || !Number.isFinite(m) || m <= 0 || m > cap) body[f] = cap; }
+            }
             body = new TextEncoder().encode(JSON.stringify(parsed)).buffer as ArrayBuffer;
           }
           if (!surface.pinModel && surface.models.length && (typeof parsed?.model !== 'string' || !surface.models.includes(parsed.model))) return no('model-not-allowed');
@@ -211,7 +219,7 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
       if (responses && res.status === 402) creditBlocked.add(seat!.id);
       if (responses && res.ok) creditBlocked.delete(seat!.id);
       // the provider refused the key (switched off by a sync / revoke): forget it — the next call re-checks the seat and mints anew
-      if (res.status === 401 || res.status === 403) keys.delete(seat!.id);
+      if (res.status === 401 || res.status === 403) keys.delete(payer(grant!, seat!));
       const back = new Headers({ 'cache-control': 'no-store' });
       for (const h of PASS_BACK) { const v = res.headers.get(h); if (v) back.set(h, v); }
       if (request.method === 'GET' && /^v1\/models\/?$/.test(path) && surface.modelsShape === 'anthropic' && res.ok) {

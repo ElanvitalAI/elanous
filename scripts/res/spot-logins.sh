@@ -5,10 +5,16 @@ cd "$HOME" || exit 1
 command -v git >/dev/null || exit 1
 found=0
 say() { found=1; echo "LOGIN $1"; }
-for f in .git-credentials .config/git/credentials .config/gh/hosts.yml .netrc .npmrc .aws/credentials .config/gcloud/credentials.db .config/gcloud/application_default_credentials.json \
+for f in .git-credentials .config/git/credentials .config/gh/hosts.yml .netrc .aws/credentials .config/gcloud/credentials.db .config/gcloud/application_default_credentials.json \
   .codex/auth.json .claude/.credentials.json .grok/auth.json .gemini/oauth_creds.json .gemini/antigravity-cli/antigravity-oauth-token .elanous/auth.json .elanous/secrets.json .elanous/remote-parent-credentials/cli-mirror/auth.json; do
   [ ! -e "$f" ] && [ ! -L "$f" ] || say "~/$f"
 done
+# The settings file of npm is a login when it holds anything but where npm puts its files. 12-24: our x86 image has «prefix=…» there, and every spot of it was refused.
+f=.npmrc
+if [ -e "$f" ] || [ -L "$f" ]; then
+  other=$(grep -cvE '^[[:space:]]*(([#;].*)?|(prefix|cache)[[:space:]]*=[^@:]*)$' "$f" 2>/dev/null) || [ "$other" = 0 ] || other=unread
+  [ "$other" = 0 ] || say "~/$f"
+fi
 # Folders that hold logins only. What HQ leases to a spot, the key of the brain relay, is kept in ~/.cache; the lease folder says only which and until when.
 for d in .elanous-secrets .elanous/secrets .elanous/secrets-lease/copies; do
   [ -e "$d" ] || continue

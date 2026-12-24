@@ -16,7 +16,7 @@ export function registerFailureCommands(program: Command) {
     if (!row) throw Error('Unknown failure');
     print(row);
   });
-  fail.command('close <id>').requiredOption('--evidence <receipt>', 'PR merged #number | test green <receipt> | host ready <receipt> | pr-closed #N | superseded-by <row|#PR> | merged-into <row> | subject-gone | obsolete-backfill')
+  fail.command('close <id>').requiredOption('--evidence <receipt>', 'PR merged #number | test green <receipt> | host ready <receipt> | pr-closed #N | superseded-by <row|#PR> | merged-into <row> | subject-gone | test-gone <main commit> | obsolete-backfill')
     .action(async (id, options) => print(await (await kit()).closeFailure(id, options.evidence)));
   fail.command('close-bulk <ids...>').requiredOption('--evidence <receipt>')
     .option('--dry-run', 'List eligibility without closing (default)')

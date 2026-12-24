@@ -59,7 +59,7 @@ import { grepScreens, type GrepHit, type GrepScreen } from '../els/pane-grep.js'
 import type { ElsResult } from '../els/core.js';
 import { tabBadge } from '../els/tab-badge.js';
 import { proxyAwareSender } from '../proxy/proxy-identity.js';
-import { updateAllRetiredSeats, updateAllElsTabs, updateAllReasonText, updateResultsTable, updatePreview, updateSummary, updateInstallProgress, type UpdateAllDeps, type UpdatePane } from '../els/update-all.js';
+import { countTabBuilds, updateAllRetiredSeats, updateAllElsTabs, updateAllReasonText, updateResultsTable, updatePreview, updateSummary, updateInstallProgress, type UpdateAllDeps, type UpdatePane } from '../els/update-all.js';
 import { clearSeatUpdateHold, readSeatUpdateHold, seatUpdateHoldLine, writeSeatUpdateHold } from '../els/seat-update-hold.js';
 import { remoteUpdateActor, runRemoteUpdate, type RemoteUpdateTransport } from '../els/remote-update.js';
 import { runSeatControl, runSeatProvider, runSeatProviderBatch } from './seat-control-cli.js';
@@ -212,6 +212,12 @@ export function buildUpdateAllDeps(o: {
       const listed = await fed.list();
       if (listed.exitCode !== 0) throw new Error(listed.message);
       const all = JSON.parse(listed.message) as { panes: UpdatePane[]; hosts: { name: string; reach: string }[]; hostsProblem?: string; rejectedHosts?: string[] };
+      // WATCHED-TAB-WAITS: when was a person last active in each open tab of this host. A server without the answer changes nothing.
+      const people = await requestEls(elsSocketPath(), { op: 'ls', people: true });
+      try {
+        const at = people.exitCode === 0 ? (JSON.parse(people.message) as { peopleAt?: Record<string, number> }).peopleAt ?? {} : {};
+        all.panes = all.panes.map(pane => pane.reach === 'local' && pane.pane && at[pane.pane] !== undefined ? { ...pane, personAt: at[pane.pane] } : pane);
+      } catch { /* no answer = as before */ }
       return o.localOnly ? { ...all, panes: all.panes.filter(pane => pane.reach === 'local'), hosts: all.hosts.filter(host => host.reach === 'local') } : all;
     },
     seats: listPtyManifestRowsStrict,
@@ -1042,7 +1048,10 @@ export function registerElsCommands(program: Command): void {
         : listedRaw;
       if (answer.exitCode !== 0) { emit(answer); return; }
       const listed = JSON.parse(answer.message) as { panes: { build?: { age?: string }; workspace?: unknown; ws?: unknown; status?: unknown }[]; notice?: string;
-        hqCoordinatorSeat?: unknown; workspaces?: { id?: unknown; name?: unknown; coordinatorSeat?: unknown }[]; loops?: { workspace?: unknown; status?: unknown }[] };
+        hosts?: { name: string; reach: string }[]; hqCoordinatorSeat?: unknown; workspaces?: { id?: unknown; name?: unknown; coordinatorSeat?: unknown }[]; loops?: { workspace?: unknown; status?: unknown }[] };
+      // Counts describe the full listing even when a view filter is applied; unreachable hosts are not reported as empty.
+      const countedHosts = listed.hosts?.filter(host => host.reach !== 'down').map(host => host.name) ?? [];
+      Object.assign(listed, { buildCounts: countTabBuilds(listed.panes as UpdatePane[], desiredSha(), countedHosts) });
       // LOOP-AGENT-SPACE · LOOP-TAB-PARITY: loop agents as kind=loop rows with seat-parity status (WORKING/IDLE) & lastTurn
       Object.assign(listed, await loopRowsForListing(listed));
       if (!opts.older && !states && opts.ws === undefined) { emit({ ...answer, message: JSON.stringify(listed, null, 2) }); return; }

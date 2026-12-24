@@ -5,9 +5,15 @@
 // `onStatus` path as «데모 실행» (GraphRunControl) — no second overlay channel.
 import { useEffect, useRef, useState } from 'react';
 import type { NodeRunStatus } from '@/components/workflows/run-status-helpers';
-import { getWeavePlayAssumptions, playWeave, type WeavePlayClient } from '@/lib/weave-play-api';
-import type { GraphCanvasContext } from './GraphCanvasEditor';
+import { compareWeavePlayAb, getWeavePlayAssumptions, playWeave, type WeavePlayClient } from '@/lib/weave-play-api';
+import { CHAOS_CARD_MIME, type GraphCanvasContext } from './GraphCanvasEditor';
 import { activeSet, canvasStatusOf, emptySession, phaseOf, playRequest, playStatusLine, resultOf, type PlayIntent, type WeavePlaySession } from './weave-play-model';
+
+const CHAOS_CARDS = [
+  { id: 'chaos.cos-down', label: 'Captain offline' },
+  { id: 'chaos.trigger-tick-holder-hung', label: 'Trigger stalled' },
+  { id: 'chaos.loop-agent-killed', label: 'Loop agent stopped' },
+] as const;
 
 let epochs = 0;
 /** A fresh graph epoch (never reused in this page). */
@@ -28,10 +34,14 @@ export function playBlockedReason(context: Pick<GraphCanvasContext, 'graphId' | 
 export async function runPlay(client: WeavePlayClient, graphId: string, epoch: number, request: Parameters<typeof playWeave>[2],
   onSession: SessionUpdate, onStatus: (status: Record<string, NodeRunStatus> | undefined) => void, live: () => boolean): Promise<void> {
   const mine = (s: WeavePlaySession) => s.graphId === graphId && s.epoch === epoch;
-  onSession((s) => (mine(s) ? { ...s, phase: { kind: 'playing', request }, shown: null, comparison: undefined, ...(request.yaml ? { playedYaml: request.yaml } : {}) } : s));
+  onSession((s) => (mine(s) ? { ...s, phase: { kind: 'playing', request }, shown: null, comparison: undefined, abReceipt: undefined, ...(request.yaml ? { playedYaml: request.yaml } : {}) } : s));
   const phase = phaseOf(await playWeave(client, graphId, request));
   if (!live()) return;
-  onSession((s) => (mine(s) ? { ...s, phase } : s));
+  onSession((s) => {
+    if (!mine(s)) return s;
+    const chaos = resultOf(phase)?.chaos;
+    return { ...s, phase, ...(chaos ? { chaosTimeline: { cards: [...(s.chaosTimeline?.cards ?? []), ...chaos.cards], selfHealPct: chaos.selfHealPct } } : {}) };
+  });
   const result = resultOf(phase);
   onStatus(result ? canvasStatusOf(result) : undefined);
 }
@@ -40,11 +50,11 @@ export async function runPlay(client: WeavePlayClient, graphId: string, epoch: n
 export async function runPlayAB(client: WeavePlayClient, graphId: string, epoch: number,
   yaml: string, doc: NonNullable<WeavePlaySession['doc']>, sets: readonly [string, string],
   onSession: SessionUpdate, onStatus: (status: Record<string, NodeRunStatus> | undefined) => void,
-  live: () => boolean): Promise<void> {
+  live: () => boolean, edgeCount = 0, seed = 1): Promise<void> {
   if (sets[0] === sets[1] || sets.some(name => !doc.sets.some(set => set.name === name))) return;
   const mine = (s: WeavePlaySession) => s.graphId === graphId && s.epoch === epoch;
   const request = { yaml, universe: 'sim' as const, assumptions: doc };
-  onSession(s => mine(s) ? { ...s, phase: { kind: 'playing', request }, comparison: undefined, shown: null, playedYaml: yaml } : s);
+  onSession(s => mine(s) ? { ...s, phase: { kind: 'playing', request }, comparison: undefined, abReceipt: undefined, shown: null, playedYaml: yaml } : s);
   const comparison: Array<NonNullable<WeavePlaySession['comparison']>[number]> = [];
   for (const set of sets) {
     if (!live()) return;
@@ -52,8 +62,12 @@ export async function runPlayAB(client: WeavePlayClient, graphId: string, epoch:
     if (!live()) return;
     comparison.push({ set, response });
   }
+  const abReceipt = comparison.every(row => row.response.ok)
+    ? await compareWeavePlayAb(client, graphId, { yaml, assumptions: doc, sets, seeds: [seed], edgeCount })
+    : { ok: false as const, error: 'A Play failed; no A/B receipt is available' };
+  if (!live()) return;
   const phase = phaseOf(comparison[1]!.response);
-  onSession(s => mine(s) ? { ...s, set: sets[1], phase, comparison } : s);
+  onSession(s => mine(s) ? { ...s, phase, comparison, abReceipt } : s);
   const result = resultOf(phase);
   onStatus(result ? canvasStatusOf(result) : undefined);
 }
@@ -100,12 +114,19 @@ export function WeavePlayControl({ context, client, session, onSession, onStatus
   const nodes = context.graph?.nodes ?? [];
   const target = nodes.some((node) => node.id === session.target) ? session.target : '';
   const last = resultOf(session.phase);
+  const dropBusy = useRef(false);
   const start = (extra: Partial<PlayIntent>) => {
     const request = playRequest({ graphId: context.graphId, yaml: context.yaml, set, ...extra });
     const epoch = epochRef.current;
-    void runPlay(client, context.graphId, epoch, request, onSession, onStatus, () => mounted.current && epochRef.current === epoch);
+    return runPlay(client, context.graphId, epoch, request, onSession, onStatus, () => mounted.current && epochRef.current === epoch);
   };
   const off = busy || blocked !== null;
+  useEffect(() => context.registerChaosDrop?.((node, card) => {
+    if (off || dropBusy.current || !nodes.some(n => n.id === node) || !CHAOS_CARDS.some(c => c.id === card)) return;
+    dropBusy.current = true;
+    void start({ chaosCards: [{ node, monkey: card }] }).finally(() => { dropBusy.current = false; });
+  }));
+  const timeline = session.chaosTimeline;
   const line = playStatusLine(session.phase);
   const tone = session.phase.kind === 'done' ? 'text-emerald-700 dark:text-emerald-400'
     : session.phase.kind === 'failed' || session.phase.kind === 'refused' ? 'text-red-700 dark:text-red-400'
@@ -119,7 +140,7 @@ export function WeavePlayControl({ context, client, session, onSession, onStatus
       onClick={() => {
         const epoch = epochRef.current;
         if (session.doc) void runPlayAB(client, context.graphId, epoch, context.yaml, session.doc, [set, setB],
-          onSession, onStatus, () => mounted.current && epochRef.current === epoch);
+          onSession, onStatus, () => mounted.current && epochRef.current === epoch, session.edgeCount, session.edgeSeed);
       }}>▶ Play A/B</button>
     <select data-el="weave.play.ab.set" aria-label="Assumption set B" value={setB} disabled={busy || !setB}
       onChange={event => setCompareSet(event.target.value)} className="rounded border border-border bg-background px-1.5 py-1 text-xs">
@@ -132,19 +153,25 @@ export function WeavePlayControl({ context, client, session, onSession, onStatus
       <option value="">노드 고르기</option>
       {nodes.map((node) => <option key={node.id} value={node.id}>{node.id}</option>)}
     </select>
+    <div aria-label="Chaos cards" className="flex flex-wrap gap-1">
+      {CHAOS_CARDS.map(card => <button key={card.id} type="button" data-el={`weave.play.card.${card.id}`} draggable={!off} disabled={off}
+        onDragStart={event => { event.dataTransfer.setData(CHAOS_CARD_MIME, card.id); event.dataTransfer.effectAllowed = 'copy'; }}
+        className={`${btn} border-border`} title="Drag this chaos card onto a node">{card.label}</button>)}
+    </div>
     {target && <>
       <select data-el="weave.play.monkey" aria-label="Chaos card" value={monkey} disabled={busy}
         onChange={(event) => setMonkey(event.target.value)} className="rounded border border-border bg-background px-1.5 py-1 text-xs">
-        <option value="chaos.cos-down">Captain offline</option>
-        <option value="chaos.trigger-tick-holder-hung">Trigger stalled</option>
-        <option value="chaos.loop-agent-killed">Loop agent stopped</option>
+        {CHAOS_CARDS.map(card => <option key={card.id} value={card.id}>{card.label}</option>)}
       </select>
       <button type="button" data-el="weave.play.chaos" disabled={off} className={`${btn} border-border`}
         onClick={() => start({ chaosCards: [{ node: target, monkey }] })}>Run chaos drill</button>
     </>}
-    {last?.chaos && <span role="status" data-el="weave.play.chaos.result" className="text-xs">
-      {last.chaos.cards.map(card => `${card.node} · ${card.monkey} · ${card.verdict}`).join(', ')} · Training self-heal {last.chaos.selfHealPct}%
-    </span>}
+    {timeline && <div role="status" data-el="weave.play.chaos.result" className="text-xs">
+      <strong className="text-2xl">Training self-heal {timeline.selfHealPct}%</strong>
+      {timeline.cards.map(card => <div key={card.drill} className={card.verdict === 'PASS' ? 'text-emerald-700' : 'text-red-700'}>
+        {card.node} · {card.monkey} · {card.verdict} · Injection → Detection: {card.detectedBy ?? 'unknown'} → Healing: {card.healedBy ?? 'unknown'} → MTTR: {card.mttrMin == null ? 'unknown' : `${card.mttrMin} min`}
+      </div>)}
+    </div>}
     {target && <button type="button" data-el="weave.play.from" disabled={off}
       onClick={() => start({ from: target, recordedPlayId: last?.playId ?? null })}
       title={last ? `${target} 부터 — 앞 노드 출력은 지난 플레이(${last.playId})에서` : `${target} 부터 — 앞 노드 출력은 가정 세트의 스텁에서`}

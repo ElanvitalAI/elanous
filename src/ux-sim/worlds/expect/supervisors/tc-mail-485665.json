@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-485665": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-485665 partial evidence",
+      "reason": "The shared federation health ledger test passes, the synthetic scene request is deduplicated, and the E4 dispatcher reopens on a new head or supplied scene. Hourly scheduling and hand-cell registration are not established by this scene."
+    }
+  }
+}

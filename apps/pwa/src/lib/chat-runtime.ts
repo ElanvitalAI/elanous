@@ -3,6 +3,7 @@
  * when ACP is unavailable. Public chat commands and HUD APIs are re-exported here.
  */
 
+import { toolFailure, type ToolFailure } from '../../../../src/acp/tool-outcome';
 import type { ConductorTurnMeta } from './conductor-view';
 import { terminalSnapshot } from './terminal-activity';
 import { cardTextFromToolOutput } from './elanous-card';
@@ -30,7 +31,8 @@ import { mcpResultImages, mcpAppResourceUriOf } from '../../../../src/feedback/m
 
 import { creativeWidgetId } from '../../../../src/creative/widget-contract';
 import { appCardFromToolOutput } from '../../../../src/maturity/desktop-apps';
-import { mcpResultDecisions, mcpResultPdfs, mcpResultSheets, scheduleErrorFromOutput, scheduleProposalFromOutput, weaveDraftFromOutput, isAuthorWeaveTool } from './rich-widgets';
+import { featureCardFromOutput } from './feature-card';
+import { mcpResultDecisions, mcpResultPdfs, mcpResultSheets, scheduleErrorFromOutput, scheduleProposalFromOutput, weaveDraftFromOutput, weaveChoiceFromOutput, isAuthorWeaveTool } from './rich-widgets';
 import { mcpResultHtmls } from './html-artifact';
 import { outputCardFromToolOutput } from './output-card';
 import { foundValuesFromOutput } from './found-values';
@@ -62,6 +64,12 @@ function chatPersonaId(sessionId: string): string | undefined {
 /** DESKTOP-SIMPLE-MODE — the largest browser capture (base64 chars ≈ 450 KB PNG) the transcript keeps for the widget;
  *  a bigger one keeps only its page facts. */
 const BROWSER_CAPTURE_MAX_CHARS = 600_000;
+/** The status of a finished call. The tool's own answer can say it failed while the wire says «completed» (an older service, another agent). */
+function settled(ok: boolean, rawOutput: unknown): { status: 'done' | 'error'; failure?: ToolFailure } {
+  const why = toolFailure(rawOutput) ?? (ok ? null : 'failed');
+  return why ? { status: 'error', failure: why } : { status: 'done' };
+}
+
 /** The page facts of a desktop_browser_* result (null for any other tool) — the same on every chat path. */
 const browserFactsOf = (toolName: string, rawOutput: unknown): BrowserFacts | null =>
   browserVerb(toolName) ? browserFactsFromOutput(rawOutput, BROWSER_CAPTURE_MAX_CHARS) : null;
@@ -131,11 +139,22 @@ export function pushWeaveDraftBlock(blocks: ChatBlock[], name: string, rawOutput
   if (!isAuthorWeaveTool(name)) return;
   const draft = weaveDraftFromOutput(rawOutput);
   if (draft) { if (!blocks.some(b => b.kind === 'weave_draft' && b.draft.draftId === draft.draftId)) blocks.push({ kind: 'weave_draft', draft }); return; }
+  const choice = weaveChoiceFromOutput(rawOutput);
+  if (choice) {
+    if (!blocks.some(b => b.kind === 'weave_card_choice' && b.choice.draftId === choice.draftId && b.choice.request === choice.request)) blocks.push({ kind: 'weave_card_choice', choice });
+    return;
+  }
   const error = scheduleErrorFromOutput(rawOutput);
   if (error && !blocks.some(b => b.kind === 'weave_draft_error' && b.reason === error)) blocks.push({ kind: 'weave_draft_error', reason: error });
 }
 
-function pushScheduleBlock(blocks: ChatBlock[], name: string, rawOutput: unknown): void {
+/** CHAT-OPENS-EVERY-SCREEN — what the chat opened in the desktop window → one card with Close. */
+function pushFeatureBlock(blocks: ChatBlock[], toolId: string, name: string, rawOutput: unknown): void {
+  const card = featureCardFromOutput(name, rawOutput);
+  if (card && !blocks.some((b) => b.kind === 'feature' && b.toolId === toolId)) blocks.push({ kind: 'feature', toolId, card });
+}
+
+export function pushScheduleBlock(blocks: ChatBlock[], name: string, rawOutput: unknown): void {
   if (name !== 'propose_schedule') return;
   const proposal = scheduleProposalFromOutput(rawOutput);
   if (proposal && !blocks.some(b => b.kind === 'schedule' && b.proposal.id === proposal.id)) blocks.push({ kind: 'schedule', proposal });
@@ -367,6 +386,8 @@ export async function runChatTurnStreaming(
       provider: ctx.provider || undefined,
       ...(personaId ? { personaId } : {}),
       ...(projectId ? { projectId } : {}),
+      // CHAT-DRAWS-ON-THE-SECOND-ROAD — the same page draws here as on the first road (`_meta.elanous.chatWidgets`).
+      chatWidgets: true,
     },
     {
       onError: handlers.onError,
@@ -431,7 +452,7 @@ export async function runChatTurnStreaming(
         const idx = blocks.findIndex(
           (b) => b.kind === 'tool_use' && b.id === id,
         );
-        const status: 'done' | 'error' = ok ? 'done' : 'error';
+        const { status, failure } = settled(ok, rawOutput);
         const sources = name === 'context_now' ? contextSources(rawOutput, Date.now()) : null;
         if (idx === -1) {
           // Synthesized pill counts toward the non-text gate so the
@@ -442,6 +463,7 @@ export async function runChatTurnStreaming(
             id,
             name,
             status,
+            ...(failure ? { failure } : {}),
             startedAt: Date.now(),
             endedAt: Date.now(),
             ...(summary !== undefined ? { summary } : {}),
@@ -453,6 +475,7 @@ export async function runChatTurnStreaming(
           const updated = {
             ...prev,
             status,
+            ...(failure ? { failure } : {}),
             endedAt: Date.now(),
             ...(summary !== undefined ? { summary } : {}),
             ...(sources !== null ? { sources } : {}),
@@ -465,6 +488,7 @@ export async function runChatTurnStreaming(
         citationCount += pushCitationBlocks(blocks, rawOutput);
         pushSheetBlocks(blocks, rawOutput);
         pushScheduleBlock(blocks, name, rawOutput);
+      pushFeatureBlock(blocks, id, name, rawOutput);
         pushWeaveDraftBlock(blocks, name, rawOutput);
         pushDeployResult(blocks, id, name, rawOutput);
         pushTerminalRun(blocks, id, name, rawOutput);
@@ -694,7 +718,7 @@ export function runChatTurnObserver(
       const idx = blocks.findIndex(
         (b) => b.kind === 'tool_use' && b.id === id,
       );
-      const status: 'done' | 'error' = ok ? 'done' : 'error';
+      const { status, failure } = settled(ok, rawOutput);
       const sources = name === 'context_now' ? contextSources(rawOutput, Date.now()) : null;
       const browser = browserFactsOf(name, rawOutput);
       if (idx === -1) {
@@ -705,6 +729,7 @@ export function runChatTurnObserver(
           id,
           name,
           status,
+          ...(failure ? { failure } : {}),
           startedAt: Date.now(),
           endedAt: Date.now(),
           ...(summary !== undefined ? { summary } : {}),
@@ -716,6 +741,7 @@ export function runChatTurnObserver(
         const updated = {
           ...prev,
           status,
+          ...(failure ? { failure } : {}),
           endedAt: Date.now(),
           ...(summary !== undefined ? { summary } : {}),
           ...(sources !== null ? { sources } : {}),
@@ -728,6 +754,7 @@ export function runChatTurnObserver(
       pushCitationBlocks(blocks, rawOutput);
       pushSheetBlocks(blocks, rawOutput);
       pushScheduleBlock(blocks, name, rawOutput);
+      pushFeatureBlock(blocks, id, name, rawOutput);
       pushWeaveDraftBlock(blocks, name, rawOutput);
       pushDeployResult(blocks, id, name, rawOutput);
       pushTerminalRun(blocks, id, name, rawOutput);
@@ -848,6 +875,8 @@ export interface RunChatTurnAcpHandlers {
   debugTap?: boolean;
   /** DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT — the open cells of the view that sends this turn (Terminal mode only). */
   conductor?: ConductorTurnMeta | null;
+  /** CHAT-ONE-ANSWER-AT-A-TIME — true while this message waits for the answer another window started in the same chat. */
+  onWaiting?: (waiting: boolean) => void;
 }
 
 export async function runChatTurnAcp(
@@ -862,6 +891,7 @@ export async function runChatTurnAcp(
   }
   const turnStartedAt = Date.now();
   const blocks: ChatBlock[] = [];
+  let waiting = false;
   let textIdx = -1;
   let finalTextStart = 0;
   let imageCount = 0;
@@ -911,6 +941,24 @@ export async function runChatTurnAcp(
     if (!params || params.sessionId !== sessionId) return;
     const update = params.update;
     if (!update) return;
+
+    // CHAT-ONE-ANSWER-AT-A-TIME — what arrives before «started» belongs to the answer another window asked for.
+    const order = update._meta?.elanousTurn?.phase;
+    if (order === 'waiting') {
+      waiting = true;
+      blocks.length = 0;
+      textIdx = -1;
+      finalTextStart = 0;
+      imageCount = 0;
+      toolCount = 0;
+      mcpAppCount = 0;
+      cumulativeText = '';
+      thoughtIdx = -1;
+      cumulativeThought = '';
+      handlers.onPartialBlocks?.([]);
+    } else if (order === 'started') waiting = false;
+    if (order === 'waiting' || order === 'started') { handlers.onWaiting?.(waiting); return; }
+    if (waiting) return;
 
     const internalUsage = readSourceUsage(update._meta?.elanousSourceUsage);
     if (internalUsage) sourceUsage = mergeSourceUsage(sourceUsage, internalUsage);
@@ -1032,8 +1080,10 @@ export async function runChatTurnAcp(
       const idx = blocks.findIndex(
         (b) => b.kind === 'tool_use' && b.id === update.toolCallId,
       );
-      const status: 'done' | 'error' = update.status === 'completed' ? 'done' : 'error';
-      if (!countedSourceResults.has(update.toolCallId)) {
+      const previous = idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).status : 'running';
+      const { status, failure } = update.status === 'completed' || update.status === 'failed'
+        ? settled(update.status === 'completed', update.rawOutput) : { status: previous, failure: undefined };
+      if (status !== 'running' && !countedSourceResults.has(update.toolCallId)) {
         countedSourceResults.add(update.toolCallId);
         const toolName = idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '';
         sourceUsage = addSourceUsage(sourceUsage, toolName, status === 'done', update.rawOutput);
@@ -1045,8 +1095,9 @@ export async function runChatTurnAcp(
           id: update.toolCallId,
           name: update.title ?? '',
           status,
+          ...(failure ? { failure } : {}),
           startedAt: Date.now(),
-          endedAt: Date.now(),
+          ...(status !== 'running' ? { endedAt: Date.now() } : {}),
           ...(update.title ? { summary: update.title } : {}),
         });
       } else {
@@ -1055,7 +1106,8 @@ export async function runChatTurnAcp(
         blocks[idx] = {
           ...prev,
           status,
-          endedAt: Date.now(),
+          ...(failure ? { failure } : {}),
+          ...(status !== 'running' ? { endedAt: Date.now() } : {}),
           ...(update.title ? { summary: update.title } : {}),
           ...(browser ? { browser } : {}),
         };
@@ -1091,6 +1143,7 @@ export async function runChatTurnAcp(
       // DESKTOP-CHAT-RICH-WIDGETS — a table the tool returned shows as a sheet, not a link.
       pushSheetBlocks(blocks, update.rawOutput);
       pushScheduleBlock(blocks, toolName, update.rawOutput);
+      pushFeatureBlock(blocks, update.toolCallId, toolName, update.rawOutput);
       pushWeaveDraftBlock(blocks, toolName, update.rawOutput);
       for (const book of mcpResultWorkbooks(update.rawOutput)) {
         if (blocks.some((b) => b.kind === 'workbook' && b.name === book.name && b.data === book.data)) continue;
@@ -1190,9 +1243,8 @@ export async function runChatTurnAcp(
       prompt: promptBlocks,
       // H-1 — the ACP debug envelope is opt-in like SSE `?debug-tap=on` (daemon still requires an operator).
       // DESKTOP-PROJECT-CHAT-BIND — `projectId` names the project of a `/chat?project=<id>` conversation.
-      ...(personaId || projectId || conductor || handlers.debugTap === true
-        ? { _meta: { elanous: { ...(personaId ? { pwaPersonaId: personaId } : {}), ...(projectId ? { projectId } : {}), ...(conductor ? { conductor } : {}), ...(handlers.debugTap === true ? { debugTap: true } : {}) } } }
-        : {}),
+      // CHAT-DRAWS-TABLES-AND-PAGES — `chatWidgets`: this page draws a table and a page of an answer (src/acp/chat-shows.ts).
+      _meta: { elanous: { chatWidgets: true, ...(personaId ? { pwaPersonaId: personaId } : {}), ...(projectId ? { projectId } : {}), ...(conductor ? { conductor } : {}), ...(handlers.debugTap === true ? { debugTap: true } : {}) } },
     })) as { stopReason?: string } | undefined;
     const stopReason = res?.stopReason ?? 'end_turn';
     // ⛔⭐ 턴이 끝났는데 생각이 «열린 채»면 닫는다 — 본문 없이 끝나는 턴(툴만 돈 경우)이 있다.
@@ -1265,6 +1317,8 @@ export async function runChatTurnAcp(
 export interface AcpForeignTurnHandlers {
   /** Allocate an empty assistant placeholder for the foreign turn and
    *  return its id. Return `null` to skip the turn entirely. */
+  /** An Automation begins in this conversation: the line it sends. */
+  onAutomationLine?: (text: string) => void;
   onPlaceholder: (info: { sessionId: string }) => string | null;
   /** Per-event snapshot push. `blocks` is freshly cloned per call. */
   onPartialBlocks: (placeholderId: string, blocks: ChatBlock[]) => void;
@@ -1295,6 +1349,7 @@ interface AcpSessionUpdate {
   sessionUpdate?: string;
   _meta?: {
     elanous?: { textOperation?: 'replace' };
+    elanousAutomation?: boolean;
     elanousTurn?: { phase?: string; text?: string; stopReason?: string };
     elanousSourceUsage?: unknown;
   };
@@ -1396,16 +1451,28 @@ export function runAcpForeignTurnObserver(
     const update = params.update;
     if (!update) return;
 
+    // The first line of an Automation: no window typed it, so it comes from the service.
+    if (update.sessionUpdate === 'user_message_chunk') {
+      if (update._meta?.elanousAutomation === true && typeof update.content?.text === 'string') handlers.onAutomationLine?.(update.content.text);
+      return;
+    }
+
     const turnBoundary = update._meta?.elanousTurn;
     if (turnBoundary?.phase === 'begin' || update.sessionUpdate === 'elanous_turn_begin') {
       // The server now owns this boundary. Do not infer completion from silence.
       if (placeholderId !== null) finishIncomplete();
       explicitTurn = true;
-      ensurePlaceholder();
+      // A page that joins while the answer is written gets the whole text so far with this signal.
+      if (ensurePlaceholder() && typeof turnBoundary?.text === 'string' && turnBoundary.text) {
+        textIdx = blocks.length;
+        blocks.push({ kind: 'text', text: turnBoundary.text });
+        handlers.onPartialBlocks(placeholderId!, snapshot());
+      }
       return;
     }
     if (turnBoundary?.phase === 'end' || update.sessionUpdate === 'elanous_turn_end') {
-      if (!explicitTurn) return;
+      // A page may join after the begin but before the end.
+      if (!explicitTurn && placeholderId === null) return;
       const ph = placeholderId;
       let finalStart = finalTextStart;
       const finalText = turnBoundary?.text ?? update.text;
@@ -1484,7 +1551,9 @@ export function runAcpForeignTurnObserver(
       const idx = blocks.findIndex(
         (b) => b.kind === 'tool_use' && b.id === update.toolCallId,
       );
-      const status: 'done' | 'error' = update.status === 'completed' ? 'done' : 'error';
+      const previous = idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).status : 'running';
+      const { status, failure } = update.status === 'completed' || update.status === 'failed'
+        ? settled(update.status === 'completed', update.rawOutput) : { status: previous, failure: undefined };
       if (idx === -1) {
         toolCount += 1;
         blocks.push({
@@ -1492,8 +1561,9 @@ export function runAcpForeignTurnObserver(
           id: update.toolCallId,
           name: update.title ?? '',
           status,
+          ...(failure ? { failure } : {}),
           startedAt: Date.now(),
-          endedAt: Date.now(),
+          ...(status !== 'running' ? { endedAt: Date.now() } : {}),
           ...(update.title ? { summary: update.title } : {}),
         });
       } else {
@@ -1502,15 +1572,16 @@ export function runAcpForeignTurnObserver(
         blocks[idx] = {
           ...prev,
           status,
-          endedAt: Date.now(),
+          ...(failure ? { failure } : {}),
+          ...(status !== 'running' ? { endedAt: Date.now() } : {}),
           ...(update.title ? { summary: update.title } : {}),
           ...(browser ? { browser } : {}),
         };
       }
-      pushDeployResult(blocks, update.toolCallId,
-        idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '', update.rawOutput);
-      pushTerminalRun(blocks, update.toolCallId,
-        idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '', update.rawOutput);
+      const toolName = idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '';
+      pushScheduleBlock(blocks, toolName, update.rawOutput);
+      pushDeployResult(blocks, update.toolCallId, toolName, update.rawOutput);
+      pushTerminalRun(blocks, update.toolCallId, toolName, update.rawOutput);
       consumed = true;
     }
 

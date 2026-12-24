@@ -16,6 +16,8 @@ export interface IdleLiveInput {
 export interface IdleLiveResult {
   idleWithWork: Array<{ seat: string; sinceMs: number }>;
   stalledHolders: Array<{ seat: string; sinceMs: number }>;
+  /** Work availability could not be measured for these seats; counts are lower bounds. */
+  unmeasuredSeats?: string[];
 }
 /** One canonical hand per live seat; a non-IDLE pane beats an IDLE pane. */
 export function classifyIdleLive(input: IdleLiveInput): IdleLiveResult | null {

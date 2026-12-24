@@ -1,7 +1,7 @@
 # One change, made then checked. The captain may split the make stage or pick heavier bodies.
 apiVersion: elanous/v1
 kind: Union
-metadata: { name: code-pipeline }
+metadata: { name: code-pipeline, version: 1, open: [/spec/bodies, /spec/topology, /spec/placement], fixed: [/spec/output, /spec/budgets, /spec/topology/stages/*/gate] }
 spec:
   goal: Replaced by the mission.
   scope: { paths: [.], risk: low }

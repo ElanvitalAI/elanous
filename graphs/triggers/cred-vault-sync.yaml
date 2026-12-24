@@ -3,8 +3,8 @@ version: 1
 # DR-CREDENTIAL-VAULT (0.4.14 · P0) ⊕ POST-LAND-CORE-45959 (r1 core: «30분 동기화가 스케줄에 연결되지 않음»).
 # The 30-minute DR credential bundle sync used to be a host-local launchd job pointing at a seat-state copy of the script;
 # the reviewed scripts in scripts/dr had no caller. This trigger is the one schedule door: the registry runs the reviewed
-# scripts/dr/cred-watch.sh from the installed tree. Retire the host launchd job once this trigger's first run is ok
-# (`eln loop trigger list` · the run ledger), so one writer remains.
+# scripts/dr/cred-watch.sh from the installed tree. Keep this trigger retired until C1, C2, E1 and U1 are GREEN
+# and a real trigger-context keychain read is verified. Then revive the trigger; only afterward retire the host launchd job.
 # KPI-OWNERS: graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
 # Node kinds: code (agent · cmd) = sync. Its last JSON line carries outcome ok | fail | none (none = skipped: paused ·
 # not-configured · host-changed), and the exit code is non-zero on fail.

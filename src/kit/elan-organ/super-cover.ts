@@ -264,7 +264,9 @@ export function superCoverTick(o: { readonly stateRoot: string; readonly super: 
       if (acted) break;
       if (step === 'card') {
         const to = (rule.cardTo ?? o.ports.upOf(sup) ?? 'OP').toUpperCase();
-        const body = `[${sup} · 슈퍼 커버 · 일급] ${e.sub} 의 일을 ${sup} 가 덮지 못했다 — 케이스 ${e.key} (${e.why}) · 슈퍼가 할 수 없는 것: ${reasons.length ? reasons.join(' · ') : 'no lever declared for this kind'} · 원장 ${p} · ${at}`.slice(0, 1800);
+        // Carry the delegated prescription to the decision inbox: a row ID alone loses the observed state and the human's next action.
+        const symptom = e.kind === 'delegated' && e.rx?.symptom ? ` · Prescription: ${e.rx.symptom.slice(0, 1000)}` : '';
+        const body = `[${sup} · 슈퍼 커버 · 일급] ${e.sub} 의 일을 ${sup} 가 덮지 못했다 — 케이스 ${e.key} (${e.why})${symptom} · 슈퍼가 할 수 없는 것: ${reasons.length ? reasons.join(' · ') : 'no lever declared for this kind'} · 원장 ${p} · ${at}`.slice(0, 1800);
         let ok = false;
         try { ok = o.ports.card(to, sup, `super-cover:${sup}:${e.key}:${opened.at}`, body); } catch { ok = false; }
         if (ok) {

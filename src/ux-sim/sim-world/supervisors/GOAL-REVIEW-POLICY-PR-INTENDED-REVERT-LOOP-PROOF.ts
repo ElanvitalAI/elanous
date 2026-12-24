@@ -34,6 +34,7 @@ async function runCase(ctx: SimWorldScenarioContext, recheck: 'measured' | 'null
       draft: false, state: 'OPEN' as const, title: 'Update policy expectations', author: '', files: [file, 'unrelated.ts'], body: assigned ? `Writer: ${writer}` : '' };
     const now = new Date('2026-12-19T02:30:00Z');
     const requests: string[] = [];
+    const requestRecipients: string[] = [];
     const landed: string[] = [];
     const repairs: string[] = [];
     const cells: ChecklistAddInput[] = [];
@@ -60,7 +61,7 @@ async function runCase(ctx: SimWorldScenarioContext, recheck: 'measured' | 'null
         }
         return { ok: false, why: `${file}←123456789a (own)` };
       },
-      post: (to, body, opts) => { if (to === writer && opts?.kind === 'request') requests.push(body); },
+      post: (to, body, opts) => { if (opts?.kind === 'request') { requestRecipients.push(to); if (to === writer) requests.push(body); } },
       land: async () => {
         if (commandCase && !commandRefused) {
           commandRefused = true;
@@ -93,11 +94,18 @@ STOP stale-base-revert rc=1` };
     if (!claim?.includes('same head') || !claim.includes('restore') || !claim.includes('PR body') || claim.includes('origin/main') || cell.doneCriterion !== claim)
       return { ok: false, diff: `Inconsistent repair contract: ${claim}` };
     ctx.recorder.event('refusal-replayed', { assigned, requests: requests.length, repairs: repairs.length, landed: landed.length });
+    const receivedCandidate = requests[0]?.includes(`Intended removal: ${file}`) ? file : null;
+    if (!receivedCandidate)
+      return { ok: false, diff: `E1: expected the finished writer's replacement ${writer} to receive candidate ${file}; observed recipients ${JSON.stringify(requestRecipients)} and candidate ${JSON.stringify(receivedCandidate)}.` };
+    if (requests.length !== 1 || !requests[0]?.includes(`Intended removal: ${file}`))
+      return { ok: false, diff: `C1: expected one intended-removal request to ${writer}; observed recipients ${JSON.stringify(requestRecipients)} and ${requests.length} matching requests.` };
     if (repairs.length || landed.length || requests.length !== 1 || !requests[0]?.includes(`Intended removal: ${file}`))
       return { ok: false, diff: JSON.stringify({ requests, repairs, landed }) };
-    pr.body += `\nIntended removal: ${file} (expectations follow the new weights)`;
+    pr.body += `\nIntended removal: ${receivedCandidate} (expectations follow the new weights)`;
     await tickLand(deps);
     if (landed.join() !== pr.head) return { ok: false, diff: 'Body correction did not land the original head' };
+    if (parseDeclaredRemovals(pr.body).paths.join() !== file || landed.join() !== originalHead)
+      return { ok: false, diff: `E1: expected candidate ${file} declared and original head ${originalHead} landed; observed declarations ${JSON.stringify(parseDeclaredRemovals(pr.body).paths)} and landed ${JSON.stringify(landed)}.` };
     const laterHead = 'b'.repeat(40);
     pr.head = laterHead;
     await repair();

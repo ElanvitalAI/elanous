@@ -68,6 +68,16 @@ async function resolveChild(owner: boolean) {
     'openai-codex': row('default', fresh, true),
     ...Object.fromEntries(accounts.map(account => [`openai-codex:${account}`, row(account, owner ? now : fresh, true)])),
   } }));
+  if (owner) {
+    let expiry = '';
+    try { readCodexOwnerAccessMirror('openai-codex:team', { path: mirror, now }); }
+    catch (error) { expiry = String(error); }
+    check(expiry.includes('reason=expiry'), 'expired mirrored login was not rejected');
+    let readFailure = '';
+    try { readCodexOwnerAccessMirror('openai-codex:team', { path: capsule, now }); }
+    catch (error) { readFailure = String(error); }
+    check(readFailure.includes('reason=read-error'), 'failed mirror read was not reported');
+  }
   const before = paths.map(path => readFileSync(path, 'utf8'));
   const capsuleBefore = readdirSync(capsule).sort().join('\n');
   const expected = owner ? ownerStore : mirror;
@@ -84,7 +94,10 @@ async function resolveChild(owner: boolean) {
     check(state?.tokens.expiresAt === fresh && state.tokens.refreshToken === '', 'execution did not return fresh access');
   }
   check(paths.every((path, index) => readFileSync(path, 'utf8') === before[index]), 'host auth changed');
-  check(readdirSync(capsule).sort().join('\n') === capsuleBefore, 'capsule state changed');
+  const capsuleAfter = readdirSync(capsule).sort();
+  const expectedCapsule = [...new Set([...capsuleBefore.split('\n').filter(Boolean), 'context-bus', 'identity.json', 'resource-facts'])].sort();
+  check(capsuleAfter.join('\n') === expectedCapsule.join('\n'),
+    `capsule state changed unexpectedly: ${capsuleAfter.join(',')}`);
 
   if (process.argv[2] === core) {
     const writeCredential = (account: string, expiresAt: number) => {
@@ -167,7 +180,7 @@ function checkExpiryRecovery(ctx: SimWorldScenarioContext) {
 while [ "$1" = "-o" ]; do shift 2; done
 [ "$1" = "${hand}" ] && [ "$#" = 2 ] || exit 2
 case "$2" in
-  'umask 077; mkdir -p '*'/remote-parent-credentials/cli-mirror'*) ;;
+  'umask 077; bun -e '*'/remote-parent-credentials/cli-mirror'*) ;;
   *) exit 2 ;;
 esac
 export HOME="$FIXTURE_HAND_HOME"
@@ -175,7 +188,8 @@ exec /bin/sh -c "$2"
 `, { mode: 0o700 });
   world.creds = [{ provider: 'openai-codex:team', connected: true, expiresAt: fresh, lastRefresh: now.toISOString() }];
   const requests: string[] = [];
-  const report = runResidentPulse({ ...world.deps(now), onlySub: 'keys',
+  const pushResults: string[] = [];
+  const pulse = () => runResidentPulse({ ...world.deps(now), onlySub: 'keys',
     remoteHosts: () => [hand],
     remoteProbe: () => {
       const result = Bun.spawnSync(['python3', '-'], {
@@ -192,17 +206,23 @@ exec /bin/sh -c "$2"
         env: { NODE_ENV: process.env.NODE_ENV, HOME: ownerHome, PATH: `${bin}:${process.env.PATH}`, FIXTURE_HAND_HOME: handHome, ELANOUS_PHASE_OFF: '1' },
         timeout: policies.remote_cred_push_timeout_sec! * 1000,
       });
-      check(result.status === 0, `fixture mirror push failed (exit=${result.status})`);
+      pushResults.push(`exit=${result.status}; error=${(result.error as NodeJS.ErrnoException | undefined)?.code ?? 'none'}`);
+      check(result.status === 0, 'fixture mirror push failed');
       return { ok: true, line: String(result.stdout).trim() };
     },
   });
+  const report = pulse();
   check(requests.join(',') === 'host-b', 'consumer rejection did not request exactly one push');
   const cases = readCases(world.root, 'guardian-keys');
   check(report.cases?.opened.join(',') === 'remote-mirror-fresh:host-b'
     && cases.filter(item => item.id === 'remote-mirror-fresh:host-b' && item.state === 'resolved').length === 1,
-    'consumer rejection did not leave one resolved keeper case');
+    `consumer rejection did not leave one resolved keeper case: ${JSON.stringify({ cases, reportCases: report.cases, pushResults })}`);
   check(readCodexOwnerAccessMirror('openai-codex:team', { path: snapshot, now: at }).tokens.expiresAt === fresh,
     'redelivered aggregate remained unusable');
+  pulse();
+  check(requests.join(',') === 'host-b', 'repeat pulse requested a duplicate push');
+  check(readCases(world.root, 'guardian-keys').filter(item => item.id === 'remote-mirror-fresh:host-b' && item.state === 'resolved').length === 1,
+    'repeat pulse lost or duplicated the resolved keeper case');
 }
 
 async function run(ctx: SimWorldScenarioContext) {

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
-import { withFakeBins } from '../ux-sim/fake-bin.js';
+import { createFakeExecutableDevice, withFakeBins } from '../ux-sim/fake-bin.js';
 import { debug } from '../debug/log.js';
 import {
   annotateJsonStdout, decideGateDispatch, decodeRemoteRun, dispatchHeavyCheck, extractGateRemoteFlags, GATE_REMOTE_DEFAULTS, relativizeArgs,
@@ -1345,6 +1345,31 @@ describe('payload files', () => {
 });
 
 describe('the whole remote script, executed (no ssh)', () => {
+  test('cleanup on run-timeout keeps __GATE_REMOTE_INFRA=run-timeout as the last stderr line and retries transient rm failure', () => {
+    const root = slotDir();
+    const bin = join(root, 'home', '.bun', 'bin');
+    const scratch = join(root, 'scratch');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(scratch);
+    writeFileSync(join(bin, 'git'), '#!/bin/sh\nif [ "$1" = clone ]; then mkdir -p "$6"; fi\nexit 0\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'bun'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'mv'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'rm'), '#!/bin/sh\ncase "$*" in "-rf -- "*/elanous-gate-remote-*) echo attempt >> "$HOME/rm-attempts"; if [ "$(wc -l < "$HOME/rm-attempts")" -eq 1 ]; then echo transient-rm-error >&2; exit 1; fi;; esac\nexec /bin/rm "$@"\n', { mode: 0o755 });
+    const script = remoteScript({ mirror: '/fake/mirror', commit: HEAD, fetchShas: [HEAD], argv: ['sleep', '30'], installPwa: false, runLimitSeconds: 1, slotDir: join(root, 'slots') })
+      .replaceAll('/var/tmp', scratch);
+    const device = createFakeExecutableDevice({ sh: { whenArgsStartWith: ['never-matches'], otherwise: '/bin/sh' } });
+    const { run: executeRemoteScript } = device;
+    const result = (() => {
+      try { return executeRemoteScript('sh', ['-s'], { input: script, timeout: 20_000, env: { HOME: join(root, 'home'), PATH: '/usr/bin:/bin:/usr/sbin:/sbin' } }); }
+      finally { device.cleanup(); }
+    })();
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(97);
+    expect(result.stderr.trimEnd().split('\n').at(-1)).toBe('__GATE_REMOTE_INFRA=run-timeout');
+    expect(readFileSync(join(root, 'home', 'rm-attempts'), 'utf8').trim().split('\n')).toEqual(['attempt', 'attempt']);
+    expect(readdirSync(scratch).filter(name => name.startsWith('elanous-gate-remote-'))).toEqual([]);
+  });
+
   test('clone → fetch → checkout of the exact sha → pinned origin/main → install → tool, with rc and stdout/stderr passed through', () => {
     const root = slotDir();
     const git = (cwd: string, ...args: string[]) => {

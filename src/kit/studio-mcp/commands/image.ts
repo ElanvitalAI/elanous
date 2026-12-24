@@ -1,16 +1,17 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import policy from '../../../../graphs/policies/studio-mcp.yaml';
+import setup from '../../../../graphs/policies/booth-studio-strings/setup.yaml';
 import type { ImageRefusal } from '../../compute-grant/client.js';
 import type { StudioText } from '../connect.js';
 import type { StudioCommand } from '../registry.js';
 
-type Refusal = ImageRefusal | 'bad-path';
-const config = policy.image as { title: StudioText; sizes: string[]; refusals: Record<Refusal, StudioText> };
+type Refusal = ImageRefusal | 'bad-path' | 'price-unavailable' | 'size-unavailable';
+const config = policy.image as { title: StudioText; sizes: string[]; refusals: Record<Exclude<Refusal, 'price-unavailable' | 'size-unavailable'>, StudioText> };
 
 export interface ImageRunner {
   run(input: { prompt: string; outDir: string; size?: string }, signal: AbortSignal): Promise<
-    { png_path: string; seconds: number; left?: string } | { refused: ImageRefusal }
+    { png_path: string; seconds: number; left?: string } | { refused: ImageRefusal | 'price-unavailable' | 'size-unavailable' }
   >;
 }
 
@@ -46,7 +47,7 @@ export const image: StudioCommand = {
     },
   },
   async run(ctx, args) {
-    const refuse = (code: Refusal) => ({ code, message: config.refusals[code][ctx.locale ?? 'en'] });
+    const refuse = (code: Refusal) => ({ code, message: code === 'no-credit' ? setup.locales[ctx.locale ?? 'en']['setup.imageMissing'] : code === 'price-unavailable' ? setup.locales[ctx.locale ?? 'en']['setup.imagePriceUnavailable'] : code === 'size-unavailable' ? setup.locales[ctx.locale ?? 'en']['setup.imageSizeUnavailable'] : config.refusals[code][ctx.locale ?? 'en'] });
     const { prompt, width, height, out_dir = '.' } = args;
     if (typeof prompt !== 'string' || !prompt.trim()
       || Object.keys(args).some(key => !Object.hasOwn(image.input.properties, key))) return refuse('bad-prompt');

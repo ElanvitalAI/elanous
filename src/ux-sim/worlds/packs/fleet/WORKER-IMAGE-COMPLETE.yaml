@@ -3,6 +3,8 @@ world: fleet
 scenarios:
   - id: WORKER-IMAGE-ONE-BY-HAND
     module: src/ux-sim/sim-world/fleet/worker-image-complete.ts
+  - id: WORKER-IMAGE-KIND-BY-HAND
+    module: src/ux-sim/sim-world/fleet/worker-image-complete.ts
   - id: WORKER-IMAGE-NO-FIXED
     module: src/ux-sim/sim-world/fleet/worker-image-complete.ts
   - id: WORKER-IMAGE-NOT-BY-DEMAND

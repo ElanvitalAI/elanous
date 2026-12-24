@@ -14,11 +14,11 @@ import type { SimWorldScenario } from '../types.js';
 // yet the desktop tail required verify exit 0 → every installer and the Windows feed were skipped without a card, and an OP
 // mark could not lift it. Chain and gate policy come from the policy file (no step-id literals · PLUGIN-ONLY-RATCHET).
 const plan = parse(readFileSync(join(import.meta.dir, '../../../../graphs/policies/release-desktop-steps.yaml'), 'utf8')) as {
-  steps: Array<{ id: string; needs: string }>; verify_gate: DesktopVerifyGatePolicy;
+  steps_before: Array<{ id: string; needs: string[] }>; verify_gate: DesktopVerifyGatePolicy;
 };
-const chain = plan.steps.map(s => s.id);
+const chain = plan.steps_before.map(s => s.id);
 const [BUILD] = chain as [string];
-const VERIFY = plan.steps[0]!.needs;
+const VERIFY = plan.steps_before[0]!.needs[0]!;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-GATE-VERIFY-SOFTFAIL',

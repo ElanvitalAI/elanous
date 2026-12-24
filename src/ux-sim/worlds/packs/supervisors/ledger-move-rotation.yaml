@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LEDGER-MOVE-ROTATION
+    module: src/ux-sim/sim-world/supervisors/ledger-move-rotation.ts

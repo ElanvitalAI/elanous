@@ -42,7 +42,10 @@ function indexUnits(dir: string): UnitIndex {
   for (const path of yamlFiles(dir)) {
     const source = readFileSync(path, 'utf8');
     let header: unknown;
-    try { header = parseYaml(source); }
+    try {
+      header = parseYaml(source);
+      if (source.includes('elanous.dev/graph/v2')) header = (require('../graph-v2/graph-document.js') as typeof import('../graph-v2/graph-document.js')).graphDocument(source, path);
+    }
     catch (error) {
       // A malformed YAML document can still explicitly declare a graph ID and
       // unit header. Keep that broken declaration visible to block fallback.

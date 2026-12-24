@@ -849,6 +849,7 @@ export class MsgStore {
     if (!code?.startsWith('code:') || last.reason !== `${code} ${cell.slice(5)}`) return null;
     const original = this.getMessage(last.id);
     if (!original) return null;
+    if (!head && (original.body !== message.body || JSON.stringify(original.refs ?? []) !== JSON.stringify(refs))) return null;
     return { ...this.recordRepeat(original, this.dedupeWindowMs), repeatReason: last.reason };
   }
 
@@ -1776,7 +1777,7 @@ export class MsgStore {
       if (message.to !== 'ALL') {
         // HAND-RAISE-DOMAIN-ROUTING — the same ✋ ask again inside the window (any recipient: a reroute may differ) is
         // answered by reference to the first row: no new row, no new wake, no new rung.
-        const refusedSign = this.repeatSignOrder(message, now);
+        const refusedSign = options.dedupe === true ? this.repeatSignOrder(message, now) : null;
         if (refusedSign) return refusedSign;
         const sameAsk = options.dedupe === true ? this.findRepeatHandAsk(message) : null;
         if (sameAsk) return sameAsk;

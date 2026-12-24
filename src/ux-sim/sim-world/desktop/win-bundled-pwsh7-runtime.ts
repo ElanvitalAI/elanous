@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { applyOnboardingFixes, buildOnboardingReport, liveOnboardingFixRunner, pwshRuntimeRow, type OnboardingReport } from '../../../cli/doctor-onboarding.js';
 import {
-  inspectPwshRuntime, installPwshRuntime, livePwshBaseline, livePwshRuntimeDeps, livePwshRuntimeDoctor, pwshRuntimeArch, pwshRuntimeDoctor, pwshRuntimeLock, PWSH_RUNTIME_FIX_LINE, PWSH_RUNTIME_MARKER,
+  inspectPwshRuntime, installPwshRuntime, livePwshBaseline, livePwshRuntimeDeps, livePwshRuntimeDoctor, pwshRuntimeArch, pwshRuntimeDoctor, pwshRuntimeLock, PWSH_RUNTIME_FIX_LINE, PWSH_RUNTIME_LAST, PWSH_RUNTIME_MARKER,
   type PwshRuntimeDeps, type PwshSignature,
 } from '../../../platform/win-pwsh-runtime.js';
 import type { SimWorldScenario } from '../types.js';
@@ -163,6 +163,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.deepEqual(belowFix.ran.map(r => [r.id, r.code]), [['pwsh-runtime', 1]]);
     assert.deepEqual(f.calls.download, []);
     assert.deepEqual(snap(join(ctx.universeRoot, 'floor-machine')), before6, 'below the floor: the file system is unchanged');
+    // A previous release persisted a failed floor check. Keep that old disk state across the Windows update.
+    mkdirSync(root6, { recursive: true });
+    writeFileSync(join(root6, PWSH_RUNTIME_LAST), JSON.stringify({ version, arch: 'x64', status: 'needs-os-baseline', detail: 'old floor' }));
     // Windows updated → the floor is read again (no stale record) → missing → `--fix` unpacks
     machine.answer = '5.1|533325';
     row6 = floorRow();

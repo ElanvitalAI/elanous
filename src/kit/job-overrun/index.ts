@@ -13,6 +13,12 @@ import type { Proc, Registration } from '../reap/index.js';
 
 export interface KindCapFrom { readonly file: string; readonly path: string; readonly unit: 'ms' | 'sec' | 'min' }
 export interface KindCapDecl { readonly timeoutMin?: number; readonly from?: KindCapFrom }
+export interface SearchWatchPolicy {
+  readonly maxAgeSec: number;
+  readonly binaries: readonly string[];
+  readonly hqRoots: readonly string[];
+  readonly indexHint: string;
+}
 export interface OverrunPolicy {
   readonly actor: string;
   readonly hostTopic: string;
@@ -29,6 +35,7 @@ export interface OverrunPolicy {
   readonly unmeasuredTtlMin: number;
   readonly owners: { readonly verdict: string; readonly cell: string; readonly body: string };
   readonly kinds: ReadonlyMap<string, KindCapDecl>;
+  readonly searchWatch?: SearchWatchPolicy;
 }
 
 const pos = (v: unknown, name: string): number => {
@@ -65,6 +72,22 @@ export function parseOverrunPolicy(text: string, factorRange?: { min: number; ma
   }
   const s = rec(d.strikes, 'strikes');
   const owners = rec(d.owners, 'owners');
+  const strList = (v: unknown, name: string): string[] => {
+    if (!Array.isArray(v) || v.length === 0 || !v.every((x) => typeof x === 'string' && x.trim().length > 0)) {
+      throw new Error(`job-overrun-reaper policy: ${name} must be a non-empty string list`);
+    }
+    return v.map((x) => x.trim());
+  };
+  let searchWatch: SearchWatchPolicy | undefined;
+  if (d.search_watch !== undefined) {
+    const sw = rec(d.search_watch, 'search_watch');
+    searchWatch = {
+      maxAgeSec: pos(sw.max_age_sec, 'search_watch.max_age_sec'),
+      binaries: strList(sw.binaries, 'search_watch.binaries'),
+      hqRoots: strList(sw.hq_roots, 'search_watch.hq_roots'),
+      indexHint: str(sw.index_hint, 'search_watch.index_hint'),
+    };
+  }
   return {
     actor: str(d.actor, 'actor'),
     hostTopic: str(d.host_topic, 'host_topic'),
@@ -79,6 +102,7 @@ export function parseOverrunPolicy(text: string, factorRange?: { min: number; ma
     unmeasuredTtlMin: pos(rec(d.unmeasured, 'unmeasured').ttl_min, 'unmeasured.ttl_min'),
     owners: { verdict: str(owners.verdict, 'owners.verdict'), cell: str(owners.cell, 'owners.cell'), body: str(owners.body, 'owners.body') },
     kinds,
+    ...(searchWatch ? { searchWatch } : {}),
   };
 }
 
@@ -109,8 +133,11 @@ export type Finding =
   | (JobRef & { readonly verdict: 'ungrouped'; readonly ageMin: number; readonly capMin: number; readonly limitMin: number; readonly why: string })
   | (JobRef & { readonly verdict: 'no-cap'; readonly ageMin: number })
   | (JobRef & { readonly verdict: 'pid-reused'; readonly why: string })
+  | { readonly host: string; readonly verdict: 'search-overrun'; readonly pid: number; readonly pgid: number; readonly ageSec: number; readonly cmd: string; readonly minAgeSec: number; readonly seat?: string }
+  | { readonly host: string; readonly verdict: 'search-active'; readonly pid: number; readonly pgid: number; readonly ageSec: number; readonly cmd: string; readonly seat?: string; readonly why: string }
   | { readonly host: string; readonly verdict: 'unmeasurable'; readonly why: string };
 export type OverrunFinding = Extract<Finding, { verdict: 'overrun' }>;
+export type SearchOverrunFinding = Extract<Finding, { verdict: 'search-overrun' }>;
 
 /** A killed process its parent has not waited for yet (ps shows «<defunct>») — no longer the job's work. */
 export const isZombie = (p: Pick<Proc, 'command'>): boolean => /<defunct>/u.test(p.command);
@@ -267,7 +294,183 @@ export function strikeVerdicts(rows: readonly LedgerRow[], prior: readonly Verdi
 }
 
 /** Pure: findings → the pass's counts (graph decision inputs). */
-export function passCounts(findings: readonly Finding[]): { overruns: number; running: number; no_cap: number; refused: number; orphaned: number; ungrouped: number; unmeasured: number } {
+export function passCounts(findings: readonly Finding[]): {
+  overruns: number; search_overruns: number; search_active: number; running: number; no_cap: number; refused: number; orphaned: number; ungrouped: number; unmeasured: number;
+} {
   const n = (v: Finding['verdict']) => findings.filter((f) => f.verdict === v).length;
-  return { overruns: n('overrun'), running: n('running'), no_cap: n('no-cap'), refused: n('pid-reused'), orphaned: n('orphaned'), ungrouped: n('ungrouped'), unmeasured: n('unmeasurable') };
+  return {
+    overruns: n('overrun'),
+    search_overruns: n('search-overrun'),
+    search_active: n('search-active'),
+    running: n('running'),
+    no_cap: n('no-cap'),
+    refused: n('pid-reused'),
+    orphaned: n('orphaned'),
+    ungrouped: n('ungrouped'),
+    unmeasured: n('unmeasurable'),
+  };
+}
+
+const WRAPPER_BINS = new Set(['env', 'nice', 'ionice', 'nohup', 'command', 'exec']);
+
+function tokenizeCommand(command: string): string[] {
+  const out: string[] = [];
+  const re = /'([^']*)'|"([^"]*)"|(\S+)/gu;
+  for (const m of command.matchAll(re)) out.push(m[1] ?? m[2] ?? m[3] ?? '');
+  return out;
+}
+
+const GREP_VALUE_LONG_FLAGS = new Set([
+  '--regexp', '--file', '--max-count', '--after-context', '--before-context', '--context',
+  '--include', '--exclude', '--exclude-dir', '--exclude-from', '--label', '--binary-files',
+  '--color', '--colour', '--devices', '--directories', '--glob', '--iglob', '--type',
+  '--type-not', '--type-add', '--threads', '--max-columns', '--encoding', '--replace',
+  '--path-separator', '--sort', '--sortr', '--engine', '--pre', '--pre-glob', '--hostname-bin',
+]);
+
+function extractSearchTargets(bin: string, args: readonly string[]): string[] {
+  if (bin === 'find') {
+    const targets: string[] = [];
+    let afterDoubleDash = false;
+    for (let k = 0; k < args.length; k++) {
+      const arg = args[k]!;
+      if (!afterDoubleDash && targets.length === 0) {
+        if (arg === '--') { afterDoubleDash = true; continue; }
+        if (arg === '-D') { k++; continue; }
+        if (arg === '-H' || arg === '-L' || arg === '-P' || /^-O\d*$/u.test(arg)) continue;
+      }
+      if (arg === '!' || arg === '(' || arg.startsWith('-')) break;
+      targets.push(arg);
+    }
+    return targets;
+  }
+
+  const shortValueFlags = bin === 'rg'
+    ? new Set(['e', 'f', 'm', 'A', 'B', 'C', 'g', 't', 'T', 'j', 'M', 'E', 'r'])
+    : new Set(['e', 'f', 'm', 'A', 'B', 'C', 'd', 'D']);
+  let hasExplicitPattern = false;
+  let afterDoubleDash = false;
+  const positionals: string[] = [];
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k]!;
+    if (!afterDoubleDash && arg === '--') { afterDoubleDash = true; continue; }
+    if (!afterDoubleDash && arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      const flag = eq >= 0 ? arg.slice(0, eq) : arg;
+      if (flag === '--regexp' || flag === '--file') hasExplicitPattern = true;
+      if (eq < 0 && GREP_VALUE_LONG_FLAGS.has(flag)) k++;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith('-') && arg.length > 1) {
+      let takesNext = false;
+      for (let c = 1; c < arg.length; c++) {
+        const ch = arg[c]!;
+        if (ch === 'e' || ch === 'f') hasExplicitPattern = true;
+        if (shortValueFlags.has(ch)) {
+          takesNext = c === arg.length - 1;
+          break;
+        }
+      }
+      if (takesNext) k++;
+      continue;
+    }
+    positionals.push(arg);
+  }
+  return hasExplicitPattern ? positionals : positionals.slice(1);
+}
+
+/** Pure: true when `command` invokes a watched search binary across an HQ-wide root (never a narrow subpath). */
+export function isHqWideSearch(command: string, sw: SearchWatchPolicy): boolean {
+  const tokens = tokenizeCommand(command);
+  let i = 0;
+  while (i < tokens.length) {
+    const t = tokens[i]!;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(t)) { i++; continue; }
+    const base = t.split('/').pop() ?? t;
+    if (WRAPPER_BINS.has(base)) { i++; continue; }
+    if (base === 'timeout') { i += 2; continue; }
+    break;
+  }
+  const binToken = tokens[i];
+  if (!binToken) return false;
+  const bin = binToken.split('/').pop() ?? binToken;
+  if (!sw.binaries.includes(bin)) return false;
+
+  const rootBasenames = new Set(sw.hqRoots.map((r) => r.replace(/\/+$/u, '').split('/').pop()!).filter(Boolean));
+  const normalizedRoots = new Set(sw.hqRoots.map((r) => r.replace(/\/+$/u, '')));
+  for (const arg of extractSearchTargets(bin, tokens.slice(i + 1))) {
+    const clean = arg === '/' ? '/' : arg.replace(/\/+$/u, '');
+    if (clean === '~' || clean === '/') return true;
+    if (normalizedRoots.has(clean)) return true;
+    const last = clean.split('/').pop() ?? '';
+    if (rootBasenames.has(last) && (clean === last || clean.endsWith(`/${last}`))) return true;
+  }
+  return false;
+}
+
+/** Pure: resolve the seat that launched a search command when visible in path/env/args. */
+export function extractSearchSeat(command: string): string | undefined {
+  const pathMatch = /\/(?:seats|seat-state)\/([A-Za-z0-9_-]+)(?:\/|\s|$)/u.exec(command)
+    ?? /ELANOUS_SEAT=([A-Za-z0-9_-]+)/u.exec(command)
+    ?? /\b(HAND-\d+)\b/u.exec(command);
+  return pathMatch ? pathMatch[1]!.toUpperCase() : undefined;
+}
+
+/**
+ * Pure: inspect every reachable host's process table for HQ-wide searches older than `sw.maxAgeSec`.
+ * - If an output receiver is active → `search-active` (notify, never kill).
+ * - Else if orphaned (`ppid <= 1` or parent dead) → `search-overrun` (reap ONLY that single PID).
+ */
+export function planSearchWatches(
+  snaps: readonly HostSnapshot[],
+  sw: SearchWatchPolicy,
+  self: ReadonlySet<number> = new Set(),
+  hasReceiver: (host: string, pid: number, procs: readonly Proc[]) => boolean = () => false,
+): Finding[] {
+  const out: Finding[] = [];
+  const capMs = sw.maxAgeSec * 1000;
+  for (const snap of snaps) {
+    if (!snap.reachable) continue;
+    const alive = new Set(snap.procs.map((p) => p.pid));
+    for (const p of snap.procs) {
+      if (p.pid <= 1 || isZombie(p) || self.has(p.pid)) continue;
+      if (!isHqWideSearch(p.command, sw) || p.ageMs < capMs) continue;
+      const seat = extractSearchSeat(p.command);
+      const ageSec = Math.round(p.ageMs / 1000);
+      const cmd = p.command.slice(0, 200);
+      if (hasReceiver(snap.host, p.pid, snap.procs)) {
+        out.push({ host: snap.host, verdict: 'search-active', pid: p.pid, pgid: p.pgid, ageSec, cmd, ...(seat ? { seat } : {}), why: 'output receiver active — not killed' });
+        continue;
+      }
+      if (p.ppid <= 1 || !alive.has(p.ppid)) {
+        out.push({ host: snap.host, verdict: 'search-overrun', pid: p.pid, pgid: p.pgid, ageSec, cmd, minAgeSec: Math.max(0, Math.floor((p.ageMs - 5_000) / 1000)), ...(seat ? { seat } : {}) });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure: host shell script that ends ONE orphaned HQ-wide search PID (never `-pgid`, never `pkill`).
+ * Re-verifies alive, non-zombie, command prefix, minAgeSec, and orphan status right before signalling.
+ */
+export function singlePidKillScript(f: Pick<SearchOverrunFinding, 'pid' | 'cmd' | 'minAgeSec'>, graceSec: number, prefixChars: number): string {
+  const p = Math.floor(f.pid);
+  const minAge = Math.max(0, Math.floor(f.minAgeSec));
+  if (!(p > 1)) return 'echo "REFUSED bad pid"';
+  const count = `ps -axo pid=,stat= | awk -v p=${p} '$1==p && $2 !~ /^Z/' | wc -l | tr -d ' '`;
+  return [
+    `p=${p}; exp=${sq(f.cmd.slice(0, prefixChars))}`,
+    'kill -0 "$p" 2>/dev/null || { echo "GONE"; exit 0; }',
+    'st=$(ps -o stat= -p "$p" 2>/dev/null); case "$st" in Z*) echo "GONE"; exit 0;; esac',
+    `c=$(ps -o command= -p "$p" 2>/dev/null | cut -c1-${prefixChars}); pp=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')`,
+    `et=$(ps -o etime= -p "$p" 2>/dev/null | awk -F'[-:]' '{n=NF; s=$n+$(n-1)*60; if(n>=3)s+=$(n-2)*3600; if(n>=4)s+=$(n-3)*86400; print s}')`,
+    '[ "$c" = "$exp" ] || { echo "REFUSED command"; exit 0; }',
+    `[ -n "$et" ] && [ "$et" -ge ${minAge} ] || { echo "REFUSED younger than watch cap"; exit 0; }`,
+    'if [ -n "$pp" ] && [ "$pp" -gt 1 ] && kill -0 "$pp" 2>/dev/null; then echo "REFUSED parent alive"; exit 0; fi',
+    'kill -TERM "$p" 2>/dev/null; echo TERM',
+    `sleep ${Math.max(0, graceSec)}`,
+    `n=$(${count}); if [ "$n" -gt 0 ]; then kill -KILL "$p" 2>/dev/null; echo KILL; sleep 1; fi`,
+    `n=$(${count}); echo "LEFT=$n"`,
+  ].join('\n');
 }

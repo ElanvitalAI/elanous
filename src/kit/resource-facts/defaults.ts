@@ -85,7 +85,7 @@ export const DEFAULT_CAPS: Caps = {
 };
 
 export const DEFAULT_ACCOUNT_NAMES: Readonly<Record<string, readonly string[]>> = {
-  'openai-codex': ['team', 'third', 'default'],
+  'openai-codex': ['team', 'third', 'fourth', 'default'],
 };
 
 /** CODEX-CLI-BODY-ACCOUNT-HOME (P0 12-13): the CODEX_HOME a host's own login of each named codex account lives in, used only

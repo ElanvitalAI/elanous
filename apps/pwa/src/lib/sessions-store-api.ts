@@ -32,6 +32,17 @@ export interface SessionTranscript {
   messages: SessionTranscriptMessage[];
 }
 
+/** «이 대화의 자리» 뷰(CHAT-PLACE-PANEL · 0.4.27) — 각 줄은 그것을 연다. */
+export interface ChatPlaceView {
+  instance: string;      // 어디서 도는지(elanous instance)
+  origin: string;        // 'cli' | 'pwa' | 'tg' | 'dc' — 세밀 라벨
+  folder: string;        // 프로젝트 폴더 — 폴더 없는 대화는 '' (빈 줄 · 오류 아님)
+  instructions: string;  // 지침 파일(policy instruction files · ', ' 결합)
+  memory: string;        // 기억 폴더(policy context folder · 상대 이름)
+  results: number;       // 결과 줄 수(session message count)
+  running: boolean;      // 진행 중 여부(updatedAt < 10m)
+}
+
 export class SessionsStoreApi {
   constructor(private client: DaemonClient) {}
 
@@ -52,7 +63,7 @@ export class SessionsStoreApi {
   async fork(
     id: string,
     opts: { beforeUser?: number } = {},
-  ): Promise<{ ok: boolean; id?: string; meta?: SessionStoreCard; error?: string }> {
+  ): Promise<{ ok: boolean; id?: string; meta?: SessionStoreCard; draft?: string; error?: string }> {
     return this.client.fetchJson(`/v1/sessions/store/${encodeURIComponent(id)}/fork`, {
       method: 'POST',
       ...(opts.beforeUser !== undefined
@@ -62,6 +73,11 @@ export class SessionsStoreApi {
           }
         : {}),
     });
+  }
+
+  /** «이 대화의 자리» 뷰 — 폴더 없는 대화는 빈 줄 값으로 ok 로 돌아온다(오류 아님). */
+  async place(id: string): Promise<{ ok: boolean; id?: string; place?: ChatPlaceView; error?: string }> {
+    return this.client.fetchJson(`/v1/sessions/store/${encodeURIComponent(id)}/place`);
   }
 
   /** on-disk 세션 삭제(파괴적·복구불가·index+jsonl 제거). */

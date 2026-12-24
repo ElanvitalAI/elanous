@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-CAP-TRAIN-ADMISSION-MISMATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-17 REVIEW-CAP-TRAIN-ADMISSION-MISMATCH",
+      "reason": "At the cap a merge carries PASS, an open core waits for review and a new file receives one pinned delta."
+    }
+  }
+}

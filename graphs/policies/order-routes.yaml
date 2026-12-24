@@ -14,7 +14,7 @@ symptoms:
   hand-tuis:    { act: stuck-hand-reap }
   ssh-fallback: { cell: HQ-REMOTE-HANDS-403-SSH-FALLBACK }
   file-watch:   { cell: GUARDIAN-FILE-WATCH-RESTART, owner: GUARDIAN }
-  tests-gates:  { cell: HQ-LOCAL-CHECKS-MOVE-OFF }
+  tests-gates:  { act: tests-gates-offload }
   unobserved:   { cell: HQ-OVERLOAD-CAUSE-UNKNOWN, find: true }
   # `find: true` = the cell asks for the cause of what stayed red, not for a missing act (CEO-TICK-READS-THE-STAGES).
   cause-search:hq-overload: { cell: HQ-OVERLOAD-CAUSE-UNKNOWN, find: true }

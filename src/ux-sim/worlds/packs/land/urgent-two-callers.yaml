@@ -1,0 +1,1 @@
+{ schema: 1, world: land, scenarios: [{ id: URGENT-TWO-CALLERS-KEEP-BOTH, module: src/ux-sim/sim-world/land/urgent-two-callers.ts }] }

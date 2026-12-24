@@ -35,7 +35,7 @@ type SimAppCliCommand = (args: string[], allowedStatus?: readonly number[]) => P
 type SimAppRuntime = {
   assertNetworkIsolation?: typeof assertNetworkZeroSandboxAvailable;
   executeCli?: SimAppCliCommand;
-  undoMeasure?: { repo?: string; start?: string; home?: string; stateRoot: string; ports: import('../kit/undo-records/measure.js').MeasurePorts; onHq?: boolean; evidenceOf?: (cell: string) => string | undefined; execute?: typeof import('../kit/host-exec/index.js').execOnHost };
+  undoMeasure?: { repo?: string; start?: string; home?: string; stateRoot?: string; ports: import('../kit/undo-records/measure.js').MeasurePorts; onHq?: boolean; evidenceOf?: (cell: string) => string | undefined; execute?: typeof import('../kit/host-exec/index.js').execOnHost };
 };
 /** Create an isolated child environment from runtime essentials, excluding host credentials and connection strings. */
 export function createUserSimulationEnvironment(
@@ -114,24 +114,27 @@ async function runReservedSimWorld(worldId: SimWorldReservedId, scenarioFile: st
   }
 }
 
-/** The evidence text of a cell on the board of the version the proposal names, else of the running one. */
-async function boardEvidence(version: unknown): Promise<(cell: string) => string | undefined> {
-  const { listChecklist } = await import('../release-loop/checklist.js');
-  const { boardVersion } = await import('../release-loop/board-version.js');
-  const items = new Map(listChecklist(typeof version === 'string' && version ? version : boardVersion()).items.map(item => [item.id, item.evidence]));
-  return cell => items.get(cell);
-}
-
 export function registerSimCommands(program: Command, simAppRuntime: SimAppRuntime = {}): void {
   const sim = program.command('sim').description('격리 시나리오를 실행하고 화면·로그 기대값을 대조한다');
+  sim.command('undo-remote <file>', { hidden: true })
+    .action(async (file: string) => {
+      try {
+        const input = JSON.parse(readFileSync(resolve(file), 'utf8')) as { repo: string; stateRoot: string; proposal: import('../kit/undo-records/measure.js').Proposal; host: string; evidence: string; timeoutMs: number };
+        const { measureOnHost } = await import('../kit/undo-records/measure.js');
+        const results = measureOnHost({ repo: input.repo, stateRoot: input.stateRoot, rows: [input.proposal], host: input.host, evidenceOf: () => input.evidence, timeoutMs: input.timeoutMs });
+        console.log('UNDO_REMOTE ' + JSON.stringify(results));
+      } catch (error) { console.error(String(error)); process.exitCode = 2; }
+    });
   sim.command('undo-measure')
     .description('Measure undo proposals on an isolated checkout of main')
     .requiredOption('--file <path>', 'proposal JSON file')
     .option('--host <host>', 'pool host')
     .option('--json', 'structured output')
     .addOption(new Option('--worker-no-store').hideHelp())
-    .action(async (opts: { file: string; host?: string; json?: boolean; workerNoStore?: boolean }) => {
+    .addOption(new Option('--worker-commit <sha>').hideHelp())
+    .action(async (opts: { file: string; host?: string; json?: boolean; workerNoStore?: boolean; workerCommit?: string }) => {
       try {
+        if (opts.workerCommit && (!opts.workerNoStore || opts.host || !/^[0-9a-f]{40}$/u.test(opts.workerCommit))) throw new Error('a worker commit requires no store and a full commit hash');
         const { onHq } = await import('../kit/heavy-offload/live.js');
         if (!opts.host && (simAppRuntime.undoMeasure?.onHq ?? onHq())) throw new Error('a pool --host is required on headquarters');
         const { measureOnHost, measureProposals, measuringCheckout, sceneRunner } = await import('../kit/undo-records/measure.js');
@@ -139,6 +142,7 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
         if (!parsed || typeof parsed !== 'object' || !('rows' in parsed) || !Array.isArray(parsed.rows)) throw new Error('proposal must contain rows');
         for (const row of parsed.rows) {
           if (!row || typeof row !== 'object' || !['cell', 'row', 'text', 'scene'].every(k => typeof row[k] === 'string' && row[k].trim()) || !Array.isArray(row.parts) || !row.parts.length) throw new Error('invalid proposal row');
+          if (row.replacesParts !== undefined && typeof row.replacesParts !== 'boolean') throw new Error('invalid replacesParts');
           for (const part of row.parts) {
             if (!part || typeof part.text !== 'string' || !part.text.trim() || typeof part.patch !== 'string' || !part.patch.trim()) throw new Error('invalid proposal part');
             if (part.number !== undefined && (!part.number || !['lt', 'lte', 'gt', 'gte', 'eq'].includes(part.number.op) || !Number.isFinite(part.number.value))) throw new Error('invalid number promise');
@@ -148,12 +152,34 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
         const { parseReadinessPolicy, readinessPolicyPath } = await import('../kit/host-readiness/index.js');
         const repo = simAppRuntime.undoMeasure?.repo ?? measuringCheckout(
           simAppRuntime.undoMeasure?.start ?? (opts.workerNoStore ? runtimeRoot() : process.cwd()),
-          simAppRuntime.undoMeasure?.home ?? homedir(), parseReadinessPolicy(readFileSync(readinessPolicyPath(), 'utf8')).policy?.repoPaths ?? []);
-        const stateRoot = simAppRuntime.undoMeasure?.stateRoot ?? nexusRootDir();
-        const evidenceOf = opts.workerNoStore ? undefined : simAppRuntime.undoMeasure?.evidenceOf ?? await boardEvidence('version' in parsed ? parsed.version : undefined);
-        const results = opts.host
-          ? measureOnHost({ repo, stateRoot, rows: parsed.rows, host: opts.host, evidenceOf: evidenceOf ?? (() => undefined) }, simAppRuntime.undoMeasure?.execute)
-          : measureProposals({ repo, stateRoot, rows: parsed.rows, noStore: opts.workerNoStore, evidenceOf }, simAppRuntime.undoMeasure?.ports ?? { run: sceneRunner(join(repo, 'node_modules')) });
+          simAppRuntime.undoMeasure?.home ?? homedir(), parseReadinessPolicy(readFileSync(readinessPolicyPath(), 'utf8')).policy?.repoPaths ?? [], opts.workerCommit);
+        const stateRoot = simAppRuntime.undoMeasure?.stateRoot ?? (opts.workerNoStore ? nexusRootDir() : (await import('../kit/undo-records/store.js')).undoStoreRoot());
+        const evidenceOf = opts.workerNoStore ? undefined : simAppRuntime.undoMeasure?.evidenceOf ?? await (await import('../release-loop/board-evidence.js')).boardEvidence('version' in parsed ? parsed.version : undefined);
+        const refused = new Map<string, string>();
+        if (!opts.workerNoStore) {
+          try {
+            const version = 'version' in parsed ? parsed.version : undefined;
+            const { listChecklist } = await import('../release-loop/checklist.js');
+            const { boardVersion } = await import('../release-loop/board-version.js');
+            const board = listChecklist(typeof version === 'string' && version ? version : boardVersion()).items;
+            const { copiedRowsWhy, copiedRows } = await import('../kit/goal-contract/copied-rows.js');
+            const copies = copiedRows(board);
+            for (const row of parsed.rows) {
+              const why = copiedRowsWhy(board.find(cell => cell.id === row.cell), board, copies);
+              if (why) refused.set(row.cell, why);
+            }
+          } catch { /* An unreadable board retains the previous measurement behaviour. */ }
+        }
+        const allowed = parsed.rows.filter(row => !refused.has(row.cell));
+        const measured = !allowed.length ? [] : opts.host
+          ? measureOnHost({ repo, stateRoot, rows: allowed, host: opts.host, evidenceOf: evidenceOf ?? (() => undefined) }, simAppRuntime.undoMeasure?.execute)
+          : measureProposals({ repo, stateRoot, rows: allowed, commit: opts.workerCommit, noStore: opts.workerNoStore, evidenceOf }, simAppRuntime.undoMeasure?.ports ?? { run: sceneRunner(join(repo, 'node_modules')) });
+        let at = 0;
+        const results = parsed.rows.flatMap(row => {
+          const why = refused.get(row.cell);
+          if (!why) return measured.slice(at, at += row.parts.length);
+          return row.parts.map((part: { text: string; patch: string }) => ({ record: { cell: row.cell, row: row.row, part: part.text, rowHash: '', scene: row.scene, sceneFiles: {}, productFiles: {}, commit: '', patch: part.patch, firstRedLine: '', greenSeeds: [], without: 'not measured' as const, server: '', time: '' }, reason: why, withRunId: '', withoutRunId: '' }));
+        });
         if (opts.json) console.log(JSON.stringify(results));
         else for (const result of results) console.log(`${result.record.cell}\t${result.record.row}\t${result.record.part}\t${result.record.without === 'not measured' ? result.reason : `${result.record.without}\t${result.record.firstRedLine}`}`);
       } catch (error) {

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-REVIEW-POOL-ORGAN-PICK-SCENE-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-review-pool-organ-pick-scene-proof.ts

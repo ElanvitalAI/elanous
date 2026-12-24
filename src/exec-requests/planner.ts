@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync, type Dirent } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { defaultGraphsDir } from '../self-implement/graph-templates.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
@@ -103,7 +103,7 @@ export function installedPluginGraphs(pluginsRoot = join(elanousStateRoot(), 'pl
       for (const file of files) {
         const path = join(graphsDir, file);
         try {
-          const doc = parseYaml(readFileSync(path, 'utf8')) as { graph_id?: string; graph?: { id?: string; purpose?: string }; loop?: { title?: string; description?: string } };
+          const doc = readGraphFile(path) as { graph_id?: string; graph?: { id?: string; purpose?: string }; loop?: { title?: string; description?: string } };
           const id = doc?.graph_id ?? doc?.graph?.id;
           if (!id || !/^[a-z0-9-]+$/.test(id)) continue;
           const specificKeys = meta.extensions?.['ai.elanous']?.inputContract?.graphInputKeys?.[id];
@@ -138,7 +138,7 @@ async function coreAndMineGraphs(coreDir: string, mineDir: string): Promise<Inst
         if (!entry.isFile() || !/\.ya?ml$/.test(entry.name) || entry.name === 'recipes.yaml') continue;
         const path = join(dir, entry.name);
         try {
-          const doc = parseYaml(readFileSync(path, 'utf8')) as {
+          const doc = readGraphFile(path) as {
             graph_id?: unknown;
             loop?: { title?: string; description?: string; exec_request?: unknown; inputs?: unknown };
           } | null;

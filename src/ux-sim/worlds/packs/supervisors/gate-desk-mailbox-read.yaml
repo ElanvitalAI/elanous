@@ -3,3 +3,5 @@ world: supervisors
 scenarios:
   - id: GATE-DESK-MAILBOX-READ
     module: src/ux-sim/sim-world/supervisors/gate-desk-mailbox-read.ts
+  - id: GATE-DESK-MAILBOX-READ-INDEPENDENT
+    module: src/ux-sim/sim-world/supervisors/gate-desk-mailbox-read.ts

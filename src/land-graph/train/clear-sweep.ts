@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,7 +42,13 @@ const handle = (p: Piece) => ({ id: p.id!, host: p.host!, ssh: realGateRemoteRun
 
 /** One verdict from a finished remote run: only a printed report can be «ok» or «fail». */
 export function readPiece(o: RemoteRunOutcome): Pick<Piece, 'state' | 'why' | 'failing'> {
-  if (o.kind !== 'ran') return { state: 'unknown', why: o.kind === 'busy' ? 'host busy' : o.reason.slice(0, 300) };
+  if (o.kind !== 'ran') {
+    if (o.kind === 'busy') return { state: 'unknown', why: 'host busy' };
+    const interrupted = o.stage === 'run-timeout' || o.stage === 'memory' || o.stage === 'killed';
+    const file = interrupted ? lastSuiteFile(o.stderr ?? '') : undefined;
+    return { state: 'unknown', why: interrupted
+      ? `${o.reason.slice(0, 200)}; test file: ${file ?? 'unknown'}` : o.reason.slice(0, 300) };
+  }
   const out = o.stdout.toString();
   const line = out.split('\n').reverse().find(l => l.startsWith(REPORT));
   if (!line) return { state: 'unknown', why: `rc ${o.rc} without a report: ${(out + o.stderr.toString()).trim().slice(-300)}` };
@@ -51,13 +57,37 @@ export function readPiece(o: RemoteRunOutcome): Pick<Piece, 'state' | 'why' | 'f
   return rep.failing.length ? { state: 'fail', failing: rep.failing } : { state: 'ok' };
 }
 
+/** Full-suite shards need a measured large machine; an unknown capacity is not permission to use a small host. */
+export function suiteHosts(hosts: string[], facts: readonly import('../../kit/resource-facts/types.js').HostFact[]): string[] {
+  return hosts.filter(host => {
+    const fact = facts.find(f => f.host.toLowerCase() === host.split('@').at(-1)!.toLowerCase());
+    const capacity = fact?.guardian?.capacity as { memGb?: unknown } | undefined;
+    const ram = fact?.spotProfile?.ramGiB ?? capacity?.memGb;
+    return typeof ram === 'number' && Number.isFinite(ram) && ram >= 64;
+  });
+}
+
+export function clearHosts(p: Piece, main: string, ports: {
+  placement: typeof placementRemoteHosts;
+  facts: () => readonly import('../../kit/resource-facts/types.js').HostFact[];
+}): string[] {
+  const hosts = ports.placement(p.check === 'typecheck' ? 'tsc' : 'test-run', `${main}${p.check}${p.index}`);
+  return p.check === 'suite' ? suiteHosts(hosts, ports.facts()) : hosts;
+}
+
 const live = {
   pin() {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: liveTrainRepo(), encoding: 'utf8' }).trim();
     git('fetch', '-q', '--no-write-fetch-head', 'origin', 'refs/heads/main:refs/remotes/origin/main');
     return git('rev-parse', 'refs/remotes/origin/main^{commit}');
   },
-  hosts: (p: Piece, main: string) => placementRemoteHosts(p.check === 'typecheck' ? 'tsc' : 'test-run', `${main}${p.check}${p.index}`),
+  hosts: (p: Piece, main: string) => clearHosts(p, main, {
+    placement: placementRemoteHosts,
+    facts: () => {
+      const { resourceFacts } = require('../../kit/resource-facts/facts.js') as typeof import('../../kit/resource-facts/facts.js');
+      return resourceFacts({ fresh: true }).hosts;
+    },
+  }),
   launch(p: Piece, main: string, root: string): { state: 'running' } | { state: 'unknown'; why: string } {
     const settings = resolveGateRemoteSettings(getUserConfig().gateRemote);
     const timeoutMs = knob('check_minutes', root) * 60_000;
@@ -251,6 +281,25 @@ export async function clearNode(operation: string, { input, outputs }: Context, 
 // ── executed on the gate host, inside its isolated checkout of the pinned commit ────────────────────────────────────────────────────
 const share = <T>(all: readonly T[], index: number, of: number): T[] => all.filter((_, i) => i % of === index);
 
+/** Stream Bun's file headings to stderr, so the detached supervisor retains them if it kills this process. */
+export async function runSuiteCommand(cmd: string[], cwd = process.cwd()): Promise<{ log: string; status: number | null }> {
+  return await new Promise((resolve, reject) => {
+    const child = spawn(cmd[0]!, cmd.slice(1), { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    let log = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk: Buffer) => {
+      log += chunk.toString();
+      process.stderr.write(chunk);
+    });
+    child.on('error', reject);
+    child.on('close', status => resolve({ log, status }));
+  });
+}
+
+/** Only Bun's complete file headings are evidence; missing or truncated output is explicitly unknown. */
+export function lastSuiteFile(stderr: string): string | undefined {
+  return [...stderr.matchAll(/^(?:\.\/)?((?:src|test|scripts)\/[^\r\n]+\.test\.(?:ts|tsx)):\r?\n/gmu)].at(-1)?.[1];
+}
+
 /** `path > test name` for every failure of a test:deterministic run, and whether that run reached its end. */
 export function readSuiteRun(run: TestRun): PieceReport {
   const log = run.log;
@@ -267,18 +316,19 @@ export async function runPiece(check: Check, index: number, of: number): Promise
   }
   if (check === 'suite') {
     const files = sh(['git', 'ls-files', '--', '*.test.ts', '*.test.tsx']).stdout.split('\n').filter(f => /^(src|test|scripts)\//.test(f));
-    const run = (list: readonly string[]) => {
+    const run = async (list: readonly string[]) => {
       const dir = mkdtempSync(join(tmpdir(), 'clear-suite-')), out = join(dir, 'junit.xml');
       try {
-        const r = sh(['bun', 'run', 'test:deterministic', '--timeout=60000', '--reporter=junit', '--reporter-outfile=' + out, ...list]);
-        return readSuiteRun({ log: r.stdout + r.stderr, junit: existsSync(out) ? readFileSync(out, 'utf8') : null, files: list });
+        // Use the deterministic entry point without --dots: Bun otherwise hides file headings.
+        const r = await runSuiteCommand(['bun', 'run', 'scripts/test-deterministic.ts', '--timeout=60000', '--reporter=junit', '--reporter-outfile=' + out, ...list]);
+        return readSuiteRun({ log: r.log, junit: existsSync(out) ? readFileSync(out, 'utf8') : null, files: list });
       } finally { rmSync(dir, { recursive: true, force: true }); }
     };
-    const first = run(share(files, index, of));
+    const first = await run(share(files, index, of));
     const again = [...new Set(first.failing.map(f => f.split(' > ')[0]!))].filter(f => files.includes(f));
     if (first.cut || !again.length) return first;
     // A test counts as failing only when it fails twice; a second run that is cut leaves the first list as it is.
-    const second = run(again);
+    const second = await run(again);
     return second.cut ? first : { ran: first.ran, failing: first.failing.filter(f => second.failing.includes(f)) };
   }
   const { discoverSimWorldIds } = await import('../../ux-sim/sim-world/world-registry.js');

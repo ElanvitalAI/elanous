@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-CF68C2307BA026A53969-PROOF": {
+      "expect": "green",
+      "reason": "The named test passes and a gate-desk overflow mutation reproduces its named failure.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

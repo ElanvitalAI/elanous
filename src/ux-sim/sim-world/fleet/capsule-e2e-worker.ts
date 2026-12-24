@@ -70,8 +70,10 @@ NODE_OPTIONS="${fault === 'heap' || fault === 'G' ? '--max-old-space-size=' + lo
 echo "$NODE_OPTIONS" > "$HOME/heap"
 case "$NODE_OPTIONS" in *--max-old-space-size=${TSC_HEAP_MB}) exit 0;; *) kill -ABRT $$;; esac`, { mode: 0o755 });
   const { runSelfImplement } = await import('../../../self-implement/orchestrator.js');
+  const { extractGoalFixedLayer } = await import('../../../self-implement/goal-elaborate.js');
   const result = await runSelfImplement({
-    feature: fault === 'I' ? feature.split('## CONTRACT')[0]! : feature, engine: 'graph',
+    // A rejected card stops the work only when the goal has no fixed line of its own (#53486): I takes those lines out with the contract.
+    feature: fault === 'I' ? feature.split('## CONTRACT')[0]!.split('\n').filter(line => !extractGoalFixedLayer(line).invariants.length).join('\n') : feature, engine: 'graph',
     completion: argv.includes('--open-pr') ? 'pr' : 'worktree-only', branchName: goal.pr ? 'sim/repair' : BRANCH,
     base: base === 'elanous:default-branch' ? 'main' : base, maxReworkRounds: 0, memory: false,
     seams: { ...seams,

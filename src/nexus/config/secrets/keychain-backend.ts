@@ -1,3 +1,4 @@
+import { assertNotMyInfoId } from '../../../browser-shared/my-info-policy.js';
 // NEXUS · macOS Keychain backend (Phase N-3.5 PR υ)
 //
 // Uses the `security` CLI (preinstalled on macOS) to store secrets
@@ -73,8 +74,9 @@ export function createKeychainBackend(opts: KeychainBackendOpts = {}): SecretBac
       if (result.exitCode === 127) return { ok: false, reason: '`security` CLI not in PATH' };
       return { ok: true };
     },
-    async get(id) { return getValue(id); },
+    async get(id) { assertNotMyInfoId(id); return getValue(id); },
     async set(id, value) {
+      assertNotMyInfoId(id);
       // HQ-VAULT V1: the value never rides argv (visible to `ps`). `security -i` reads the
       // command from stdin; the value is hex-encoded (`-X`) so no quoting can split it.
       if (!KEYCHAIN_STDIN_ID.test(id)) throw new Error('keychain set refused: secret id is not stdin-safe');
@@ -95,6 +97,7 @@ export function createKeychainBackend(opts: KeychainBackendOpts = {}): SecretBac
       if (!ids.includes(id)) writeIndex([...ids, id]);
     },
     async delete(id) {
+      assertNotMyInfoId(id);
       const result = await cli(['security', 'delete-generic-password', '-a', ACCOUNT, '-s', id]);
       const ok = result.exitCode === 0;
       const ids = readIndex();

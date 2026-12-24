@@ -397,8 +397,11 @@ export function planStageCap(input: {
   }
   if (p.demand) {
     const running = typeof fresh.running === 'number' && Number.isFinite(fresh.running) && fresh.running > 0 ? Math.floor(fresh.running) : 0;
-    const cap = clamp(running + Math.ceil(fresh.waiting / p.waitPerSlotUp));
-    return bound(cap, `${p.demand.scalerOwner} · ${p.demand.jobKind} · ${fresh.waiting} waiting${running ? ` · ${running} running` : ''} · target ${p.waitPerSlotUp} per slot`);
+    const want = running + Math.ceil(fresh.waiting / p.waitPerSlotUp);
+    // CHECK-PLACES-FOLLOW-THE-WINDOW (12-25 01:06): this tick comes every 4 to 6 minutes and the checks of the desk come in bursts. A quiet look set
+    // 28 places to 5, and the next burst of 17 checks waited with 8 running. Places of a desk lane shrink only to the most its window needed; unused ones cost nothing.
+    const most = p.demand.queue === 'desk' ? Math.max(want, ...win.map(s => (s.running ?? 0) + Math.ceil(s.waiting / p.waitPerSlotUp))) : want;
+    return bound(clamp(most), `${p.demand.scalerOwner} · ${p.demand.jobKind} · ${fresh.waiting} waiting${running ? ` · ${running} running` : ''} · target ${p.waitPerSlotUp} per slot${most > want ? ` · kept for the ${most} of the last ${p.conflictWindowMin} min` : ''}`);
   }
   const cooling = inCooldown(p, now, input.lastChangeAt);
   const fast = input.fast ?? null;
@@ -621,7 +624,7 @@ export function stageSlotsTick(input: {
       const behind = isBehind(input.throughput?.[p.behind.target] ?? null, p.behind.gapRatio);
       const want = Math.min(p.ceiling, Math.ceil(train.waiting), plan.prev + upStep(p, plan.prev, train.waiting, behind));
       const conflict = plan.conflictRate !== null && plan.attempts >= p.conflictMinAttempts && plan.conflictRate > p.conflictRateDown;
-      if (plan.blocked === 'no-signal') plan = { ...plan, queueDepth: train.waiting, signalAgeMin: age };
+      plan = { ...plan, queueDepth: train.waiting, signalAgeMin: age };
       if (want > Math.max(plan.cap, plan.prev) && !conflict) {
         const blocked = inCooldown(p, input.now, prev.changedAt) ? 'cooldown'
           : input.ghShareLeft !== null && input.ghShareLeft < p.ghMinShareLeft ? 'gh-budget' : null;

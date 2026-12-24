@@ -6,7 +6,7 @@
 // Q: one place that turns «door missing · 403 · 422 · offline» into words the toolbar can show?
 // A: play · getPlay · getAssumptions · putAssumptions below — same shape as graph-run-api.ts.
 import { NexusApiError, type NexusClient } from '@/nexus/client';
-import type { PlayAssumptionsDoc, PlayRequest, PlayResponse } from '../../../../src/nexus/api/weave-play-wire';
+import type { PlayAbRequest, PlayAbResponse, PlayAssumptionsDoc, PlayRequest, PlayResponse } from '../../../../src/nexus/api/weave-play-wire';
 import { parseWeavePlayOutputPolicy, type WeavePlayOutputPolicy } from '../components/editor/weave-play-model';
 import weavePlayPolicyPack from '../../../../graphs/policies/weave-play.yaml';
 
@@ -17,7 +17,20 @@ const record = (value: unknown): value is Record<string, unknown> => value !== n
 
 export const WEAVE_PLAY_OUTPUT_POLICY: WeavePlayOutputPolicy = parseWeavePlayOutputPolicy(weavePlayPolicyPack);
 
-export type WeavePlayClient = Partial<Pick<NexusClient, 'playWeave' | 'getWeavePlay' | 'getWeavePlayAssumptions' | 'putWeavePlayAssumptions'>>;
+export type WeavePlayClient = Partial<Pick<NexusClient, 'playWeave' | 'compareWeavePlayAb' | 'getWeavePlay' | 'getWeavePlayAssumptions' | 'putWeavePlayAssumptions'>>;
+
+export async function compareWeavePlayAb(client: WeavePlayClient, graphId: string, body: PlayAbRequest): Promise<PlayAbResponse> {
+  if (!client.compareWeavePlayAb) return { ok: false, error: 'A/B comparison is unavailable' };
+  try {
+    const value = await client.compareWeavePlayAb(graphId, body);
+    if (!value || value.ok !== true || value.receipt?.schema !== 'simkit-ab@1' || !record(value.receipt.axes) ||
+      !record(value.receipt.axes.a) || !record(value.receipt.axes.b) || !record(value.receipt.axes.input) || !Array.isArray(value.receipt.axes.bNewFailures) ||
+      !record(value.receipt.decision) || typeof value.receipt.decision.rationale !== 'string' ||
+      value.receipt.decision.choice !== value.receipt.verdict || !['b-better', 'a-better', 'tie', 'b-regressed'].includes(value.receipt.verdict))
+      return { ok: false, error: value && value.ok === false ? value.error : 'Invalid A/B receipt' };
+    return value;
+  } catch (error) { return refusal(error); }
+}
 
 /** The built-in set a graph without a stored `.play.yaml` plays with (the door answers the same). */
 export const DEFAULT_SET_NAME = '기본';

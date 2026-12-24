@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-LOOP-TICK-ENDS-AFTER-VERDICT": {
+      "expect": "green",
+      "greenSince": "2026-12-23 REVIEW-LOOP-TICK-ENDS-AFTER-VERDICT",
+      "reason": "A wake starts work while consuming the completed offloaded predecessor, and a failed successor remains failed. The live post-verdict linger is not covered."
+    }
+  }
+}

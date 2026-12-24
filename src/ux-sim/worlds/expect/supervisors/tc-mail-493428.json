@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-493428": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-493428 partial evidence",
+      "reason": "The existing Canvas test passes; synthetic hand-cell lookup and E4 recovery are exercised. Actual board registration is not established."
+    }
+  }
+}

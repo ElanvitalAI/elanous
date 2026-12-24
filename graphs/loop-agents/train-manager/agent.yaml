@@ -275,6 +275,9 @@ levels:
 # — its KPI lands_per_hour stays on the land-graph supervision (liaison-map actors.TRAIN-MANAGER kpis) · the demand source = LAND-CAPACITY-AUTOSCALE.
 contract: { file: graphs/contracts/pipeline.yaml, stage: land }
 
+simulation:
+  behavior: behavior.yaml
+  scenes: [quiet.yaml, refusal.yaml, deny-card.yaml]
 homeostasis: homeostasis.yaml
 # ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for.
 capabilities:

@@ -50,8 +50,9 @@ host_gc:
 #    after the pass → the host's world row is reserved (out of hand placement and pregate) until it is back over
 #    hold.release_free_mb_at_least — released by the same pass, no hand.
 hand_wt_age:
-  listed_for_min: 60                    # a folder stands on the list this long before a pass deletes it; what no list named is never deleted
-  mission_idle_hours: 2                 # terminal batch/cell checkouts, even outside pressure
+  listed_for_min: 60                    # a pass names a folder, and a pass this much later deletes it; what no pass named is never deleted, and a preview names nothing
+  mission_idle_hours: 6                 # terminal batch/cell checkouts, even outside pressure · 2 took a folder whose open pull request was still being mended
+  save_ended_to_origin: false           # unsaved files of an ended mission stay on the server · its check for secrets reads names and one key header only, and a push cannot be undone
   max_age_days: 2
   mtime_scan_depth: 3                    # how deep the «any file changed?» walk goes (the scratch cleaner's find -maxdepth 3)
   mtime_skip_dirs: ['.git', 'node_modules']

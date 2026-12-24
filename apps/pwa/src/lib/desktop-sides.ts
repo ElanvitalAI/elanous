@@ -90,10 +90,10 @@ export function sidePanelWire(mode: DesktopSpace, sides: DesktopSides, browserFu
  * mode = centre cells | right column (conversation over the side panel) — the right column hidden gives the centre 100%;
  * Chat mode = the conversation alone (its right side is the native panel, laid out by the desktop main).
  */
-export function desktopSidesGrid(mode: DesktopSpace, sides: DesktopSides, ratios: { readonly rightWidthRatio: number; readonly chatHeightRatio: number }) {
+export function desktopSidesGrid(mode: DesktopSpace, sides: DesktopSides, ratios: { readonly rightWidthRatio: number; readonly chatHeightRatio: number; readonly chatMinHeightPx: number; readonly chatMaxHeightRatio: number }) {
   const right = ratios.rightWidthRatio * 100;
-  const chat = ratios.chatHeightRatio * 100;
+  const chat = `clamp(${ratios.chatHeightRatio * 100}%, ${ratios.chatMinHeightPx}px, ${ratios.chatMaxHeightRatio * 100}%)`;
   if (mode === 'chat') return { columns: '0% 100%', rows: '100% 0%', rightColumn: false } as const;
   if (!sides.right) return { columns: '100% 0%', rows: '100% 0%', rightColumn: false } as const;
-  return { columns: `${100 - right}% ${right}%`, rows: `${chat}% ${100 - chat}%`, rightColumn: true } as const;
+  return { columns: `${100 - right}% ${right}%`, rows: `${chat} calc(100% - ${chat})`, rightColumn: true } as const;
 }

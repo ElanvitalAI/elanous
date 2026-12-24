@@ -152,12 +152,21 @@ export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
   const closeCandidate = (seat: string, since: number | undefined): boolean =>
     since !== undefined && judgePinWith({ seat, lastSeenMs: since, retired: false }, registryRowSpec, closeRule, input.now).state === 'suspect';
   const scopeOf = (actor: string, home: string): string => { const a = up(actor); return a && input.ladder.depthOf(a) <= 2 && a !== 'CEO' ? a : home; };
+  // BOARD-READ-ONCE: the ledger's rows by cell and by the seat they gave it to, read once for all hands (in the order written).
+  type Row = HandPoolInput['history'][number];
+  const byCell = new Map<string, Row[]>(), bySeat = new Map<string, Row[]>();
+  const keep = (m: Map<string, Row[]>, key: string, row: Row): void => { const rows = m.get(key); if (rows) rows.push(row); else m.set(key, [row]); };
+  for (const row of input.history) {
+    keep(byCell, row.id, row);
+    const seat = claimTarget(row.to);
+    if (seat !== undefined) keep(bySeat, seat, row);
+  }
   // Idle since the latest thing a ledger saw it do: a cell of its changing, a claim row, the pane turning idle.
   const lastSeen = (seat: string, owned: readonly { id: string; updatedAt?: string }[], pane: PoolPane | undefined): number | undefined => {
     const ownedIds = new Set(owned.map((c) => c.id));
     const stamps = [
       ...owned.map((c) => ms(c.updatedAt)),
-      ...input.history.filter((h) => ownedIds.has(h.id) || claimTarget(h.to) === seat).map((h) => ms(h.at)),
+      ...[...ownedIds].flatMap((id) => byCell.get(id) ?? []).concat(bySeat.get(seat) ?? []).map((h) => ms(h.at)),
       ...(pane ? [pane.since] : []),
     ].filter((t): t is number => t !== undefined && t <= input.now);
     return stamps.length ? Math.max(...stamps) : undefined;
@@ -196,7 +205,7 @@ export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
       continue;
     }
     if (cell) {
-      const claim = [...input.history].reverse().find((h) => h.id === cell.id && h.field === 'claim' && claimTarget(h.to) === seat);
+      const claim = (bySeat.get(seat) ?? []).filter((h) => h.id === cell.id && h.field === 'claim').at(-1);
       const scope = writerCell ? scopeOf(writerCell.owner ?? home, home) : claim ? scopeOf(claim.by, home) : home;
       const since = ms(writerCell?.writer?.at) ?? ms(claim?.at) ?? ms(cell.updatedAt);
       const ownerIdle = !writerCell && pane?.state === 'IDLE' && input.now - pane.since >= OWNER_IDLE_WAKE_MS;

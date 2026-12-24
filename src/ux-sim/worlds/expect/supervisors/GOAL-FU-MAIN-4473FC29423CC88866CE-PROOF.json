@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-4473FC29423CC88866CE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real federation scene passes and the conductor retries a simulated failed capsule and harvests a simulated open PR. External PR publication is not measured."
+    }
+  }
+}

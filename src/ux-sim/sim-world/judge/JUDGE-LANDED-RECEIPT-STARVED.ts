@@ -23,28 +23,35 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const root = join(ctx.universeRoot, 'landed-receipt'); mkdirSync(root, { recursive: true });
     const prs = [48001, 48002, 48003].map(pr => pr + ctx.seed * 10);
     const facts = new Map(prs.map(pr => [pr, { pr, merged: true, landedHead: headOf(pr), receipt: null, files: ['src/a.ts'], securityFindings: [],
-      binding: { declared: [`C-${pr}`], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] }, reviewCoreClear: true } as unknown as PrFacts]));
+      binding: { declared: [`C-${pr}`, ...(pr === prs[0] ? ['C-EDGE'] : [])], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] }, reviewCoreClear: true } as unknown as PrFacts]));
     // One more landed PR has its receipt but no scene run: a refused cell whose inputs stand still between two ticks.
     const still = 48009 + ctx.seed * 10;
-    const all = new Map([...facts, [still, { ...facts.get(prs[0]!)!, pr: still, landedHead: headOf(still), scenes: [], diffScenes: [], simTests: [],
+    const all = new Map([...facts, [still, { ...facts.get(prs[0]!)!, pr: still, landedHead: headOf(still), scenes: ['JUDGE-LANDED-RECEIPT-STARVED'], diffScenes: ['JUDGE-LANDED-RECEIPT-STARVED'], simTests: [],
       binding: { declared: [`C-${still}`], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] },
       receipt: { head: headOf(still), dir: `/sim/PREGATE-GREEN/${still}`, focusedFiles: 1, focused: { pass: 5, fail: 0 }, focusedExit: 0, focusedList: ['src/a.test.ts'], grade: 'L2' } } as unknown as PrFacts]]);
+    const edgePr = 48008 + ctx.seed * 10;
+    all.set(edgePr, { ...all.get(still)!, pr: edgePr, landedHead: headOf(edgePr), binding: { declared: ['C-EDGE'], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] }, receipt: { ...all.get(still)!.receipt!, head: headOf(edgePr) } } as PrFacts);
     let assessed = 0;
     const summaries = [{ runId: `${still}-${headOf(still).slice(0, 12)}-s1-OTHER`, get summary() { assessed++; return { scenarios: [] }; } }];
     const cells = [...prs, still].map((pr): CellIn => ({ id: `C-${pr}`, title: `C-${pr}`, status: 'yellow', owner: 'OP', evidence: `#${pr}`, doneCriterion: pr === still ? 'the scene judge/JUDGE-LANDED-RECEIPT-STARVED passes on the landed head' : 'the result is confirmed',
       updatedAt: new Date(T0 - 3_600_000).toISOString(), updatedBy: 'OP' }));
+    cells.push({ id: 'C-EDGE', title: 'C-EDGE', status: 'yellow', owner: 'OP', evidence: `#${edgePr} #${prs[0]}`, doneCriterion: 'the result is confirmed', updatedAt: new Date(T0 - 3_600_000).toISOString(), updatedBy: 'OP' });
     const policies = lintAgentDir(join(REPO, 'graphs/loop-agents/judge-butler'), { triggersDir: join(REPO, 'graphs/triggers') }).compiled?.policies ?? {};
     const kinds = parseJobKinds(readFileSync(join(REPO, 'graphs/policies/job-kinds.yaml'), 'utf8'));
     const store = fileDeskStore(join(root, 'desk'));
+    for (let i = 0; i < 60; i++) submit(store, kinds, { kind: 'e4-evidence', by: 'JUDGE-BUTLER', params: { cell: `OLD-${i}`, build: 'old' } }, T0 - 60_000);
+    const queuedBefore = store.list().filter(j => j.kind === 'e4-evidence' && j.status === 'queued').length;
     let reads = 0;
-    const ports = { memory: fileMemory(root), merged: new Set([...prs, still]), simSummaries: () => summaries, clockMs: () => (reads++ ? T0 + PLAN_MS : T0), readCell: (id: string) => cells.find(c => c.id === id) ?? null,
+    const submitted: string[] = [];
+    const ports = { memory: fileMemory(root), merged: new Set([...prs, still, edgePr]), simSummaries: () => summaries, simSourceAt: (_head: string, path: string) => { try { return readFileSync(join(REPO, path), 'utf8'); } catch { return null; } }, clockMs: () => (reads++ ? T0 + PLAN_MS : T0), readCell: (id: string) => cells.find(c => c.id === id) ?? null,
       sign: () => { throw new Error('nothing here is signable'); }, freshFacts: () => all, expireHolds: () => [], answerHand: () => null, escalateHand: () => null, post: () => 1,
-      desk: { submit: (kind: string, params: Record<string, string>) => { const s = submit(store, kinds, { kind, by: 'JUDGE-BUTLER', params }, T0); return { key: s.job.key, status: s.job.status, reused: s.reused }; },
+      desk: { submit: (kind: string, params: Record<string, string>) => { if (kind === 'pregate-light' && params.merged === 'true') submitted.push(params.pr!); const s = submit(store, kinds, { kind, by: 'JUDGE-BUTLER', params }, T0); return { key: s.job.key, status: s.job.status, reused: s.reused }; },
         collect: () => [] } } as unknown as ButlerPorts;
     const view: ButlerView = { now: new Date(T0), version: '0.4.25', cells, prFacts: all, holds: [], blocks: [], hands: [], signDeadlineMs: T0 + policies.tick_sign_min_sec! * 1000 };
     await withPolicies(policies, () => runTick(view, ports));
     const firstAssessed = assessed;
     const asked = store.list().filter(j => j.kind === 'pregate-light').map(j => Number(j.params.pr)).sort();
+    const submittedFirst = submitted.map(Number).sort();
 
     // An open PR asks last; the one free slot is still its own, and the landed ones run once it is gone.
     const open = submit(store, kinds, { kind: 'pregate-light', by: 'TRAIN-MANAGER', params: { pr: '51000', head: 'c'.repeat(40) } }, T0 + 60_000).job;
@@ -63,11 +70,14 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     await withPolicies(policies, () => runTick({ ...view, now: new Date(T0 + 1_200_000) }, ports));
     const damaged = assessed;
     ctx.recorder.event('judge.landed-receipt', { firstAssessed, again, damaged, askedOnce, asked, first: prOf(first), second: prOf(second) });
-    if (asked.join() !== prs.join()) return { ok: false, diff: `a slow tick asked for ${JSON.stringify(asked)} of ${JSON.stringify(prs)}` };
-    if (first.join() !== open.key) return { ok: false, diff: `a landed PR was checked before the open one: ${JSON.stringify(prOf(first))}` };
-    if (!second.length || !prOf(second).every(pr => prs.includes(pr))) return { ok: false, diff: `the landed PRs are never checked: ${JSON.stringify(prOf(second))}` };
-    if (!firstAssessed || again) return { ok: false, diff: `an unchanged cell was assessed again: ${firstAssessed} → ${again}` };
-    if (!damaged) return { ok: false, diff: 'a damaged readiness file was taken as an answer' };
+    if (queuedBefore !== 60) return { ok: false, diff: `expected 60 earlier evidence jobs queued, observed ${queuedBefore}` };
+    if (asked.includes(edgePr)) return { ok: false, diff: `expected no receipt request for PR ${edgePr} with a matching receipt, observed ${JSON.stringify(asked)}` };
+    if (asked.join() !== prs.join()) return { ok: false, diff: `expected receipt requests for ${JSON.stringify(prs)}, observed ${JSON.stringify(asked)}` };
+    if (submittedFirst.join() !== prs.join()) return { ok: false, diff: `expected real tick desk submissions for ${JSON.stringify(prs)}, observed ${JSON.stringify(submittedFirst)}` };
+    if (first.join() !== open.key) return { ok: false, diff: `expected open PR 51000 checked first, observed ${JSON.stringify(prOf(first))}` };
+    if (!second.length || !prOf(second).every(pr => prs.includes(pr))) return { ok: false, diff: `expected landed PRs from ${JSON.stringify(prs)} checked next, observed ${JSON.stringify(prOf(second))}` };
+    if (!firstAssessed || again) return { ok: false, diff: `expected initial assessment greater than 0 and unchanged reassessments 0, observed ${firstAssessed} → ${again}` };
+    if (!damaged) return { ok: false, diff: `expected a damaged readiness file to cause an assessment, observed ${damaged}` };
     return { ok: true };
   },
 }, {
@@ -114,8 +124,8 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const second = await tick(1, [...asking, sign]); // the leftover meets a cell that can be signed
     ctx.recorder.event('judge.carried-receipt', { first, second });
     const left = asking.map(String).filter(pr => !first.includes(pr));
-    if (first.length !== 1 || left.length !== 1) return { ok: false, diff: `the first tick was to leave one request over: ${JSON.stringify(first)}` };
-    if (second.join() !== ['sign', ...left].join()) return { ok: false, diff: `expected the signature, then the leftover request ${left}: ${JSON.stringify(second)} ${JSON.stringify(report)}` };
+    if (first.length !== 1 || left.length !== 1) return { ok: false, diff: `expected one request on the first tick and one left over, observed ${JSON.stringify(first)} and ${JSON.stringify(left)} left` };
+    if (second.join() !== ['sign', ...left].join()) return { ok: false, diff: `expected the signature then leftover request ${JSON.stringify(left)}, observed ${JSON.stringify(second)}; report ${JSON.stringify(report)}` };
     return { ok: true };
   },
 }];

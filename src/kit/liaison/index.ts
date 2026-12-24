@@ -263,6 +263,20 @@ export function liveEscalationTarget(from: string, to: string, map: LiaisonMap |
 
 export const eventOf = (map: LiaisonMap, incidentKey: string): LiaisonEvent | null => map.events.find(e => e.match.test(incidentKey)) ?? null;
 
+const operationsEventsCache = new WeakMap<LiaisonMap, readonly LiaisonEvent[]>();
+/** Operations routes are the explicitly registered operational incident kinds, not the broader response subscriptions. */
+export function operationsEventOf(map: LiaisonMap, incidentKey: string): LiaisonEvent | null {
+  let events = operationsEventsCache.get(map);
+  if (!events) {
+    try {
+      const kinds = obj(readLeaf(LIAISON_MAP_PATH, 'liaison-incidents-operations.yaml'));
+      events = map.events.filter(e => Object.hasOwn(kinds, e.kind));
+      operationsEventsCache.set(map, events);
+    } catch { return null; }
+  }
+  return events.find(e => e.match.test(incidentKey)) ?? null;
+}
+
 export interface FanoutLine { readonly to: string; readonly body: string; readonly refs: readonly string[]; readonly key: string }
 /** One bus line per subscriber of the incident's kind (the owner hears it by the incident's own mail). Same incident episode ⊕
  *  state = same dedupe key (a merged detection posts nothing new) · the resolve line pairs with the open line by refs. */

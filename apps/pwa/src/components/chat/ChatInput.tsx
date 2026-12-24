@@ -153,7 +153,7 @@ interface Props {
    *  AcpConnection.send('elanous/skills/list', ...) 으로 wire. */
   onListSkills?: (query: string) => Promise<{ entries: SkillPickerEntry[] }>;
   /** New shared text from the parent after mount. The id distinguishes repeat actions. */
-  prefill?: { text: string; id: number };
+  prefill?: { text: string; id: number; replace?: boolean };
   /**
    * DEMO-1121-WEBCHAT-LONG-TEXT — 이 composer 의 챗 턴 응답이 지금 스트리밍 중인가.
    * 주어지면 그 값이 표시를 지배한다(ChatLayout·TerminalChatDock 은 pending 을 전달).
@@ -446,10 +446,10 @@ export function ChatInput({
     if (!prefill) return;
     // A restored snapshot or user keystroke is already the user's draft.
     // Leave the share handoff in sessionStorage so it can be recovered later.
-    if (userEditedRef.current || valueRef.current.length > 0) return;
+    if (!prefill.replace && (userEditedRef.current || valueRef.current.length > 0)) return;
     setValue(prefill.text);
     valueRef.current = prefill.text;
-    takeSharePrefill();
+    if (!prefill.replace) takeSharePrefill();
   }, [prefill]);
 
   // BACKLOG #3 — debounce-persist textarea value so an LRU-frozen
@@ -842,7 +842,7 @@ export function ChatInput({
             className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted/70"
             onClick={() => setFoldExpanded((expanded) => !expanded)}
           >
-            📎 붙여넣은 글 {value.length.toLocaleString('en-US')}자 — {foldExpanded ? '접기' : '펼치기'}
+            📎 {t(foldExpanded ? 'Pasted text, {count} characters — fold' : 'Pasted text, {count} characters — unfold', { count: value.length.toLocaleString('en-US') })}
           </button>
           {foldExpanded && (
             <div className="max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-border px-3 py-2 text-xs text-foreground">
@@ -859,7 +859,7 @@ export function ChatInput({
           aria-live="polite"
           className="mb-2 flex items-center gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-xs text-muted-foreground"
         >
-          응답 스트리밍 중…
+          {t('Writing the answer…')}
         </div>
       )}
       {mail.length > 0 && <div role="log" aria-label="자리 우편" className="mb-2 max-h-40 overflow-auto">

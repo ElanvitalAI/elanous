@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-52793-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Auth path contact reviewed: a banned relay-selected account cannot send credentials; an allowed account and existing routing still work."
+    }
+  }
+}

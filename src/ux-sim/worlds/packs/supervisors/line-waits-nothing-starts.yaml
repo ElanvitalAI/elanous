@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LINE-WAITS-NOTHING-STARTS
+    module: src/ux-sim/sim-world/supervisors/line-waits-nothing-starts.ts

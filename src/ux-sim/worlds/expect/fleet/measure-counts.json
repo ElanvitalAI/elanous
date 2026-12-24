@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MEASURE-COUNTS-HALF-WHILE-BUILDING-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Goals that measure open cells take half of the places while building waits."
+    },
+    "fleet/MEASURE-COUNTS-ALL-WHEN-NOTHING-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "With nothing to build they take every place."
+    },
+    "fleet/MEASURE-COUNTS-BUILDING-KEEPS-ITS-FLOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Asks and measuring goals together leave four places of ten to building."
+    },
+    "fleet/MEASURE-COUNTS-LOOKED-AT-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A cell that turned green while the goal waited gets no body, and one of two leaves an ordinary ask."
+    },
+    "fleet/MEASURE-COUNTS-BOARD-DECIDES": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A goal for a green or unknown cell is an ask, whatever its asker says."
+    },
+    "fleet/MEASURE-COUNTS-ONE-BODY-PER-CELL": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A cell somebody measures is refused with the name of its holder, and is free when that one ends."
+    },
+    "fleet/MEASURE-COUNTS-ANSWER-COMES-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The last words of the body are at HQ under the number of the goal."
+    }
+  }
+}

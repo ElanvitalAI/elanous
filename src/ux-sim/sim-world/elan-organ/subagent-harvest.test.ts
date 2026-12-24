@@ -35,7 +35,7 @@ test('an unreadable commit count cannot become a no-change receipt', () => {
     const result = shipLocal({ id: 'synthetic', goalId: 'SYNTHETIC-PATCH', goal: 'Edit', baseSha: 'a'.repeat(40),
       end: { state: 'done', turns: 1, sessionId: null, reason: 'synthetic', reply: '' },
       policy: loadShipToHqPolicy(workerFleetPolicyPath()),
-      git: args => { if (args[0] === 'status') return ''; if (args[0] === 'rev-list') return count; throw Error('Unexpected write'); },
+      git: args => { if (args[0] === 'status') return ''; if (args[0] === 'rev-list') return count; if (args[0] === 'rev-parse') return 'a'.repeat(40); throw Error('Unexpected write'); },
     });
     expect(result.noChange).toBeUndefined();
     expect(result.line).toContain('ship-to-hq failed: Invalid commit count');
@@ -48,7 +48,7 @@ test('local salvage rejects unreadable commit counts without writing or claiming
     const result = salvagePush({ id: 'synthetic', goalId: 'SYNTHETIC-PATCH', goal: 'Edit', baseSha: 'a'.repeat(40),
       end: { state: 'blocked', turns: 1, sessionId: null, reason: 'done without artifact', reply: '' },
       policy: loadSalvagePushPolicy(workerFleetPolicyPath()),
-      ops: { git: args => { if (args[0] === 'status') return ''; if (args[0] === 'rev-list') return count; throw Error('Unexpected write'); },
+      ops: { git: args => { if (args[0] === 'status') return ''; if (args[0] === 'rev-list') return count; if (args[0] === 'rev-parse') return 'a'.repeat(40); throw Error('Unexpected write'); },
         openDraftPr: () => { throw Error('Unexpected PR'); } },
     });
     expect(result.noChange).toBeUndefined();

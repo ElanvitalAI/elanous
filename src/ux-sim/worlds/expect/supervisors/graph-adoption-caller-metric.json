@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRAPH-ADOPTION-CALLER-METRIC": {
+      "expect": "green",
+      "reason": "The conversion door requires measured counts and ledger runs.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/COREFIX-49598": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The browser widget associates request visibility with its displayed page."
+    }
+  }
+}

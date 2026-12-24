@@ -20,11 +20,12 @@ const STAGE_ROW = /^ *- \{ stage: [^,]+, owner: BRD, kpi: pickable_per_idle,.*\n
 /** The real entry point over one map file: parse → lint (shipped loop agents) → BRD kpi-orphan lines ⊕ the BRD/supply facts. */
 function lintFile(path: string) {
   const { map, errors } = parseLiaisonMap(readFileSync(path, 'utf8'), path);
-  if (!map) return { parsed: false, errors, brdOrphans: [] as string[], brdDir: [] as string[], supplyKpi: [] as string[], supplyA: [] as string[] };
+  if (!map) return { parsed: false, errors, allOrphans: [] as string[], brdOrphans: [] as string[], brdDir: [] as string[], supplyKpi: [] as string[], supplyA: [] as string[] };
   const findings = lintLiaisonMap({ map, loopAgents: readLoopAgentFacts(), targetKeys: [], orgSeats: [], deadOrForwarded: new Map() });
   const supply = map.rnr.domains.get('공급');
   return {
     parsed: true, errors,
+    allOrphans: findings.filter(f => f.code === 'kpi-orphan').map(f => f.message),
     brdOrphans: findings.filter(f => f.code === 'kpi-orphan' && f.message.startsWith('BRD:')).map(f => f.message),
     brdDir: SUPPLY_KPIS.map(k => `${k}:${map.actors.get('BRD')?.kpis?.[k] ?? 'none'}`),
     supplyKpi: SUPPLY_KPIS.filter(k => supply?.kpis.includes(k)),
@@ -47,6 +48,9 @@ export function runBrdKpiOrphan(ctx: Pick<SimWorldScenarioContext, 'universeRoot
   return {
     c1: { parsed: fixed.parsed, brdOrphans: fixed.brdOrphans, brdDir: fixed.brdDir, supplyKpi: fixed.supplyKpi, supplyA: fixed.supplyA },
     e1: { mutated: shipped.includes(FIXED_LINE) && STAGE_ROW.test(shipped), parsed: disabled.parsed, brdOrphans: disabled.brdOrphans, supplyKpi: disabled.supplyKpi },
+    e1AllOrphans: fixed.allOrphans,
+    // U1 also drives the shipped map path directly, rather than the copied map.
+    u1Shipped: lintFile(LIAISON_MAP_PATH),
   };
 }
 
@@ -66,8 +70,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const got = runBrdKpiOrphan(ctx);
     ctx.recorder.event('liaison-lint', { engine: ctx.engine, ...got });
     for (const key of ['c1', 'e1'] as const) {
-      if (JSON.stringify(got[key]) !== JSON.stringify(EXPECTED[key])) return { ok: false, reason: `${key.toUpperCase()} BRD kpi-orphan`, diff: `expected ${JSON.stringify(EXPECTED[key])} got ${JSON.stringify(got[key])}` };
+      if (JSON.stringify(got[key]) !== JSON.stringify(EXPECTED[key])) return { ok: false, reason: `${key.toUpperCase()} BRD KPI check`, diff: `${key.toUpperCase()} BRD KPI check expected ${JSON.stringify(EXPECTED[key])} but observed ${JSON.stringify(got[key])}` };
     }
+    // The full all-supervisor assertion is a product gap (GATE-DESK); do not hide it by treating it as an expected orphan.
+    const e1Dsp = got.e1AllOrphans.filter(message => message.startsWith('DSP:'));
+    if (e1Dsp.length) return { ok: false, diff: `E1 DSP KPI orphans expected [] but observed ${JSON.stringify(e1Dsp)}` };
+    const u1Dsp = got.u1Shipped.allOrphans.filter(message => message.startsWith('DSP:'));
+    if (!got.u1Shipped.parsed || u1Dsp.length) return { ok: false, diff: `U1 shipped map expected parsed=true and DSP KPI orphans=[] but observed parsed=${got.u1Shipped.parsed} and DSP KPI orphans=${JSON.stringify(u1Dsp)} errors=${JSON.stringify(got.u1Shipped.errors)}` };
     return { ok: true };
   },
 }];

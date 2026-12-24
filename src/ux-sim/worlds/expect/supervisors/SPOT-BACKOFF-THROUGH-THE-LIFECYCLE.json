@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-BACKOFF-THROUGH-THE-LIFECYCLE": {
+      "expect": "green",
+      "reason": "A quiet first-work retirement passes through the machine lifecycle and records a global hold until its exact expiry; a worker with work stays.",
+      "greenSince": "2026-12-24 IDLE-SPOT-WHILE-WORK-WAITS"
+    }
+  }
+}

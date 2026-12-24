@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-482783": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-482783",
+      "reason": "Synthetic intake preserves the live run request; execution and validation remain unmeasured."
+    }
+  }
+}

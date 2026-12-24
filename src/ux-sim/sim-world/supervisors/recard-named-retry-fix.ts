@@ -12,7 +12,7 @@
 //   C5  25 matches after 24 misses, last match highest priority. Overflow waits for evidence.
 //   C6  empty input leaves the ledger untouched.
 // No shadow mode.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { liveMainSubjectsRead, loadFleetConductorPolicy, nodeRoute, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -110,6 +110,47 @@ function localRead(root: string): FixResult['local'] {
   }
 }
 
+// A missing tip in a partial clone forces Git's object reader to consult the promisor.
+// Its remote is an absent local path: even the positive control cannot contact a network.
+function missingPromisorRead(root: string) {
+  mkdirSync(root, { recursive: true });
+  const policy = loadFleetConductorPolicy();
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`promisor fixture expected git ${args[0]} to succeed, observed ${r.status}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  git('init', '-q');
+  git('-c', 'user.name=sim', '-c', 'user.email=sim@sim', 'commit', '-q', '--allow-empty', '-m', 'missing tip');
+  const sha = git('rev-parse', 'HEAD');
+  git('update-ref', `refs/remotes/${policy.ship.remote}/${policy.ship.base}`, sha);
+  git('config', 'core.repositoryformatversion', '1');
+  git('config', 'extensions.partialClone', policy.ship.remote);
+  git('config', `remote.${policy.ship.remote}.url`, join(root, 'absent-remote'));
+  git('config', `remote.${policy.ship.remote}.promisor`, 'true');
+  git('config', `remote.${policy.ship.remote}.partialclonefilter`, 'blob:none');
+  unlinkSync(join(root, '.git', 'objects', sha.slice(0, 2), sha.slice(2)));
+  const commands = (trace: string) => readFileSync(trace, 'utf8').trim().split('\n')
+    .map(line => JSON.parse(line)).filter(e => e.event === 'cmd_name').map(e => e.name as string);
+  const trace = join(root, 'product-trace.jsonl');
+  const prior = process.env.GIT_TRACE2_EVENT;
+  let subjects: string[] | null;
+  try {
+    process.env.GIT_TRACE2_EVENT = trace;
+    subjects = liveMainSubjectsRead(root, policy, 5);
+  } finally {
+    if (prior === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = prior;
+  }
+  const observed = commands(trace);
+  // Positive control proves the missing object really triggers lazy fetching on this Git.
+  const controlTrace = join(root, 'control-trace.jsonl');
+  const env: Record<string, string | undefined> = { ...process.env, GIT_TRACE2_EVENT: controlTrace };
+  delete env.GIT_NO_LAZY_FETCH;
+  spawnSync('git', ['log', '--first-parent', '-n', '5', '--format=%s', `refs/remotes/${policy.ship.remote}/${policy.ship.base}`, '--'], { cwd: root, env: env as NodeJS.ProcessEnv, encoding: 'utf8' });
+  return { subjects, observed, control: commands(controlTrace) };
+}
+
 export const EXPECTED: FixResult = {
   capped: { 'AUTH-A': 'routed brain-auth-refused a1', 'AUTH-B': 'carded unclassified a0' },
   named: [
@@ -134,9 +175,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Retry rows with attempts left are never named (in turn under the cap) · a row named «retries spent» early is retried again · on-main reads every row without a fetch, writes ≤ cap',
   async run(ctx): Promise<SimWorldScenarioOutcome> {
     const got = runFixScene(ctx.universeRoot);
-    ctx.recorder.event('recard-named-retry-fix', { ...got });
-    return JSON.stringify(got) === JSON.stringify(EXPECTED)
-      ? { ok: true }
-      : { ok: false, reason: 'recard named retry fix', diff: `expected ${JSON.stringify(EXPECTED)} got ${JSON.stringify(got)}` };
+    const missing = missingPromisorRead(join(ctx.universeRoot, 'missing-promisor'));
+    ctx.recorder.event('recard-named-retry-fix', { ...got, missing });
+    const cases = [
+      { part: 'C1.1 retry with attempts left must remain unnamed', event: got.capped['AUTH-B'], expect: EXPECTED.capped['AUTH-B'] },
+      { part: 'C1.2 prematurely named retries return in turn', event: got.named.map(v => Object.values(v)), expect: EXPECTED.named.map(v => Object.values(v)) },
+      { part: 'C1.3 all on-main candidates are read and writes capped', event: [got.onMain.view['NTS-ON-MAIN'], got.onMain.evidence, got.twoHits, got.bulk.writes.length, got.bulk.writes[0], got.bulk.waiting, got.bulk.next], expect: [EXPECTED.onMain.view['NTS-ON-MAIN'], EXPECTED.onMain.evidence, EXPECTED.twoHits, EXPECTED.bulk.writes.length, EXPECTED.bulk.writes[0], EXPECTED.bulk.waiting, EXPECTED.bulk.next] },
+      { part: 'C1.4 local main read must not fetch', event: { local: got.local, missing: { subjects: missing.subjects, commands: missing.observed, controlFetch: missing.control.includes('fetch') } }, expect: { local: EXPECTED.local, missing: { subjects: null, commands: ['log'], controlFetch: true } } },
+      { part: 'E1.1 two retry rows at cap one', event: got.capped, expect: EXPECTED.capped },
+      { part: 'U1.1 three P0 misses and one P2 on-main hit at cap one', event: [Object.values(got.onMain.view), got.onMain.evidence, got.onMain.reads], expect: [Object.values(EXPECTED.onMain.view), EXPECTED.onMain.evidence, EXPECTED.onMain.reads] },
+      { part: 'existing scene checks', event: got, expect: EXPECTED },
+    ];
+    const failures = cases.filter(c => JSON.stringify(c.event) !== JSON.stringify(c.expect))
+      .map(c => `${c.part}: expected ${JSON.stringify(c.expect)}, observed ${JSON.stringify(c.event)}`);
+    // The sim receipt retains only the first LF-delimited diff line; Unicode line separators
+    // keep each independent failure visible in the receipt and to line-oriented consumers.
+    return failures.length ? { ok: false, reason: failures.join('\u2028'), diff: failures.join('\u2028') } : { ok: true };
   },
 }];

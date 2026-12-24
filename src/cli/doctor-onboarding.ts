@@ -17,7 +17,7 @@ import nodePath, { join, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { resolvePosixShell } from '../platform/default-shell.js';
-import { buildTools } from '../platform/win-rust.js';
+import { buildTools, windowsRustDoctorRow } from '../platform/win-rust.js';
 import { windowsPython, pythonFixLine } from '../platform/windows-uv.js';
 import { SHELL_PATH_AT_START } from '../shell-path.js';
 import windowsPolicy from '../../graphs/policies/desktop-win-native-fallback.yaml';
@@ -814,6 +814,7 @@ export function buildOnboardingReport(deps: OnboardingDeps, policy: OnboardingPo
   additiveRows(deps, env, tools, policy);
   nativeReadiness(deps, side, env, tools);
   if (side === 'wsl') tools.push(...wslDevRows(deps, env));
+  if (deps.platform === 'win32' && side === 'native') tools.push(windowsRustDoctorRow(deps));
   if (deps.platform === 'win32') {
     if (!tools.some(t => t.tool === 'node')) tools.push(winNativeNodeRow(deps, side));
     const { rows } = windowsDoctorPolicy();

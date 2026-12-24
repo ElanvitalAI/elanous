@@ -61,6 +61,13 @@ export interface BoardCard {
   readonly lastSeq: number;
 }
 
+export type OrganEnd = 'finished' | 'failed' | 'needs-you';
+/** The end a runner wrote into `organ.dissolved` («failed: …», «needs-you: …» · src/copilot/organ-bridge.ts); anything else = finished. */
+export function organEnd(reason: unknown): OrganEnd {
+  const word = typeof reason === 'string' ? /^(failed|needs-you):/.exec(reason)?.[1] : undefined;
+  return word === 'failed' || word === 'needs-you' ? word : 'finished';
+}
+
 export interface WorkBoard {
   readonly organ: string;
   readonly gen: number;
@@ -74,6 +81,8 @@ export interface WorkBoard {
   /** The organ's checklist (newest status per check · ok null = not checked yet) — the same shape as the stage's StageCheckItem. */
   readonly checks: readonly { readonly id: string; readonly label: string; readonly ok: boolean | null; readonly detail: string | null }[];
   readonly dissolved: boolean;
+  /** How it ended: a run that made nothing, or stopped at a question, is not «Finished» (organEnd). */
+  readonly end: OrganEnd | null;
   readonly startedAt: string | null;
   readonly lastAt: string | null;
   readonly lastSeq: number;
@@ -115,6 +124,7 @@ export function workBoard(all: readonly OrganEvent[], policy: WorkCanvasPolicy, 
   let project: string | null = null;
   let captain: string | null = null;
   let dissolved = false;
+  let end: OrganEnd | null = null;
   const deptsRaw: Record<string, OrganDept> = {};
   const members = new Map<string, { name: string; dept: string | null; role: string | null }>();
   const nodes = new Map<string, Mutable>();
@@ -264,6 +274,7 @@ export function workBoard(all: readonly OrganEvent[], policy: WorkCanvasPolicy, 
       }
       case 'organ.dissolved':
         dissolved = true;
+        end = organEnd((e as unknown as { reason?: unknown }).reason);
         break;
       default:
         break;
@@ -338,6 +349,7 @@ export function workBoard(all: readonly OrganEvent[], policy: WorkCanvasPolicy, 
     progress: { done: cards.filter((c) => c.status === 'done').length, total: cards.length },
     checks: [...checks.values()],
     dissolved,
+    end: dissolved ? end : null,
     startedAt: events[0]?.at ?? null,
     lastAt: events[events.length - 1]?.at ?? null,
     lastSeq: events[events.length - 1]?.seq ?? 0,

@@ -23,6 +23,16 @@ export function liveSiteVault(rules: CredentialRules, policy: ExternalVaultPolic
   // One pending change per site. It names the revision slot that holds both passwords, so it survives a hub restart.
   const pendingId = (id: string) => `${id}:pending`;
   return {
+    async listPendingRotations() {
+      const suffix = `${rules.passwordSuffix}:pending`;
+      const ids = await (await backend()).listSecretIdsAsync();
+      return ids.flatMap((id) => {
+        if (!id.startsWith(rules.idPrefix) || !id.endsWith(suffix)) return [];
+        const site = id.slice(rules.idPrefix.length, -suffix.length);
+        return /^[a-z0-9.-]+$/.test(site) && credentialIds(site, rules).password + ':pending' === id
+          ? [{ site, since: '' }] : [];
+      });
+    },
     async rotate(host, inject) {
       const id = credentialIds(host, rules).password;
       if (rotating.has(id)) throw new Error('Password rotation is already in progress.');

@@ -1,0 +1,22 @@
+schema: elan-sim-scene@1
+id: TRAIN-MANAGER-REFUSAL
+title: Repeated conflicts on a shared lane require action
+agent: train-manager
+assumptions: { seed: 1, clock: "2026-12-12T10:00:00Z", llm: stub }
+ticks: [{}]
+world:
+  open_prs:
+    - { number: 19, files: [src/shared.ts] }
+    - { number: 20, files: [src/shared.ts] }
+    - { number: 21, files: [src/shared.ts] }
+    - { number: 22, files: [src/shared.ts] }
+    - { number: 23, files: [src/shared.ts] }
+  ledger:
+    - { pr: 19, at: "2026-12-12T09:40:00Z", event: refused, cls: merge-conflict }
+    - { pr: 20, at: "2026-12-12T09:41:00Z", event: refused, cls: merge-conflict }
+    - { pr: 21, at: "2026-12-12T09:42:00Z", event: refused, cls: merge-conflict }
+    - { pr: 22, at: "2026-12-12T09:43:00Z", event: refused, cls: merge-conflict }
+    - { pr: 23, at: "2026-12-12T09:44:00Z", event: refused, cls: merge-conflict }
+expect:
+  - { tick: 1, kind: behavior, row: refusal-top-rx }
+  - { tick: 1, kind: acted, count: 1 }

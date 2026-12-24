@@ -19,7 +19,8 @@ export function runWorkRosterCli(ids: readonly string[], opts: { version?: strin
     const row = writeRoster(root, { version, cells: list, by: opts.by ?? process.env.ELANOUS_TRACK ?? 'OP', nowMs: Date.now() });
     debug.log('pool', 'roster', { version: row.version, cells: row.cells.length, by: row.by });
   }
-  const now = readRoster(root);
+  const ledger = readRoster(root);
+  const now = opts.version ? [ledger, ...(ledger?.rows ?? [])].find(row => row?.version === opts.version) : ledger;
   if (opts.json) console.log(JSON.stringify(now ?? null));
   else console.log(now ? `roster ${now.version} (${now.by ?? '?'} · ${now.at ?? '?'}): ${now.cells.length} cells — ${now.cells.slice(0, 12).map((e, i) => `${i + 1}. ${e}`).join(' · ')}${now.cells.length > 12 ? ' …' : ''}` : 'roster: (none) — roster cells by priority');
   return 0;

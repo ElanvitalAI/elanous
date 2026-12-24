@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/UNTRUSTED-GRAPH-CANNOT-EXECUTE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 UNTRUSTED-GRAPH-CANNOT-EXECUTE",
+      "reason": "A graph that is not ours gets no registered action done, on no way round, and our own graphs do, also after an install."
+    }
+  }
+}

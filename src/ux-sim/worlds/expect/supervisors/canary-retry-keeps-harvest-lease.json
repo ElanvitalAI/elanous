@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-RETRY-KEEPS-HARVEST-LEASE": {
+      "expect": "green",
+      "reason": "Retry renews only the owned lease and fences a concurrent harvest.",
+      "greenSince": "0.4.27 CANARY-RETRY-KEEPS-HARVEST-LEASE"
+    }
+  }
+}

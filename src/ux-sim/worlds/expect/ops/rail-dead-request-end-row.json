@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RAIL-DEAD-REQUEST-END-ROW": {
+      "expect": "green",
+      "reason": "RAIL-DEAD-REQUEST-END-ROW: SIGTERM/SIGKILL dead rail requests get one lost end row while running/remote/reused stay open.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -67,7 +67,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       readMission: (_host: string, batch: string) => { const row = readLedger({ dir: doorDir }).batches[batch]!; return { status: "done", summary: `CHILD_RESULT ${row.goals[0]} pr=72 head=${head}` }; },
       prView: () => ({ state: "OPEN", head, isDraft: true }),
     } as unknown as ConductorPorts;
-    const door = { ...d, dir: doorDir, ports: hostPorts, policy: { ...policy, yield: { ...policy.yield, explorationShare: policy.yield.flipMargin } } };
+    // 85d82af435 dispatches the preferred path first; 1/2 explores once in these two synthetic placements (not the unrelated flip margin).
+    const door = { ...d, dir: doorDir, ports: hostPorts, policy: { ...policy, yield: { ...policy.yield, explorationShare: 0.5 } } };
     nodeExecution(door); nodePlace(door); nodeHarvest(door); nodeHarvest(door); nodeReport(door);
     const doorRows = Object.values(readLedger(door).batches);
     const report = JSON.parse(readFileSync(join(ctx.universeRoot, "door", policy.yield.home, policy.yield.file), "utf8")) as { native_capability_pr_by_execution?: { local?: { implement?: { capsule?: { outputs: number; goals: number }, mission?: { outputs: number } } } } };

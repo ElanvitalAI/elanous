@@ -26,3 +26,17 @@ test('chips number and truncate text to 20 characters; individual and all remova
   expect(cleared).toBe(1);
   await act(async () => { tree.unmount(); });
 });
+
+test('chat work shows tool states and available summaries alongside the queue', async () => {
+  let tree!: ReactTestRenderer;
+  await act(async () => { tree = create(<ChatQueueChips queue={[]} onRemove={() => {}} onClear={() => {}} messages={[
+    { id: 'answer', role: 'assistant', text: '', timestamp: 1, blocks: [
+      { kind: 'tool_use', id: 'helper', name: 'Agent', status: 'running' },
+      { kind: 'tool_use', id: 'command', name: 'Bash', status: 'done', summary: 'Output ready' },
+      { kind: 'tool_use', id: 'mission', name: 'Mission', status: 'error', summary: 'Failed' },
+    ] },
+  ]} />); });
+  const rows = tree.root.findAllByType('li').map(row => row.findAllByType('span').map(span => span.children.join('')).join(''));
+  expect(rows).toEqual(['Agent · Running', 'Bash · Done · Output ready', 'Mission · It did not work · Failed']);
+  await act(async () => { tree.unmount(); });
+});

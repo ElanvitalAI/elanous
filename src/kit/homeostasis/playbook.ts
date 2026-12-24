@@ -14,6 +14,8 @@
 // 세 얼굴: 관측 = one row per node in <state>/homeostasis/emergency.jsonl ⊕ the `playbook-done` row (the duty observer reads it) /
 //          판단 근거 = the playbook inputs (its thresholds) / 수복과 인계 = the ops' own doors (hand workspace gc · world host rows ·
 //          the owner's tick) · the brief at <state>/homeostasis/briefs/<owner>.<duty>.md for the deputy's voice.
+import { actGb, roomClass, roomStage, type RoomPolicy } from '../../guardian/host-room.js';
+import type { HomeDisk } from '../host-disk.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -68,7 +70,7 @@ export function parsePlaybook(text: string): { pb: Playbook | null; errors: stri
   return { pb: errors.length ? null : pb, errors };
 }
 
-export interface HostView { readonly host: string; readonly hq: boolean; readonly health: string; readonly note: string | null; readonly holdNote?: string }
+export interface HostView { readonly host: string; readonly hq: boolean; readonly paid?: boolean; readonly preemptible?: boolean; readonly tags?: readonly string[]; readonly health: string; readonly note: string | null; readonly holdNote?: string }
 export interface KitState { readonly unreachable: Readonly<Record<string, number>>; readonly excluded: readonly string[];
   /** When this kit closed each host it still holds. */
   readonly heldSince?: Readonly<Record<string, string>>;
@@ -78,7 +80,8 @@ export interface KitPorts {
   now(): Date;
   hosts(): HostView[];
   reachable(host: string): boolean;
-  diskPct(host: string): number | null;
+  diskSpace(host: string): HomeDisk | null;
+  roomPolicy(): RoomPolicy | null;
   runDoor(host: string, argv: readonly string[]): { ok: boolean; line: string };
   setHealth(host: string, health: 'unhealthy' | 'healthy', note: string, confirmedReachHold?: string | null): boolean;
   creds(): Array<{ id: string; expiresAtMs: number | null }>;
@@ -110,6 +113,10 @@ export interface KitPorts {
   reap(host: string, pid: number, match: string): { ok: boolean; line: string };
   /** 대표 08:54 §1b load: 1-min load average / cores on a host (null = no reading). */
   loadRatio(host: string): number | null;
+  /** top MEM and uptime, or null when the host cannot be read. */
+  fileWatcherMemory?(host: string): { gb: number; uptime: string } | null;
+  /** Atomically record the excursion and deliver its one GUARDIAN message. */
+  fileWatcherAlert?(host: string, reading: { gb: number; uptime: string }, thresholdGb: number): 'alerted' | 'suppressed' | 'recovered';
 }
 export interface RunOpts { readonly by: string; readonly degraded: boolean; readonly forbidArgv: readonly string[]; readonly owner: string; readonly duty: string; readonly onlyHost?: string;
   /** Fencing token for a retained deputy lease. */
@@ -184,6 +191,20 @@ export function loadPlaybook(path: string | null, read: (p: string) => string | 
   return { pb: def.pb, usedDefault: true, problem: own.why };
 }
 
+function diskStage(disk: HomeDisk | null, h: HostView, policy: RoomPolicy | null, held = false) {
+  if (!disk || !policy || !Number.isFinite(disk.freeGb) || !Number.isFinite(disk.totalGb) || disk.totalGb <= 0 || disk.freeGb < 0 || disk.freeGb > disk.totalGb) return null;
+  const host = { paid: h.paid ?? false, preemptible: h.preemptible, tags: h.tags };
+  try {
+    const line = actGb(host, disk.totalGb, policy);
+    const stop = policy.classes[roomClass(host)].stop_gb;
+    if (!Number.isFinite(line) || line <= 0 || !Number.isFinite(stop) || stop <= 0 || !Number.isFinite(policy.release_ratio) || policy.release_ratio <= 0) return null;
+    const stage = roomStage({ ...disk, ramGb: 0, swapGb: 0, availGb: 0, leftovers: [], biggest: [] }, host, policy).stage;
+    // On a small disk the act line lies under the stop line: the higher of the two must be passed.
+    if (held) return disk.freeGb > Math.max(line, stop) * policy.release_ratio ? 'ok' : 'act';
+    return stage;
+  } catch { return null; }
+}
+
 /** Run one playbook for a duty. Never throws on an op failure (the trail carries it). */
 export function runPlaybook(path: string | null, recipeId: string | null, p: KitPorts, o: RunOpts): RunResult {
   const now = p.now(); const at = now.toISOString();
@@ -229,6 +250,25 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
         p.row({ at, kind: 'hold-release', duty: 'load', host, by: o.by, outcome: ok ? 'done' : 'fail', observed: ratio, hold: loadHold });
       }
     }
+    const roomPolicy = p.roomPolicy?.() ?? null;
+    if (o.owner === 'guardian' && o.duty === 'disk-pressure' && view?.tags?.includes('os:macos')) {
+      let reading: { gb: number; uptime: string } | null = null;
+      try { reading = p.fileWatcherMemory?.(host) ?? null; } catch { /* unreadable */ }
+      if (!reading || !Number.isFinite(reading.gb) || reading.gb < 0 || !reading.uptime?.trim()) {
+        p.row({ at, kind: 'file-watcher-memory', host, outcome: 'unreadable' });
+        failed.push(`${host}:file-watcher-unreadable`);
+      } else {
+        const threshold = roomPolicy?.fseventsd_memory_gb;
+        try {
+          if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold <= 0 || !p.fileWatcherAlert) throw Error('alert policy or delivery unavailable');
+          const outcome = p.fileWatcherAlert(host, reading, threshold);
+          p.row({ at, kind: 'file-watcher-memory', host, outcome, ...reading });
+        } catch {
+          p.row({ at, kind: 'file-watcher-memory', host, outcome: 'alert-failed', ...reading });
+          failed.push(`${host}:file-watcher-alert-failed`);
+        }
+      }
+    }
     let cur = pb.entry; let steps = 0; let used: number | null = null; let measuredLoad = false; let full = false;
     let credentialCardDetail = '';
     while (steps++ < pb.maxSteps) {
@@ -245,15 +285,23 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           outcome = block ? 'ok' : 'missing'; detail = block ? (recipeId ?? pb.recipe ?? '') : 'no recipe'; break;
         }
         case 'disk.measure': case 'disk.after': {
-          used = p.diskPct(host);
-          if (used === null) { outcome = 'unreachable'; detail = 'no reading'; break; }
-          detail = `${used}%`;
-          if (node.op === 'disk.after') outcome = used >= inp('exclude_pct', 97) ? 'low' : 'ok';
-          else outcome = used >= inp('pressure_pct', 92) ? 'pressure' : used < inp('include_below_pct', 85) ? 'recovered' : 'ok';
+          const disk = p.diskSpace(host);
+          const stage = view ? diskStage(disk, view, roomPolicy, node.op === 'disk.measure' && !!diskHold) : null;
+          if (!disk || !stage) { used = null; outcome = 'unreachable'; detail = 'no reading or policy'; break; }
+          used = disk.freeGb; detail = `${used.toFixed(1)} GB free (${stage})`;
+          if (node.op === 'disk.after') outcome = stage === 'stop' ? 'low' : 'ok';
+          else {
+            const line = actGb({ paid: view!.paid ?? false, preemptible: view!.preemptible, tags: view!.tags }, disk.totalGb, roomPolicy!);
+            outcome = disk.freeGb < line ? 'pressure' : stage === 'ok' && disk.freeGb > line * roomPolicy!.release_ratio ? 'recovered' : 'ok';
+          }
           break;
         }
         case 'doors.run': {
           const lines: string[] = [];
+          if (pb.owner === 'guardian' && pb.duty === 'disk-pressure' && view?.hq && roomPolicy?.homeostasis_hq_apply !== true) {
+            detail = `HQ shadow: would run ${node.doors.map(a => a.join(' ')).join(' | ')}`;
+            break;
+          }
           for (const argv of node.doors) {
             const bad = argv.find(a => o.forbidArgv.some(w => a.toLowerCase() === w.toLowerCase()));
             // A refused door did not run: the node failed, so no completion fact or executed receipt follows (r1 core).
@@ -265,9 +313,12 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           detail = lines.join(' | '); break;
         }
         case 'host.exclude': {
+          if (pb.owner === 'guardian' && pb.duty === 'disk-pressure' && view?.hq && roomPolicy?.homeostasis_hq_apply !== true) {
+            outcome = 'skip'; detail = 'HQ shadow: would exclude'; break;
+          }
           full = !measuredLoad && !reach.size;
           if (excluded.has(host)) { outcome = 'done'; detail = 'already excluded'; break; }
-          const ok = p.setHealth(host, 'unhealthy', `homeostasis:${o.duty} ${used ?? '?'}% (by ${o.by})`);
+          const ok = p.setHealth(host, 'unhealthy', `homeostasis:${o.duty} ${used ?? '?'}${measuredLoad || reach.size ? '%' : ' GB free'} (by ${o.by})`);
           if (ok) { excluded.add(host); heldSince[host] = at; heldTold.delete(host); }
           outcome = ok ? 'done' : 'fail'; detail = ok ? 'excluded' : 'world write failed';
           if (reach.size) {
@@ -275,7 +326,7 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
             break;
           }
           // Closing a busy or full host is ordinary upkeep: one ledger line. `hold.review` tells a person when it does not come back.
-          p.note?.(`[homeostasis] ${host} 제외 — ${o.duty} ${used ?? '?'}% · 까닭이 풀리면 자동 복귀 (by ${o.by})`);
+          p.note?.(`[homeostasis] ${host} 제외 — ${o.duty} ${used ?? '?'}${measuredLoad || reach.size ? '%' : ' GB free'} · 까닭이 풀리면 자동 복귀 (by ${o.by})`);
           break;
         }
         case 'host.include': {
@@ -287,16 +338,16 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           const observedHold = reach.size ? (reach.get(host) ? reachHold : undefined)
             : o.duty === 'disk-pressure' ? diskHold : o.duty === 'load' || o.duty === 'move-heavy-work' ? loadHold : undefined;
           if (!observedHold && (holdNote || reach.size || !excluded.has(host))) { outcome = 'skip'; detail = 'no matching hold'; break; }
-          const ok = p.setHealth(host, 'healthy', `homeostasis:${o.duty} recovered ${used ?? '?'}% (by ${o.by})`, observedHold ?? null);
+          const ok = p.setHealth(host, 'healthy', `homeostasis:${o.duty} recovered ${used ?? '?'}${measuredLoad || reach.size ? '%' : ' GB free'} (by ${o.by})`, observedHold ?? null);
           if (ok) {
             excluded.delete(host);
             const cls = holdClass(holdNote) ?? holdClass(`homeostasis:${o.duty} `);
             if (!reach.size && (cls === 'load' || cls === 'disk')) {
-              const measured = cls === 'load' ? (used !== null ? `load/cores ${(used / 100).toFixed(2)}` : '?') : `${used ?? '?'}%`;
-              const below = cls === 'load' ? inp('include_below_ratio', 1) : inp('include_below_pct', 85);
+              const measured = cls === 'load' ? (used !== null ? `load/cores ${(used / 100).toFixed(2)}` : '?') : `${used ?? '?'} GB free`;
+              const below = cls === 'load' ? inp('include_below_ratio', 1) : null;
               p.row({ at, kind: 'hold-release', host, class: cls, measured, below, hold: observedHold ?? holdNote ?? `homeostasis:${o.duty}`, ok, by: o.by, duty: o.duty, outcome: 'done', observed: used });
             }
-            if (!reach.size) p.note?.(`[homeostasis] ${host} 복귀 — ${o.duty} ${used ?? '?'}% (by ${o.by})`);
+            if (!reach.size) p.note?.(`[homeostasis] ${host} 복귀 — ${o.duty} ${used ?? '?'}${measuredLoad || reach.size ? '%' : ' GB free'} (by ${o.by})`);
           }
           outcome = ok ? 'done' : 'fail'; detail = ok ? 're-admitted' : 'world write failed'; break;
         }
@@ -456,7 +507,7 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
             p.note?.(`[homeostasis] ${host} 복귀 — 부하는 서버를 닫는 까닭이 아님 (by ${o.by})`); break;
           }
           const since = heldSince[host] ??= at, min = Math.floor((now.getTime() - Date.parse(since)) / 60_000);
-          outcome = 'held'; detail = used === null ? 'not measured' : `disk ${used}%`;
+          outcome = 'held'; detail = used === null ? 'not measured' : `disk ${used} GB free`;
           if (min >= inp('hold_alarm_min', 30) && !heldTold.has(host)) { heldTold.add(host); card(`host-held:${host}`, `[사고] ${host} 서버가 ${min}분째 일을 받지 못하고 있습니다. 까닭: ${(holdNote ?? view?.note ?? '').replace(/^homeostasis:/u, '').slice(0, 60)} · 지금: ${detail}`); }
           detail += ` · ${min} min`; break;
         }
@@ -505,10 +556,11 @@ function releaseRecoveredHolds(p: KitPorts, map: Readonly<Record<string, string>
       continue;
     }
     const inp = inputsOf(cls);
-    const reading = cls === 'load' ? p.loadRatio(h.host) : p.diskPct(h.host);
-    const line = cls === 'load' ? (inp.include_below_ratio ?? 0.8) : (inp.include_below_pct ?? 85);
-    if (reading === null || reading >= line) continue;
-    const measured = cls === 'load' ? `load/cores ${reading.toFixed(2)}` : `${reading}%`;
+    const disk = cls === 'disk' ? p.diskSpace(h.host) : null;
+    const reading = cls === 'load' ? p.loadRatio(h.host) : disk?.freeGb ?? null;
+    const line = cls === 'load' ? (inp.include_below_ratio ?? 0.8) : null;
+    if (reading === null || (cls === 'load' ? reading >= line! : diskStage(disk, h, p.roomPolicy?.() ?? null, true) !== 'ok')) continue;
+    const measured = cls === 'load' ? `load/cores ${reading.toFixed(2)}` : `${reading} GB free`;
     const ok = p.setHealth(h.host, 'healthy', `homeostasis:${cls} released ${measured} (by ${o.by})`, h.holdNote);
     p.row({ at, kind: 'hold-release', host: h.host, class: cls, hold: h.holdNote, measured, below: line, ok, by: o.by, duty: o.duty });
     if (!ok) continue;

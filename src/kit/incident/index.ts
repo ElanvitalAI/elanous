@@ -24,6 +24,7 @@ import { parse } from 'yaml';
 import { appendAuditLineSafe, appendAuditSafe, auditRow, readAuditTail } from '../audit-ledger/index.js';
 import { CASE_SCHEMA, casePath, readCases, type Case, type CaseRow } from '../case-ledger/index.js';
 import { recipeHintLine } from '../recipe-book/index.js';
+import { loadLiaisonMap, operationsEventOf } from '../liaison/index.js';
 import { autoResolvePlan, parseAutoResolve, type AutoResolveFacts, type AutoResolvePolicy, type AutoResolveStep, type OpenIncident } from './auto-resolve.js';
 export { autoResolvePlan, type AutoResolveFacts, type AutoResolvePolicy, type AutoResolveStep, type OpenIncident } from './auto-resolve.js';
 
@@ -49,7 +50,7 @@ export interface IncidentPolicy {
   readonly families: readonly { readonly re: RegExp; readonly coordinator: string }[];
   readonly flood: { readonly openPerDetectorMax: number; readonly openKindsPerDetectorMax: number; readonly mailPerTickMax: number; readonly crownPerDetectorH: number; readonly cardRetryPerTick: number };
   /** WORK-STIMULUS-FLOOD-CAP: a repeat detection of an open incident is counted in place (tally side file) · it writes a ledger row only
-   *  at a growth checkpoint · a new episode (quiet gap) · a new detector · a sharper severity — one case stays a bounded number of rows. */
+   *  together with merge metadata in one counter per incident; no merge notes are written. */
   readonly merge: { readonly episodeGapMin: number; readonly checkpointGrowth: number; readonly tallyKeepH: number };
   readonly readback: { readonly retry: number; readonly severity: string; readonly deadlineMin: Readonly<Record<string, number>>;
     /** OUTCOME-CHECK-ONE: this many failed readbacks of one action · target inside repeatWindowH → the issuer's coordinator owns it. */
@@ -244,22 +245,25 @@ export const readIncidents = (io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'dom
 // ── WORK-STIMULUS-FLOOD-CAP · in-place merge tally ───────────────────────────────────────────────────────────────────
 // 12-15: `flood:WORK-STIMULUS-PULL` took one ledger row per repeat detection (57,913 notes · 36 MB). A repeat of an open incident is
 // now counted in place: `<stateRoot>/incidents/<domain>.tally.json` holds {count · lastAt · rowCount} per open case (keyed by key,
-// pinned to the case's detectedAt so a reopened case starts clean). The ledger keeps a row only at a growth checkpoint · a new episode ·
-// a new detector · a sharper severity. readIncidents lays the tally over the folded case: the readback keeps the true count.
-interface TallyEntry { readonly at: string; readonly count: number; readonly lastAt: string; readonly rowCount: number; readonly folded?: Folded }
+// pinned to the case's detectedAt so a reopened case starts clean). Merge metadata is persisted with the counter.
+// readIncidents overlays it on the folded case, without overriding a later ladder step.
+interface TallyEntry { readonly at: string; readonly count: number; readonly lastAt: string; readonly rowCount: number; readonly folded?: Folded; readonly mergeMeta?: Partial<IncidentMeta>; readonly step?: number }
 type TallyFile = Record<string, TallyEntry>;
 const tallyPath = (io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>): string => join(io.stateRoot, 'incidents', `${domainOf(io as IncidentIo)}.tally.json`);
 function readTally(io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>): TallyFile {
   try {
     const v = JSON.parse(readFileSync(tallyPath(io), 'utf8')) as unknown;
-    return v && typeof v === 'object' && !Array.isArray(v) ? v as TallyFile : {};
-  } catch { return {}; }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('incident tally is not an object');
+    return v as TallyFile;
+  } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {}; throw err; }
 }
 const tallyFor = (t: TallyEntry | undefined, inc: Pick<Incident, 'detectedAt'>): TallyEntry | undefined => (t && t.at === inc.detectedAt && Number.isFinite(t.count) ? t : undefined);
 function withTally(inc: Incident, entry: TallyEntry | undefined): Incident {
   const t = tallyFor(entry, inc);
-  if (!t || !t.folded && t.count <= inc.meta.count && t.lastAt <= inc.updatedAt) return inc;
-  return { ...inc, updatedAt: t.lastAt > inc.updatedAt ? t.lastAt : inc.updatedAt, meta: { ...inc.meta, count: Math.max(inc.meta.count, t.count), lastSeenAt: t.lastAt,
+  if (!t) return inc;
+  const mergeMeta = { ...t.mergeMeta };
+  if (t.step !== inc.meta.step) delete mergeMeta.deadlineAt;
+  return { ...inc, updatedAt: t.lastAt > inc.updatedAt ? t.lastAt : inc.updatedAt, meta: { ...inc.meta, ...mergeMeta, count: Math.max(inc.meta.count, t.count), lastSeenAt: t.lastAt,
     ...(t.folded ? { folded: t.folded, detail: foldedDetail(inc.meta.detectors[0]!, t.folded) } : {}) } };
 }
 
@@ -280,16 +284,14 @@ function foldedDetail(by: string, f: Folded): string {
   const kinds = Object.entries(f.kinds).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${label(k)} ${n}`).join(' · ');
   return `${by} 가 같은 종류의 미해결 사건을 쥔 채 새 감지를 올린다(접음) · 최신 ${f.newest.slice(0, 120)} ${f.at} · 접힌 수 ${kinds}`;
 }
-/** In-lock: set the entries, prune the stale (older than merge.tally_keep_h), swap the file atomically. A roll-up's folded count lives
- *  only here, so it is kept whatever its age: an open roll-up that was quiet for a week goes on counting (one entry per detector). */
-function applyTally(io: IncidentIo, sets: ReadonlyMap<string, TallyEntry>, now: Date): void {
+/** In-lock: atomically replace counter entries. Open incidents retain their counters regardless of age. */
+function applyTally(io: IncidentIo, sets: ReadonlyMap<string, TallyEntry>, _now: Date): boolean {
   const file = readTally(io);
-  const keepSince = now.getTime() - io.policy.merge.tallyKeepH * 3_600_000;
-  const next: TallyFile = {};
-  for (const [k, v] of Object.entries(file)) if (v.folded || Date.parse(v.lastAt) >= keepSince) next[k] = v;
+  // Open incidents may outlive the retention window; their merge metadata is authoritative.
+  const next: TallyFile = { ...file };
   for (const [k, v] of sets) next[k] = v;
   const path = tallyPath(io); const tmp = `${path}.${process.pid}.tmp`;
-  try { writeFileSync(tmp, JSON.stringify(next)); renameSync(tmp, path); } catch { try { unlinkSync(tmp); } catch { /* none */ } }
+  try { writeFileSync(tmp, JSON.stringify(next)); renameSync(tmp, path); return true; } catch { try { unlinkSync(tmp); } catch { /* none */ } return false; }
 }
 
 // ── one writer at a time per ledger (Terra #40850 r1: two supervisors raising the same key in the same instant both read
@@ -413,7 +415,7 @@ function transact<T>(io: IncidentIo, plan: (current: readonly Incident[], append
           written.push(ok);
           if (!ok) break; // Later rows may depend on an earlier card or transition.
         }
-        if (counted.size && written.length === lines.length && written.every(Boolean)) applyTally(io, counted, now);
+        if (counted.size && written.length === lines.length && written.every(Boolean) && !applyTally(io, counted, now)) return { written: null };
         return { written };
       },
       () => ({ written: null }));
@@ -591,8 +593,7 @@ function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly I
   const cur = all.find(i => i.key === input.key && i.state !== 'resolved');
   if (cur) {
     // merge: one more detection of the same fault — no new incident, no new mail. A more severe detection shortens the clock.
-    // WORK-STIMULUS-FLOOD-CAP: the repeat is counted in place (count ⊕ lastSeenAt in the tally); a ledger row is written only for a fact the
-    // count cannot carry — a new detector · a sharper severity · action required · a new episode after a quiet gap · a growth checkpoint.
+    // Count and merge facts are committed together to the incident counter, without merge notes.
     const sharper = sevRank(p, severity) < sevRank(p, cur.meta.severity);
     const deadline = sharper ? iso(Math.min(Date.parse(cur.meta.deadlineAt), now.getTime() + clockOf(p, severity) * 60_000)) : cur.meta.deadlineAt;
     const total = cur.meta.count + 1;
@@ -600,18 +601,14 @@ function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly I
     const newEpisode = Number.isFinite(lastSeen) && now.getTime() - lastSeen > p.merge.episodeGapMin * 60_000;
     const newDetector = !cur.meta.detectors.includes(input.by);
     const tallied = tallyFor((tally ?? readTally(io))[cur.key], cur);
-    const rowCount = tallied?.rowCount ?? cur.meta.count;
-    const checkpoint = total >= rowCount * p.merge.checkpointGrowth;
     const episode = newEpisode ? (cur.meta.episode ?? 1) + 1 : cur.meta.episode;
-    const meta: Partial<IncidentMeta> = { count: total, lastSeenAt: at, ...(episode !== undefined ? { episode } : {}), ...(newDetector ? { detectors: [...cur.meta.detectors, input.by] } : {}),
-      ...(sharper ? { severity, deadlineAt: deadline } : {}),
-      ...(input.actionRequired ? { actionRequired: true } : {}) };
-    const needRow = newDetector || sharper || newEpisode || checkpoint || (input.actionRequired === true && cur.meta.actionRequired !== true);
-    const why = `merged: ${input.by} saw the same fault${newEpisode ? ` again after ${Math.round((now.getTime() - lastSeen) / 60_000)}m quiet · episode ${episode}` : ''}${sharper ? ` · severity ${cur.meta.severity} → ${severity}` : ''} — ${input.detail.slice(0, 200)}`;
-    const row = needRow ? append({ id: cur.key, domain, state: cur.state, note: true, at, by: input.by, why, refs: input.refs, meta }) : -1;
-    count(cur.key, { at: cur.detectedAt, count: total, lastAt: at, rowCount: needRow ? total : rowCount });
-    return written => ({ incident: row < 0 || written[row] ? { ...cur, updatedAt: at, meta: { ...cur.meta, ...meta },
-      history: needRow ? [...cur.history, { state: cur.state, at, by: input.by, why, note: true }] : cur.history } : cur, outcome: 'merged', notices: [] });
+    const meta: Partial<IncidentMeta> = { count: total, lastSeenAt: at, ...(episode !== undefined ? { episode } : {}),
+      detectors: newDetector ? [...cur.meta.detectors, input.by] : cur.meta.detectors,
+      severity: sharper ? severity : cur.meta.severity, deadlineAt: deadline,
+      ...(input.actionRequired || cur.meta.actionRequired ? { actionRequired: true } : {}) };
+    count(cur.key, { at: cur.detectedAt, count: total, lastAt: at, rowCount: tallied?.rowCount ?? cur.meta.count,
+      mergeMeta: meta, step: cur.meta.step });
+    return () => ({ incident: { ...cur, updatedAt: at, meta: { ...cur.meta, ...meta } }, outcome: 'merged', notices: [] });
   }
   // flood guard: a detector with too many unresolved incidents folds a further key of a kind it already holds into one roll-up incident.
   // A kind it does not hold yet opens under its own name: twelve old faults must not mute a new one (12-22: 15 of 17 detectors were muted).
@@ -626,15 +623,22 @@ function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly I
       detail: foldedDetail(input.by, folded) }, now, all, append, (k, entry) => count(k, { ...entry, folded }), tally);
     return written => { const r = finish(written); return { ...r, outcome: r.outcome === 'refused' ? 'refused' : 'flooded' }; };
   }
-  const owner = named ?? coordinatorOf(p, input.by, input.coordinator);
-  const coordinator = named ? coordinatorOf(p, named, input.coordinator) : coordinatorOf(p, owner);
+  // Flood roll-ups belong to the detector; other registered kinds use the operations ledger.
+  const map = input.key.startsWith('flood:') ? null : loadLiaisonMap();
+  const mapped = map ? operationsEventOf(map, input.key)?.owner : undefined;
+  const candidate = mapped ?? named ?? coordinatorOf(p, input.by, input.coordinator);
+  // Preserve the ownerless and explicitly requested coordinator paths, including readback escalation.
+  const replaceOp = !!named && !mapped && named.toUpperCase() === 'OP' && input.coordinator?.toUpperCase() !== 'OP';
+  const owner = replaceOp ? input.by : candidate;
+  if (replaceOp && owner.toUpperCase() === 'OP') return refused('no non-OP owner available');
+  const coordinator = coordinatorOf(p, owner, input.coordinator);
   const clock = input.clockMin ?? clockOf(p, severity);
   const deadlineAt = iso(now.getTime() + clock * 60_000);
-  const meta: IncidentMeta = { kind: 'incident', severity, coordinator, step: 0, holder: owner, deadlineAt, detectors: [input.by], ownerBasis: named ? 'named' : 'coordinator-fallback', count: 1, detail: input.detail.slice(0, 400),
+  const meta: IncidentMeta = { kind: 'incident', severity, coordinator, step: 0, holder: owner, deadlineAt, detectors: [input.by], ownerBasis: named || mapped ? 'named' : 'coordinator-fallback', count: 1, detail: input.detail.slice(0, 400),
     ...(input.evidence ? { evidence: input.evidence } : {}),
     ...(input.clockMin !== undefined ? { clockMin: input.clockMin } : {}),
     ...(input.actionRequired ? { actionRequired: true } : {}) };
-  const why = input.why ?? (named ? `owner ${owner} (named) · coordinator ${coordinator}` : `no owner named by ${input.by} → coordinator ${owner}`);
+  const why = input.why ?? (mapped ? `owner ${owner} (operations mapping) · coordinator ${coordinator}` : named ? `owner ${owner} (named) · coordinator ${coordinator}` : `no owner named by ${input.by} → coordinator ${owner}`);
   const prior = all.find(i => i.key === input.key);
   const inc: Incident = { key: input.key, state: 'detected', owner, detectedAt: at, updatedAt: at, meta,
     history: [...(prior?.history ?? []), { state: 'detected', at, by: input.by, why }] };
@@ -1027,7 +1031,7 @@ function checkLocked(io: IncidentIo, now: Date, answers: readonly { rb: Readback
     const n = priorFails(rb) + 1;
     const issuer = rb.owner ?? rb.by;
     const up = n >= p.readback.repeatToCoordinator ? coordinatorOf(p, issuer) : null;
-    const inc = raiseWithDelivery(io, { key: `${unmeasured ? 'unmeasured' : 'readback'}:${rb.id}`, owner: up ?? issuer, severity: rb.severity, by: rb.by, refs: rb.ref ? [rb.ref] : undefined,
+    const inc = raiseWithDelivery(io, { key: `${unmeasured ? 'unmeasured' : 'readback'}:${rb.id}`, owner: up ?? issuer, ...(up ? { coordinator: up } : {}), severity: rb.severity, by: rb.by, refs: rb.ref ? [rb.ref] : undefined,
       ...(up ? { why: `repeat ${n}× ${rb.action} → ${rb.target} inside ${p.readback.repeatWindowH}h → coordinator ${up} (issuer ${issuer})` } : {}),
       detail: `${unmeasured ? '미측정 — 확인할 원천을 못 읽음' : '받음 확인 실패'} — ${rb.action} → ${rb.target}${rb.ref ? ` (${rb.ref})` : ''}: ${hhmm(rb.issuedAt)}Z 에 보냈고 재시도 ${rb.attempt}회 뒤에도 확인 없음${up ? ` · 같은 대상 ${n}회째 → 상위 ${up}` : ''}` }, now, deliver);
     if (inc.outcome === 'refused') continue;

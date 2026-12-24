@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STORYBOARD-DIRECTOR-P1": {
+      "expect": "green",
+      "reason": "Director produces the requested board through the signed-in Codex route.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

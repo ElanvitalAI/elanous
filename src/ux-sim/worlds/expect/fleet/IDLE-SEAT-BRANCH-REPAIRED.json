@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/IDLE-SEAT-BRANCH-REPAIRED": {
+      "expect": "green",
+      "greenSince": "2026-12-24 IDLE-SEAT-BRANCH-REPAIRED",
+      "reason": "A red pull request on a seat's branch that nobody moves is repaired by a small body on any server."
+    }
+  }
+}

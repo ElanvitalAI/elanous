@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { conversationAttachment } from '../browser-shared/browser-file-authority.js';
+import type { InputSourceRef } from '../input/input-source-kind.js';
 import { DaemonSessionHistory } from './daemon-runtime.js';
 import { citedResearchSourceUsage, runDaemonPromptTurn } from './daemon-prompt-turn.js';
 import * as coreTurnModule from '../core-turn/run-core-turn.js';
@@ -162,6 +167,26 @@ describe('runDaemonPromptTurn surface dispatch context', () => {
     expect(received).toHaveLength(1);
     expect('surfaceHitlChannels' in received[0]!).toBe(false);
     expect(surfaceUxFromDispatchCtx(received[0]!).interactive).toBe(false);
+  });
+
+  test('an attached file belongs to the conversation only when a person sent the turn', async () => {
+    spyOn(coreTurnModule, 'runCoreTurn').mockResolvedValue({ stopReason: 'end_turn', finalText: 'done' });
+    const file = join(mkdtempSync(join(tmpdir(), 'turn-file-')), 'quote.csv');
+    writeFileSync(file, 'a,b');
+    const owns = async (session: string, source: InputSourceRef | null) => {
+      await runDaemonPromptTurn({
+        history: new DaemonSessionHistory(), dispatchToolErrorMessage: 'unused',
+        request: { sessionId: session, userText: 'look', userContent: null, source, effectiveSystemPrompt: undefined, tools: null },
+        promptBlocks: [{ type: 'text', text: 'look' }, { type: 'resource_link', name: 'quote.csv', uri: `file://${file}` }],
+      });
+      return conversationAttachment(session, file) !== null;
+    };
+    try {
+      expect(await owns(`${file}-person`, { kind: 'pwa' } as InputSourceRef)).toBe(true);
+      expect(await owns(`${file}-schedule`, { kind: 'scheduled' } as InputSourceRef)).toBe(false);
+      expect(await owns(`${file}-tool`, { kind: 'llm-tool' } as InputSourceRef)).toBe(false);
+      expect(await owns(`${file}-agent`, { kind: 'daemon-api', route: '/a2a' } as InputSourceRef)).toBe(false);
+    } finally { rmSync(dirname(file), { recursive: true, force: true }); }
   });
 
   test('emits exactly one surface-resolved observation per turn', async () => {

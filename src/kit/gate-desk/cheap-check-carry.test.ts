@@ -5,6 +5,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { carryReceipt } from '../receipt-carry/index.js';
 import { cheapChecks } from './cheap-check.js';
 import { submit, type DeskStore, type JobKinds } from './index.js';
 import { liveDeskStore, loadJobKinds } from './live.js';
@@ -97,5 +98,52 @@ test('main gained only a ratchet: a GREEN of the last 30 minutes carries and nam
     const both = f.commit('a.ts', 'export const a = 9\n');
     measuredGreen(store, kinds, f.root, 4, young, base, now - min);
     expect(at(4, young, both).verdict).toBe('unmeasured');
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('main moves under every check: a head GREEN on three mains in a row lands; two, a RED between, its own file moved and gate code do not', () => {
+  const f = fixture();
+  try {
+    const store = liveDeskStore(f.root), kinds = loadJobKinds();
+    const now = Date.parse('2026-12-24T03:00:00.000Z'), carry = { repo: f.cwd, stateRoot: f.root, maxAgeMs: DAY };
+    // The PR's test reads lib.ts, and main changes lib.ts before every check ends.
+    f.git('checkout', '-q', '--detach', f.base); const start = f.commit('lib.ts', 'export const lib = 0\n');
+    const pull = (path: string) => { f.git('checkout', '-q', '--detach', start); return f.commit(path, "import { lib } from './lib';\nimport { test } from 'bun:test';\ntest('reads', () => { lib; });\n"); };
+    const head = pull('mine.test.ts');
+    f.git('checkout', '-q', '--detach', start);
+    const mains = [1, 2, 3, 4, 5].map(n => f.commit('lib.ts', `export const lib = ${n}\n`));
+    const ask = (pr: number, at: string, main: string) => cheapChecks(store, kinds, main, [{ pr, head: at }], now, carry);
+    const measured = (pr: number, at: string, main: string, min: number) => measuredGreen(store, kinds, f.root, pr, at, main, now - min * 60_000);
+
+    measured(1, head, mains[0]!, 40); measured(1, head, mains[1]!, 25);
+    expect(ask(1, head, mains[2]!).verdict).toBe('unmeasured');          // two are not enough: the check is asked for again
+    const third = store.list('cheap-check-').find(j => j.params.pr === '1' && j.params.main === mains[2])!;
+    expect(third.params.only).toBe('ratchets mine.test.ts');
+    const receiptPath = join(f.root, 'third.json');
+    writeFileSync(receiptPath, JSON.stringify({ key: third.key, attempt: third.attempt, head, main: mains[2], rc: 0, verdict: 'GREEN', failures: [] }));
+    store.write({ ...third, status: 'done', endedAt: new Date(now - 60_000).toISOString(), result: { rc: 0, receiptPath, outTail: '' } });
+    expect(ask(1, head, mains[3]!)).toMatchObject({ verdict: 'green', carriedFrom: { 1: mains[2] } });
+    // Every reader of the receipt says the same: the train right before landing and the guard of the landing script ask this one function.
+    const d = carryReceipt({ repo: f.cwd, stateRoot: f.root, pr: 1, kind: 'cheap-check', oldHead: head, newHead: head, mainRange: { from: mains[2]!, to: mains[4]! } });
+    expect([d.verdict, d.why]).toEqual(['carry', 'cheap-check · same-head · green on 3 mains in a row']);
+    // Only the newest GREEN speaks for them.
+    expect(carryReceipt({ repo: f.cwd, stateRoot: f.root, pr: 1, kind: 'cheap-check', oldHead: head, newHead: head, mainRange: { from: mains[1]!, to: mains[4]! } }).verdict).toBe('rerun');
+
+    // A RED between them: the count begins again.
+    const red = measured(2, head, mains[1]!, 30), row = store.read(red)!;
+    writeFileSync(row.result!.receiptPath!, JSON.stringify({ key: row.key, attempt: row.attempt, head, main: mains[1], rc: 1, verdict: 'RED', failures: ['x'] }));
+    store.write({ ...row, result: { ...row.result!, rc: 1 } });
+    measured(2, head, mains[0]!, 40); measured(2, head, mains[2]!, 20); measured(2, head, mains[3]!, 10);
+    expect(ask(2, head, mains[4]!).verdict).toBe('unmeasured');
+
+    // Main touched the PR's own file, and gate code: always measured again.
+    for (const [pr, path] of [[3, 'own.test.ts'], [4, 'src/land-graph/gate.test.ts']] as const) {
+      mkdirSync(join(f.cwd, 'src/land-graph'), { recursive: true });
+      const at = path.startsWith('src') ? (f.git('checkout', '-q', '--detach', start), f.commit(path, "import { lib } from '../../lib';\nimport { test } from 'bun:test';\ntest('reads', () => { lib; });\n")) : pull(path);
+      measured(pr, at, mains[0]!, 40); measured(pr, at, mains[1]!, 30); measured(pr, at, mains[2]!, 20);
+      f.git('checkout', '-q', '--detach', mains[2]!);
+      const next = pr === 3 ? f.commit(path, 'export {}\n') : f.commit('lib.ts', 'export const lib = 9\n');
+      expect(ask(pr, at, next).verdict).toBe('unmeasured');
+    }
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

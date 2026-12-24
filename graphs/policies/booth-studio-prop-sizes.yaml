@@ -1,0 +1,29 @@
+# Real sizes for things that arrive without one (a 3D file or a photo has no scale of its own).
+# The words are looked for in the name of the file or picture; the first kind that matches wins.
+# width_m is the longest side on the floor: the thing never becomes wider than this by default.
+version: 1
+kinds:
+  - { id: pedestal, words: [pedestal, plinth, podium, 받침대, 진열대], height_m: 1.25, width_m: 0.6 }
+  - { id: brochure-stand, words: [brochure, leaflet, magazine rack, 브로슈어, 팸플릿, 리플릿], height_m: 1.6, width_m: 0.6 }
+  - { id: counter, words: [counter, reception, 카운터, 안내대], height_m: 1.05, width_m: 2.0 }
+  - { id: stool, words: [stool, 스툴], height_m: 0.75, width_m: 0.45 }
+  - { id: sofa, words: [sofa, couch, bench, 소파, 벤치], height_m: 0.8, width_m: 1.8 }
+  - { id: chair, words: [chair, seat, 의자, 체어], height_m: 0.82, width_m: 0.78 }
+  - { id: table, words: [table, desk, 테이블, 탁자, 책상], height_m: 0.74, width_m: 1.2 }
+  - { id: plant, words: [plant, tree, 화분, 식물, 나무], height_m: 1.6, width_m: 0.9 }
+  - { id: screen, words: [screen, monitor, display, kiosk, 모니터, 화면, 키오스크], height_m: 1.8, width_m: 1.2 }
+  - { id: sign, words: [sign, banner, 간판, 배너], height_m: 1.8, width_m: 1.6 }
+  - { id: shelf, words: [shelf, rack, cabinet, 선반, 수납장], height_m: 1.8, width_m: 1.2 }
+# Everything else is taken for the thing on show.
+product: { height_m: 0.45, width_m: 0.6 }
+# A thing on show that is this low or lower stands on a display stand, at the height of the hand.
+stand: { below_m: 0.7, height_m: 0.9, margin_m: 0.07, min_side_m: 0.34, foot_m: 0.05, body: '#f7f6f3', top: '#d9b98c' }
+# Where a new thing goes (share of width and depth from the middle): the first place that is still free.
+places:
+  - [0, 0]
+  - [0.28, -0.24]
+  - [-0.12, -0.3]
+  - [0.3, 0.24]
+  - [0.08, 0.3]
+  - [-0.34, -0.3]
+gap_m: 0.12

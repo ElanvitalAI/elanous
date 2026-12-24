@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SLOW-HOST-LEFT-OUT-OF-CHECKS, module: src/ux-sim/sim-world/supervisors/SLOW-HOST-LEFT-OUT-OF-CHECKS.ts }

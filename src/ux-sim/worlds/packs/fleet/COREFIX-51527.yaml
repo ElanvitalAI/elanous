@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: COREFIX-51527
+    module: src/ux-sim/sim-world/fleet/COREFIX-51527.ts

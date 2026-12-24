@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, win32 } from 'node:path';
 import { applyDoctorFixes, planDoctorFixes, type DoctorFixDeps } from '../../../cli/doctor-fix.js';
@@ -37,6 +37,12 @@ interface Host {
   downloads: string[];
   /** Antivirus strips node_modules\npm\bin\npx-cli.js right after extraction. */
   antivirusStripsNpx: boolean;
+  extractedNpmFails?: boolean;
+  extractedNodeOutput?: string;
+  npmUnmeasured?: boolean | 'silent';
+  unmeasureExtractedNpm?: boolean;
+  offline?: boolean;
+  extractedVersion?: string;
   processes: string[];
   /** cmd.exe's current directory — searched before PATH for a bare command name. */
   cwd?: string;
@@ -58,7 +64,7 @@ function writeExe(path: string, body: string) {
 function layNodeFolder(host: Host, winDir: string, version: string, opts: { npxCli: boolean; home?: string }) {
   const d = real(host, winDir);
   writeExe(join(d, 'node.exe'), `echo "${version}"`);
-  writeExe(join(d, 'npm.cmd'), `echo "${NPX_VERSION}"`);
+  writeExe(join(d, 'npm.cmd'), `case "$SIM_WIN_PATH" in '${opts.home ?? winDir}'|'${opts.home ?? winDir};'*) ;; *) exit 9 ;; esac\necho "${NPX_VERSION}"`);
   writeExe(join(d, 'npx.cmd'), npxShim(opts.home ?? winDir));
   if (opts.npxCli) {
     mkdirSync(join(d, 'node_modules', 'npm', 'bin'), { recursive: true });
@@ -127,6 +133,7 @@ function winNodeDeps(host: Host): WinNodeInstallDeps {
     broadcastEnvChange: () => true,
     fetchText: url => {
       host.downloads.push(url);
+      if (host.offline) return { ok: false, error: 'network unavailable' };
       const digest = createHash('sha256').update(zipBytes()).digest('hex');
       return url === SHASUMS_URL ? { ok: true, text: `${digest}  node-v26.15.0-win-x64.zip\n` } : { ok: false, error: `unexpected ${url}` };
     },
@@ -139,13 +146,16 @@ function winNodeDeps(host: Host): WinNodeInstallDeps {
     extractZip: (_zip, dest) => {
       const inner = win32.join(dest, `node-${POLICY_VERSION}-win-x64`);
       // The staged npx shim names its final home (the real cmd shim resolves %~dp0 at run time).
-      layNodeFolder(host, inner, POLICY_VERSION, { npxCli: true, home: INSTALL_DIR });
+      layNodeFolder(host, inner, host.extractedVersion ?? POLICY_VERSION, { npxCli: true, home: INSTALL_DIR });
       if (host.antivirusStripsNpx) rmSync(join(real(host, inner), 'node_modules', 'npm', 'bin', 'npx-cli.js'));
+      if (host.extractedNpmFails) writeExe(join(real(host, inner), 'npm.cmd'), 'exit 7');
+      if (host.extractedNodeOutput) writeExe(join(real(host, inner), 'node.exe'), host.extractedNodeOutput);
       return { ok: true };
     },
     installExtractedDir: (src, dest) => defaultInstallExtractedDir(src, dest, (from, to) => {
       mkdirSync(dirname(real(host, to)), { recursive: true });
       renameSync(real(host, from), real(host, to));
+      if (host.unmeasureExtractedNpm && to === INSTALL_DIR) host.npmUnmeasured = true;
     }),
     removeTree: p => rmSync(real(host, p), { recursive: true, force: true }),
     renameDir: (from, to) => {
@@ -172,6 +182,7 @@ function winNodeDeps(host: Host): WinNodeInstallDeps {
         return hits.length ? { code: 0, stdout: hits.map(h => `${h}\r\n`).join('') } : { code: 1, stdout: '' };
       }
       if (cmd === 'cmd' && args[0] === '/d' && args[1] === '/c' && args[2]) {
+        if (args[2].endsWith('npm.cmd') && host.npmUnmeasured) return host.npmUnmeasured === 'silent' ? { code: 0, stdout: '' } : null;
         const target = win32.isAbsolute(args[2]) ? args[2] : resolveOnPath(host, args[2], host.cwd ? `${host.cwd};${path}` : path);
         if (!target || !existsSync(real(host, target))) return { code: 1, stdout: '', stderr: 'not recognized' };
         return exec(host, target, args.slice(3), path);
@@ -214,6 +225,19 @@ function doctorFix(host: Host) {
   return row;
 }
 
+function treeBytes(dir: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  const walk = (path: string, prefix: string) => {
+    for (const entry of readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const name = `${prefix}${entry.name}`;
+      if (entry.isDirectory()) { result[`${name}/`] = 'directory'; walk(join(path, entry.name), `${name}/`); }
+      else result[name] = readFileSync(join(path, entry.name)).toString('hex');
+    }
+  };
+  walk(dir, '');
+  return result;
+}
+
 function siblings(host: Host, tag: string): string[] {
   const dir = real(host, TOOLS_DIR);
   return existsSync(dir) ? readdirSync(dir).filter(n => n.startsWith(`node.${tag}-`)).sort() : [];
@@ -234,6 +258,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const hosts: Host[] = [];
       try {
+        // U1: keep the final-process observation independent of the first-run assertions below.
+        const finalProcess = createHost(); hosts.push(finalProcess);
+        finalProcess.antivirusStripsNpx = true;
+        doctorFix(finalProcess);
+        finalProcess.antivirusStripsNpx = false;
+        doctorFix(finalProcess);
+        assert.equal(finalProcess.downloads.filter(url => url === ZIP_URL).length, 2, 'C1 fresh archive downloaded on each fix');
+        const finalPath = `${INSTALL_DIR};${finalProcess.env.PATH}`;
+        const finalNode = exec(finalProcess, win32.join(INSTALL_DIR, 'node.exe'), ['-v'], finalPath);
+        const finalNpx = exec(finalProcess, win32.join(INSTALL_DIR, 'npx.cmd'), ['-v'], finalPath);
+        assert.equal(finalNode.code, 0, 'U1 final node -v process exit');
+        assert.equal(finalNpx.code, 0, 'U1 final npx -v process exit');
+        assert.deepEqual(siblings(finalProcess, 'broken'), ['node.broken-20261217093000'], 'U1 quarantine preserved');
+
         // 1. Fresh install, antivirus strips npx-cli.js → failed row, broken copy moved aside, install folder empty.
         const host = createHost(); hosts.push(host);
         host.antivirusStripsNpx = true;
@@ -256,6 +294,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.deepEqual(observe(host, INSTALL_DIR), { node: POLICY_VERSION, npx: NPX_VERSION });
         assert.deepEqual(siblings(host, 'broken'), ['node.broken-20261217093000']);
         assert.equal(host.userPath, INSTALL_DIR);
+        // U1: inject failures only after the two doctor calls; the final observation must see each real process fail.
+        const nodeFile = join(real(host, INSTALL_DIR), 'node.exe');
+        const npxFile = join(real(host, INSTALL_DIR), 'npx.cmd');
+        const savedNode = readFileSync(nodeFile); const savedNpx = readFileSync(npxFile);
+        writeExe(nodeFile, 'exit 8');
+        assert.deepEqual(observe(host, INSTALL_DIR), { node: null, npx: NPX_VERSION }, 'final node subprocess failure is observable');
+        writeFileSync(nodeFile, savedNode);
+        writeExe(npxFile, 'exit 8');
+        assert.deepEqual(observe(host, INSTALL_DIR), { node: POLICY_VERSION, npx: null }, 'final npx subprocess failure is observable');
+        writeFileSync(npxFile, savedNpx);
 
         // 3. A broken copy already in the install folder (policy version, npx-cli.js missing) → one run repairs it.
         const legacy = createHost(); hosts.push(legacy);
@@ -268,6 +316,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.deepEqual(observe(legacy, INSTALL_DIR), { node: POLICY_VERSION, npx: NPX_VERSION });
         assert.deepEqual(siblings(legacy, 'broken'), ['node.broken-20261217093000']);
         assert.ok(legacy.downloads.includes(ZIP_URL));
+
+        // E1: an offline repair must leave the existing broken copy in place, not quarantine it.
+        const offline = createHost(); hosts.push(offline);
+        layNodeFolder(offline, INSTALL_DIR, POLICY_VERSION, { npxCli: false });
+        offline.userPath = INSTALL_DIR;
+        offline.offline = true;
+        const offlineResult = doctorFix(offline);
+        assert.equal(offlineResult.result, 'failed');
+        assert.match(offlineResult.reason ?? '', /network unavailable/);
+        assert.deepEqual(offline.downloads, [SHASUMS_URL]);
+        assert.deepEqual(siblings(offline, 'broken'), [], 'offline: no broken copy quarantined');
+        assert.deepEqual(observe(offline, INSTALL_DIR), { node: POLICY_VERSION, npx: null }, 'offline: original broken installation remains');
+
+        // C1: a successful node process reporting the wrong version must fail re-verification.
+        const wrongVersion = createHost(); hosts.push(wrongVersion);
+        layNodeFolder(wrongVersion, INSTALL_DIR, OLDER_WORKING, { npxCli: true });
+        wrongVersion.userPath = INSTALL_DIR;
+        wrongVersion.extractedVersion = 'v26.14.0';
+        const rejectedVersion = doctorFix(wrongVersion);
+        assert.equal(rejectedVersion.result, 'failed', 'wrong downloaded version rejected');
+        assert.match(rejectedVersion.reason ?? '', /installed node -v returned v26\.14\.0, expected v26\.15\.0/);
+        assert.deepEqual(observe(wrongVersion, INSTALL_DIR), { node: OLDER_WORKING, npx: NPX_VERSION }, 'previous working installation restored');
+        assert.equal(observe(wrongVersion, `${INSTALL_DIR}.broken-20261217093000`).node, 'v26.14.0', 'wrong version preserved in quarantine');
 
         // 3b. A working node.exe/npx.cmd in cmd's current directory must not pass for the broken managed install.
         const shadow = createHost(); hosts.push(shadow);
@@ -329,6 +400,83 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.deepEqual(observe(upgrade, INSTALL_DIR), { node: OLDER_WORKING, npx: NPX_VERSION });
         assert.deepEqual(siblings(upgrade, 'broken'), ['node.broken-20261217093000']);
         assert.deepEqual(siblings(upgrade, 'previous'), [], 'previous copy is back in place, not left aside');
+
+        // C1: distinguish a wrong policy version from a node process failure.
+        for (const [body, expected] of [[`echo ${OLDER_WORKING}`, /returned v26\.10\.0, expected v26\.15\.0/], ['exit 8', /returned error, expected v26\.15\.0/]] as const) {
+          const badNode = createHost(); hosts.push(badNode);
+          layNodeFolder(badNode, INSTALL_DIR, OLDER_WORKING, { npxCli: true });
+          badNode.userPath = INSTALL_DIR;
+          badNode.extractedNodeOutput = body;
+          const badNodeRow = doctorFix(badNode);
+          assert.equal(badNodeRow.result, 'failed');
+          assert.match(badNodeRow.reason ?? '', expected);
+          assert.deepEqual(observe(badNode, INSTALL_DIR), { node: OLDER_WORKING, npx: NPX_VERSION });
+          assert.deepEqual(siblings(badNode, 'broken'), ['node.broken-20261217093000']);
+        }
+
+        // C1: npm ran and failed in the new copy, so preserve it and restore the working previous copy.
+        const npmFailed = createHost(); hosts.push(npmFailed);
+        layNodeFolder(npmFailed, INSTALL_DIR, OLDER_WORKING, { npxCli: true });
+        npmFailed.userPath = INSTALL_DIR;
+        npmFailed.extractedNpmFails = true;
+        const npmFailedRow = doctorFix(npmFailed);
+        assert.equal(npmFailedRow.result, 'failed', 'npm exit 7 must fail verification');
+        assert.match(npmFailedRow.reason ?? '', /npm -v exited 7/);
+        assert.deepEqual(observe(npmFailed, INSTALL_DIR), { node: OLDER_WORKING, npx: NPX_VERSION });
+        assert.deepEqual(siblings(npmFailed, 'broken'), ['node.broken-20261217093000']);
+
+        // Existing npm failure must also drive the real doctor repair path.
+        const legacyNpm = createHost(); hosts.push(legacyNpm);
+        layNodeFolder(legacyNpm, INSTALL_DIR, POLICY_VERSION, { npxCli: true });
+        writeExe(join(real(legacyNpm, INSTALL_DIR), 'npm.cmd'), 'exit 7');
+        legacyNpm.userPath = INSTALL_DIR;
+        const legacyNpmRow = doctorFix(legacyNpm);
+        assert.equal(legacyNpmRow.result, 'fixed', legacyNpmRow.reason);
+        assert.match(legacyNpmRow.reason ?? '', /repaired broken install \(npm -v exited 7/);
+        assert.ok(legacyNpm.downloads.includes(ZIP_URL));
+        assert.deepEqual(siblings(legacyNpm, 'broken'), ['node.broken-20261217093000']);
+        assert.equal(exec(legacyNpm, win32.join(INSTALL_DIR, 'npm.cmd'), ['-v'], `${INSTALL_DIR};${legacyNpm.env.PATH}`).code, 0);
+
+        // npm unavailable after replacement: keep both copies where they are, with no rollback or deletion.
+        const unmeasured = createHost(); hosts.push(unmeasured);
+        layNodeFolder(unmeasured, INSTALL_DIR, OLDER_WORKING, { npxCli: true });
+        unmeasured.userPath = INSTALL_DIR;
+        const previousTree = treeBytes(real(unmeasured, INSTALL_DIR));
+        unmeasured.unmeasureExtractedNpm = true;
+        const unmeasuredRow = doctorFix(unmeasured);
+        assert.equal(unmeasuredRow.result, 'failed');
+        assert.match(unmeasuredRow.reason ?? '', /npm not measured/);
+        assert.deepEqual(observe(unmeasured, INSTALL_DIR), { node: POLICY_VERSION, npx: NPX_VERSION });
+        assert.deepEqual(siblings(unmeasured, 'previous'), ['node.previous-20261217093000']);
+        assert.deepEqual(treeBytes(real(unmeasured, `${INSTALL_DIR}.previous-20261217093000`)), previousTree);
+        assert.deepEqual(siblings(unmeasured, 'broken'), []);
+
+        // An already installed copy whose npm could not be measured is never downloaded or renamed.
+        for (const mode of [true, 'silent'] as const) {
+          const cannotMeasure = createHost(); hosts.push(cannotMeasure);
+          layNodeFolder(cannotMeasure, INSTALL_DIR, POLICY_VERSION, { npxCli: true });
+          cannotMeasure.userPath = INSTALL_DIR;
+          const existingTree = treeBytes(real(cannotMeasure, INSTALL_DIR));
+          cannotMeasure.npmUnmeasured = mode;
+          const cannotMeasureRow = doctorFix(cannotMeasure);
+          assert.equal(cannotMeasureRow.result, 'failed');
+          assert.match(cannotMeasureRow.reason ?? '', /npm not measured/);
+          assert.deepEqual(treeBytes(real(cannotMeasure, INSTALL_DIR)), existingTree);
+          assert.deepEqual(siblings(cannotMeasure, 'previous'), []);
+          assert.deepEqual(siblings(cannotMeasure, 'broken'), []);
+          assert.deepEqual(cannotMeasure.downloads, []);
+        }
+
+        // E1: a broken existing copy stays untouched when the download cannot be reached.
+        const unreachable = createHost(); hosts.push(unreachable);
+        layNodeFolder(unreachable, INSTALL_DIR, POLICY_VERSION, { npxCli: false });
+        unreachable.userPath = INSTALL_DIR;
+        unreachable.offline = true;
+        const offlineRow = doctorFix(unreachable);
+        assert.equal(offlineRow.result, 'failed');
+        assert.deepEqual(observe(unreachable, INSTALL_DIR), { node: POLICY_VERSION, npx: null });
+        assert.deepEqual(siblings(unreachable, 'broken'), [], 'offline means no quarantine');
+        assert.deepEqual(siblings(unreachable, 'previous'), []);
 
         // 4b. Moving the failed copy aside fails (EPERM) → the hint does not claim a move; the previous copy's real place is named.
         const locked = createHost(); hosts.push(locked);

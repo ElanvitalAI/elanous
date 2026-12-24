@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48506": {
+      "expect": "green",
+      "greenSince": "SC-1711",
+      "reason": "A successful non-code mission accepts a submitted final reply without an output file."
+    }
+  }
+}

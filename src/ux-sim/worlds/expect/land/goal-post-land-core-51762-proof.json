@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-51762-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-51762",
+      "reason": "The real captain-to-Pod path returns the executed slice and receipt, while the old echo produces neither."
+    }
+  }
+}

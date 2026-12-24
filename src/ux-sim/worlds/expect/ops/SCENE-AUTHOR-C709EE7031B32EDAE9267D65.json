@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SCENE-AUTHOR-C709EE7031B32EDAE9267D65": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Proof runs the steward restart and fleet recovery retry through their real entry points."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-DE710F047F352A5FC7C5-PROOF": {
+      "expect": "green",
+      "reason": "The original main test fails for its stale expectation and the updated unfinished salvage test passes.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

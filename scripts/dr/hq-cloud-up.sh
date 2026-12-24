@@ -34,7 +34,11 @@ gssh(){ G compute ssh "$NAME" --zone "$ZONE" --tunnel-through-iap --quiet --comm
 T0=$(date +%s)
 if [ "$IMAGE" = latest ]; then IMG=$(G compute images describe-from-family $FAMILY --format='value(name)' 2>/dev/null); else IMG=$IMAGE; fi
 [ -n "$IMG" ] || { IMG=none; json none false 0 "no image (credential or empty family)"; exit 3; }
-STATE=$(G compute instances describe $NAME --zone $ZONE --format='value(status)' 2>/dev/null)
+STATE=$(G compute instances describe "$NAME" --zone "$ZONE" --format='value(status)' 2>&1); STATE_RC=$?
+if [ "$PROV:$REPL:$ROLE" = 1:1:hq ] && [ "$STATE_RC" != 0 ]; then
+  if [[ "$STATE" == *"projects/$PROJECT/zones/$ZONE/instances/$NAME' was not found"* ]]; then STATE=''; else json pending false 0 "standby describe failed"; exit 1; fi
+fi
+[ "$STATE_RC" = 0 ] || STATE=''
 if [ $DRY = 1 ]; then echo "DRY: state=${STATE:-absent} provision=$PROV replace=$REPL image=$IMG machine=$MT disk=$DT ${DS}GB"; json hq-cloud false 0 dry-run; exit 0; fi
 if [ "$STATE" = RUNNING ] && [ $PROV = 1 ]; then json hq-cloud false 0 "refuse: $NAME is RUNNING (maybe the live HQ) — never replaced while running"; exit 5; fi
 [ -s "$STARTUP" ] || { json hq-cloud false 0 "startup-script missing ($STARTUP)"; exit 1; }
@@ -44,13 +48,15 @@ PREP=$DR/tools/hq-cloud-host-prep.sh
 boot_disk(){ G compute instances describe "$TARGET" --zone "$ZONE" --format='value(disks[0].source.basename())'; }
 if [ "$PROV:$REPL:$ROLE" = 1:1:hq ]; then
   [ -x "$JOIN" ] && [ -x "$PREP" ] || { json pending false 0 "warm join or host preparation unavailable"; exit 1; }
-  [ "$STATE" = TERMINATED ] || { json pending false 0 "cannot verify stopped standby"; exit 1; }
-  OLD=$(boot_disk) && [ -n "$OLD" ] || { json pending false 0 "cannot identify standby disk"; exit 1; }
-  [ "$(G compute instances describe "$TARGET" --zone "$ZONE" --format='value(serviceAccounts[0].email)')" = "$VMSA" ] ||
-    { json pending false 0 "standby restore identity mismatch"; exit 1; }
-  NAME=$TARGET-stage-$(date +%s)-$$
-  STATE=''
-  ROLE=stage
+  if [ -n "$STATE" ]; then
+    [ "$STATE" = TERMINATED ] || { json pending false 0 "cannot verify stopped standby"; exit 1; }
+    OLD=$(boot_disk) && [ -n "$OLD" ] || { json pending false 0 "cannot identify standby disk"; exit 1; }
+    [ "$(G compute instances describe "$TARGET" --zone "$ZONE" --format='value(serviceAccounts[0].email)')" = "$VMSA" ] ||
+      { json pending false 0 "standby restore identity mismatch"; exit 1; }
+    NAME=$TARGET-stage-$(date +%s)-$$
+    STATE=''
+    ROLE=stage
+  fi
 elif [ -n "$STATE" ] && [ "$PROV:$REPL:$ROLE" = 1:1:worker ]; then
   G compute instances delete "$NAME" --zone "$ZONE" --delete-disks=all --quiet >/dev/null || exit 1
   STATE=''
@@ -98,7 +104,7 @@ if [ $PROV = 1 ]; then
   [ -n "$ELNV" ] || bad $BOOT "provision: eln missing — failed VM deleted"
   # a warm standby that cannot rejoin the tailnet and pull a decision is no standby (the unattended move would fail at boot)
   [ "$TN" = hq-cloud ] || bad $BOOT "provision: tailnet $TN — failed VM deleted"
-  if [ "$NAME" != "$TARGET" ]; then
+  if [ "$NAME" != "$TARGET" ] || [ "$PROV:$REPL:$ROLE" = 1:1:hq ]; then
     # The host hook installs the arbiter key. Never relay its output (may contain lease data).
     "$PREP" "$NAME" >/dev/null 2>&1 && ready=$("$PREP" "$NAME" --check 2>/dev/null) &&
       grep -Eq '^ready([[:space:]]|$)' <<<"$ready" || bad "$BOOT" "warm host preparation failed"
@@ -109,7 +115,7 @@ if [ $PROV = 1 ]; then
   G compute instances stop $NAME --zone $ZONE --quiet >/dev/null || bad $BOOT "provision: stop failed"
   # --final-machine: provision small (fits today's vCPU quota), then resize while STOPPED — a stopped VM holds no vCPU quota;
   # the quota is checked again at start (promotion) — 12-13 regional quota 100 < 208.
-  if [ -n "$FINAL" ]; then G compute instances set-machine-type $NAME --zone $ZONE --machine-type $FINAL --quiet >/dev/null || { json hq-cloud false $BOOT "provision: resize to $FINAL failed"; exit 1; }; MT=$FINAL; fi
+  if [ -n "$FINAL" ] && [ "$NAME" = "$TARGET" ]; then G compute instances set-machine-type "$NAME" --zone "$ZONE" --machine-type "$FINAL" --quiet >/dev/null || { json hq-cloud false "$BOOT" "provision: resize to $FINAL failed"; exit 1; }; MT=$FINAL; fi
   if [ "$NAME" != "$TARGET" ]; then
     NEW=$NAME
     G compute instances delete "$NEW" --zone "$ZONE" --keep-disks=boot --quiet >/dev/null || { json stopped false "$BOOT" "candidate release failed"; exit 1; }
@@ -118,6 +124,11 @@ if [ $PROV = 1 ]; then
     [ "$(G compute disks describe "$NEW" --zone "$ZONE" --format='value(sourceImage.basename())')" = "$IMG" ] || discard "candidate image mismatch"
     [ "$(G compute instances describe "$NAME" --zone "$ZONE" --format='value(status)')" = TERMINATED ] &&
       [ "$(boot_disk)" = "$OLD" ] || discard "standby changed during preparation"
+    if [ -n "$FINAL" ]; then
+      G compute instances set-machine-type "$NAME" --zone "$ZONE" --machine-type "$FINAL" --quiet >/dev/null || discard "standby resize failed"
+      [ "$(G compute instances describe "$NAME" --zone "$ZONE" --format='value(machineType.basename())')" = "$FINAL" ] || discard "standby resize verification failed"
+      MT=$FINAL
+    fi
     G compute instances add-metadata "$NAME" --zone "$ZONE" --metadata "elanous-role=hq-cloud-hq,elanous-user=$U,elanous-hq-dir=$HQD" --metadata-from-file "startup-script=$STARTUP" --quiet >/dev/null || discard "startup metadata update failed"
     G compute instances detach-disk "$NAME" --disk="$OLD" --zone "$ZONE" --quiet >/dev/null || discard "standby detach failed"
     attach(){ G compute instances attach-disk "$NAME" --disk="$1" --boot --zone "$ZONE" --quiet >/dev/null; }

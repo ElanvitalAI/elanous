@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-PANEL-KINDS-ONE-POLICY": { "expect": "green", "reason": "App and canvas attach graphics to the inward-facing side walls at measured size; policy geometry, localized choices, and a saved left weave are checked independently.", "greenSince": "2026-12-15" }
+  }
+}

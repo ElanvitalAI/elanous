@@ -36,6 +36,10 @@ export interface DesktopRailEntry extends DesktopMenuEntry {
   readonly disabled?: boolean;
   /** An older destination kept inside a top rail item (its id) — listed under it, never its own rail row. */
   readonly inside?: string;
+  /** CHAT-OPENS-EVERY-SCREEN — a hidden screen a person can still open by asking in the chat. */
+  readonly byWords?: boolean;
+  /** CLOSE-ASKS-WHEN-UNSURE — who reports an edit that is not saved: the text watch every screen has, or the screen itself too. */
+  readonly edits?: 'text' | 'own';
 }
 export interface DesktopAppMenuEntry extends DesktopMenuEntry {
   readonly route: `/${string}`;
@@ -126,6 +130,8 @@ export function parseDesktopMenuTree(raw: unknown): DesktopMenuTree {
       ...(doc.emoji !== undefined ? { emoji: text(doc.emoji, `${field}.emoji`) } : {}),
       ...(doc.disabled !== undefined ? { disabled: typeof doc.disabled === 'boolean' ? doc.disabled : fail(`${field}.disabled`, 'must be true or false') } : {}),
       ...(doc.inside !== undefined ? { inside: text(doc.inside, `${field}.inside`) } : {}),
+      ...(doc.by_words !== undefined ? { byWords: typeof doc.by_words === 'boolean' ? doc.by_words : fail(`${field}.by_words`, 'must be true or false') } : {}),
+      ...(doc.edits !== undefined ? { edits: doc.edits === 'text' || doc.edits === 'own' ? doc.edits as 'text' | 'own' : fail(`${field}.edits`, 'must be text or own') } : {}),
     };
   }), 'rail');
   for (const item of rail) {

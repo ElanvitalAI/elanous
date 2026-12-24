@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/AWS-SPOT-DISK-ONE-SIZE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The launch script asks AWS for one root disk of the policy size on amd64 and arm64, deleted with the machine; an offer's own size wins and GCP offers are unchanged."
+    }
+  }
+}

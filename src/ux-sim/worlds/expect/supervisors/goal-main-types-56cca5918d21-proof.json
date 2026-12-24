@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-56CCA5918D21-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Existing type-repair shapes and isolated product paths are checked; compiler diagnostics remain for parent pregate."
+    }
+  }
+}

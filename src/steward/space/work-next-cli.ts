@@ -34,12 +34,29 @@ import { authorOfBranch } from './model.js';
 import { liveBusyOf } from '../../kit/cell-busy/live.js';
 import { claimRecheck } from '../../kit/work-pull/claim-recheck-live.js';
 import { pullLedgerPath } from './sources.js';
-import { appendJsonl, type BoardCell, type WorkNextDeps } from './work-next.js';
+import { type BoardCell, type WorkNextDeps } from './work-next.js';
+import { appendDatedLedger } from '../../kit/audit-ledger/dated.js';
 import { onHandWorkEnded, pullRowEvents, workEventFact } from '../../fed-state/work-event.js';
 import { cellBlocksPath, readCellBlockRows, workBlock, type CellBlockRow } from './cell-block.js';
 import { closeCellBlock, withCellBlockLedger } from '../../kit/work-pull/block-close.js';
 import { unverifiedPathConflict } from '../../kit/work-pull/stale-pr-facts.js';
 import { defaultMsgStorePath, openMsgStore, openMsgStoreReadOnly } from '../../msg/msg-store.js';
+import { localHandModel } from '../../kit/work-pull/hand-model.js';
+import { llmActivePool } from '../../kit/resource-facts/llm-pack.js';
+import { activePoolModelAllowed } from '../../kit/resource-facts/llm-active-pool.js';
+import { panesCachePath, readPanesCache } from '../../kit/work-pull/panes-cache.js';
+import { PANES_CACHE_DEFAULT } from '../../kit/work-pull/policy.js';
+
+function paneModel(seat: string, maxStaleMs: number): string | null {
+  const hit = readPanesCache(panesCachePath(), Date.now());
+  if (!hit || hit.ageMs > maxStaleMs) return null;
+  const panes = (hit.body as { panes?: unknown }).panes;
+  if (!Array.isArray(panes)) return null;
+  const rows = panes.filter((p) => typeof p?.seat === 'string' && p.seat.trim().toUpperCase() === seat);
+  if (!rows.length) return null;
+  const models = rows.map((p) => typeof p.model === 'string' ? p.model.trim() : '');
+  return models[0] && models.every((m) => m === models[0]) ? models[0] : null;
+}
 
 // HAND-MODEL-MIX — every claim door sets the hand model (seat/model-by-difficulty claimModelDirective · read at call time).
 const claimModelDirective = (...a: Parameters<typeof import('../../seat/model-by-difficulty.js').claimModelDirective>) =>
@@ -180,6 +197,11 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
   const working: WorkingVersion | null = opts.version ? null : ctx.working();
   const version = opts.version ?? working!.version;
   const { ladder, roles, pull } = ctx;
+  const handPool = ctx.handPool;
+  const namedModel = handPool?.model || null;
+  const model = handPool ? namedModel ?? paneModel(seat, (pull.policy.panesCache ?? PANES_CACHE_DEFAULT).maxStaleMs) : null;
+  const modelSource = model ? (namedModel ? 'hand' : 'pane') : undefined;
+  const activePool = handPool ? llmActivePool() : null;
   const boardCells = (): readonly BoardCell[] => ctx.cells(version);
   const laneMap = (): CellLanes | undefined => ctx.lanes(version);
   // WIP-GUARD-AUTOPARK — the cell's own evidence PR ready ⊕ same-head green receipt (local facts only · cell-wait.ts autoParkOf).
@@ -306,7 +328,8 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
           const { snapshotTargetOf } = require('../../kit/work-pull/autopark-live.js') as typeof import('../../kit/work-pull/autopark-live.js');
           const { resolveGhTarget, liveGhTargetDeps } = require('./sources.js') as typeof import('./sources.js');
           const rows = fileOnly ? (require('../../kit/gh-governor/open-pr-snapshot.js') as typeof import('../../kit/gh-governor/open-pr-snapshot.js'))
-            .readOpenPrSnapshotFile(root, snapshotTargetOf(resolveGhTarget(undefined, liveGhTargetDeps())))?.prs ?? [] : undefined;
+            .readOpenPrSnapshotFile(root, snapshotTargetOf(resolveGhTarget(undefined, liveGhTargetDeps())))?.prs ?? []
+            : ctx.openPrs().length === 0 && ctx.prFacts?.()?.mode === 'fresh' ? [] : undefined;
           const { map } = live.sharedLiveOverlapMap(fileOnly ? `${root}#file` : root, now, policy.shareTtlMs ?? 0, () => live.liveOverlapMap({ stateRoot: root, nowMs: now, policy, fetch: false, gitFree: true, ...(rows ? { openPrs: rows } : {}) }));
           const fmDeps = fm.liveFeatureDeps(rows ? { openPrs: () => rows } : {});
           const ctxCache = new Map<number, import('../../kit/feature-map/index.js').FeatureContext | null>();
@@ -433,15 +456,26 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     record: (row) => {
       // WIP-GUARD-AUTOPARK — one park line per cell ⊕ PR ⊕ head (the marks file dedupes the row every pull would repeat).
       if (row.outcome === 'auto-park' && !markAutoPark(autoParkMarksPath(effectiveInstanceRoot()), { at: String(row.at ?? new Date(now).toISOString()), seat, cell: String(row.cell), pr: Number(row.pr), head12: String(row.head12), wait: String(row.wait), owner: String(row.owner), ...(typeof row.readyAt === 'string' ? { readyAt: row.readyAt } : {}) })) return;
-      appendJsonl(pullLedgerPath(effectiveInstanceRoot()), row);
+      if (model) row = { ...row, handModel: model, handModelSource: modelSource };
+      if (handPool && !model && !handPool.unknownRecorded) {
+        row = { ...row, handModel: 'unknown', event: row.event ?? 'model-unknown', reason: row.reason ?? 'The hand model is unknown, so active_pool allows this pull.' };
+        handPool.unknownRecorded = true;
+      }
+      appendDatedLedger(pullLedgerPath(effectiveInstanceRoot()), `${JSON.stringify(row)}\n`);
       const claimed = row.outcome === 'claimed' && typeof row.cell === 'string' ? row.cell : null;
-      const model = claimed ? claimModelDirective(seat, claimed, boardCells().find((c) => c.id === claimed), { root: effectiveInstanceRoot() })?.model : undefined;
-      pullRowEvents(seat, row, out, { usage: (s) => { const u = liveSeatUsage(s); return model ? { ...(u ?? {}), model } : u; } });
+      const plannedModel = claimed ? claimModelDirective(seat, claimed, boardCells().find((c) => c.id === claimed), { root: effectiveInstanceRoot() })?.model : undefined;
+      pullRowEvents(seat, row, out, { usage: (s) => { const u = liveSeatUsage(s); return plannedModel ? { ...(u ?? {}), model: plannedModel } : u; } });
     },
     // WORK-PULL-REACHES-ROSTER — coordinator authority from the ladder × policy `coordinator_depths` (HQ ⊕ coordinators).
     isCoordinator: (s) => hasCoordinatorAuthority(ladder.depthOf(s), pull.policy),
     // SEAT-AREA-GUARD — seat roles ⊕ areas through the one reader (kit/seat-area · graphs/policies/seat-roles.yaml).
     seatFit: (s, cell) => liveSeatFit()(s, cell),
+    ...(handPool && activePool && model && !activePoolModelAllowed({ model }, activePool) ? {
+      newCellRefusal: (cell: BoardCell) => {
+        try { if (readActiveIncident(opts.stateRoot ?? effectiveInstanceRoot())?.emergencyCells.includes(cell.id)) return null; } catch { /* no known emergency */ }
+        return `Model ${model} cannot take a new cell under hands.yaml active_pool.`;
+      },
+    } : {}),
     // WORK-STIMULUS-PULL — per-(seat, area) skill reinforcement & contract thresholds from seat-roles.yaml.
     ...(() => {
       try {
@@ -476,7 +510,8 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
 export async function runWorkNextCli(opts: { scope?: string; seat?: string; version?: string; json?: boolean; ctx?: WorkNextContext; write?: (line: string) => void }): Promise<number> {
   const out = opts.write ?? console.log;
   const { resolveSeatId } = await import('../../tui/seat-mail-boot.js');
-  const seat = (opts.seat ?? process.env.ELANOUS_TRACK ?? resolveSeatId(process.cwd()) ?? '').trim().toUpperCase();
+  const localSeat = (process.env.ELANOUS_TRACK ?? resolveSeatId(process.cwd()) ?? '').trim().toUpperCase();
+  const seat = (opts.seat ?? localSeat).trim().toUpperCase();
   if (!seat) { console.error('work next: no seat (run from seats/<SEAT>, set ELANOUS_TRACK, or pass --seat)'); return 2; }
   // SUBAGENT-WIP-INVISIBLE — a seat waiting on its own live subagents (this host's registry) continues: exit 4, never a claim.
   const { liveSeatWaitingOn, waitingOnLine } = await import('../../worker/waiting-on-children.js');
@@ -494,7 +529,11 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
     await primePanes(lp().policy.panesCache ?? PANES_CACHE_DEFAULT);
   }
   const pullStartedMs = Date.now();
-  const walkCtx = opts.ctx ?? liveWorkNextContext(pullStartedMs);
+  const forwardedModel = process.env.ELANOUS_REMOTE_HOST ? process.env.ELANOUS_HAND_MODEL : undefined;
+  const model = forwardedModel !== undefined
+    ? forwardedModel.trim() === '-' ? null : forwardedModel.trim() || null
+    : seat === localSeat ? localHandModel() : null;
+  const walkCtx = { ...(opts.ctx ?? liveWorkNextContext(pullStartedMs)), handPool: { model, unknownRecorded: false } };
   const result = liveWorkNext(seat, { ...(opts.version ? { version: opts.version } : {}), ...(opts.scope ? { scope: opts.scope } : {}), ctx: walkCtx });
   // HAND-TAB-ONE-CONTRACT ⓒ — a claim's `claimed` event is written by the pull row (liveWorkNextDeps record · every door);
   // empty / continue stay pull outcomes here.

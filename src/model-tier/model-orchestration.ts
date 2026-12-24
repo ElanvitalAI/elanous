@@ -125,7 +125,7 @@ export function createModelOrchestrationCore(modules: CoreModules = {}): ModelOr
       let accountSelector: AccountSelector = selector;
       if (windowAware) {
         // MembershipReader(함수)·MembershipResolver(객체) 양쪽 정규화(r12d — TS2322 수리)
-        const windowGrant = authorizeRouterFeature('router.subscription_window_aware', { currentTier: typeof modules.membership === 'function' ? modules.membership : envMembershipResolver().currentTier });
+        const windowGrant = authorizeRouterFeature('router.subscription_window_aware', typeof modules.membership === 'function' ? { currentTier: modules.membership } : envMembershipResolver());
         if (!windowGrant.allowed) {
           reason.push(`${input.accounts?.routerMix ? 'router-mix' : 'window-aware'}:denied:router.subscription_window_aware:${windowGrant.reason}`);
           accountSelector = ACTIVE_ACCOUNT_SELECTOR;

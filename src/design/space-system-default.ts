@@ -22,6 +22,14 @@ export function createSpaceSystemDefaults(members: MemberStore, db: Database, sy
       const row = db.query('SELECT system_id FROM space_design_locks WHERE space_id = ?').get(id) as { system_id: string } | null;
       return row?.system_id ?? null;
     },
+    canLockSpaceSystem(spaceId: string, memberId: string): boolean {
+      const id = authorize(spaceId, memberId, false);
+      return members.listOrgsForMember(memberId).some(row => row.orgId === id && row.leftAt === null && row.role === 'org-admin');
+    },
+    unlockSpaceSystem(spaceId: string, actorId: string): void {
+      const id = authorize(spaceId, actorId, true);
+      db.query('DELETE FROM space_design_locks WHERE space_id = ?').run(id);
+    },
     lockSpaceSystem(spaceId: string, systemId: string, actorId: string): void {
       const id = authorize(spaceId, actorId, true);
       if (!/^[a-z0-9-]+$/.test(systemId) || !systemExists(systemId)) throw new Error('Design system not found');
@@ -48,4 +56,10 @@ export function resolveSpaceSystemDefault(spaceId: string, memberId: string): st
 }
 export function lockSpaceSystem(spaceId: string, systemId: string, actorId: string): void {
   withLiveStore(store => store.lockSpaceSystem(spaceId, systemId, actorId));
+}
+export function unlockSpaceSystem(spaceId: string, actorId: string): void {
+  withLiveStore(store => store.unlockSpaceSystem(spaceId, actorId));
+}
+export function canLockSpaceSystem(spaceId: string, memberId: string): boolean {
+  return withLiveStore(store => store.canLockSpaceSystem(spaceId, memberId));
 }

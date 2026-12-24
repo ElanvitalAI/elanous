@@ -9,7 +9,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ChecklistItem } from '../release-loop/checklist.js';
-import { bindsCell, ownEvidenceCite, prCellBinding, type BindingBasis, type CellTrail, type OwnAuthorRole, type OwnCell, type OwnEvidencePolicy, type PrCellBinding } from './cell-link.js';
+import { bindsCell, boardIds, ownEvidenceCite, prCellBinding, type BindingBasis, type BoardIds, type CellTrail, type OwnAuthorRole, type OwnCell, type OwnEvidencePolicy, type PrCellBinding } from './cell-link.js';
 
 export { PR_BINDING_FALLBACK, PR_BINDING_POLICY, loadPrBindingPolicy, parsePrBindingPolicy, prBindingPolicyPath, type PrBindingPolicy } from './pr-binding-policy.js';
 import { PR_BINDING_POLICY, type PrBindingPolicy } from './pr-binding-policy.js';
@@ -29,20 +29,40 @@ export interface BindingContext {
   readonly policy?: PrBindingPolicy;
 }
 
+/** BOARD-READ-ONCE: the board as {@link bindingOf} asks for it, worked out once per list of cells (it was every cell again for every PR).
+ *  By the list, not the context: the judge-butler builds a context for each PR around the one list it read. */
+interface BoardIndex { readonly size: number; readonly board: BoardIds;
+  /** A whole run of digits in the evidence → its cells, in board order. {@link ownEvidenceCite} only ever cites a whole run. */
+  readonly cites: ReadonlyMap<string, BindingContext['cells'][number][]>; readonly sources: ReadonlyMap<string, string[]> }
+const indexes = new WeakMap<BindingContext['cells'], BoardIndex>();
+function indexOf(cells: BindingContext['cells']): BoardIndex {
+  const kept = indexes.get(cells);
+  if (kept?.size === cells.length) return kept;
+  const cites = new Map<string, BindingContext['cells'][number][]>(); const sources = new Map<string, string[]>();
+  const push = <T>(m: Map<string, T[]>, k: string, v: T): void => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); };
+  for (const c of cells) {
+    for (const n of new Set((c.evidence ?? '').match(/\d+/gu) ?? [])) push(cites, n, c);
+    if (c.source) push(sources, c.source, c.id);
+  }
+  const made: BoardIndex = { size: cells.length, board: boardIds(cells), cites, sources };
+  indexes.set(cells, made);
+  return made;
+}
+
 /** The PR's binding to the release's cells, or null when its body was not read yet. Pure (over the context). */
 export function bindingOf(pr: number, meta: PrMetaIn | null | undefined, ctx: BindingContext): PrCellBinding | null {
   if (!meta || meta.body === undefined) return null;
   const policy = ctx.policy ?? PR_BINDING_POLICY;
+  const index = indexOf(ctx.cells);
   const evidence: string[] = [];
   if (policy.bases.includes('own-evidence') && ctx.trail) {
-    for (const c of ctx.cells) {
-      if (!(c.evidence ?? '').includes(String(pr))) continue;
+    for (const c of index.cites.get(String(pr)) ?? []) {
       const v = ownEvidenceCite(c, pr, ctx.trail(c.id), policy.ownEvidence);
       if (v.kind === 'cites') evidence.push(c.id);
     }
   }
   return prCellBinding({ title: meta.title ?? '', body: meta.body, headRef: meta.headRef ?? null }, ctx.cells,
-    [...(ctx.pipeline?.(pr) ?? []), ...ctx.cells.filter(c => c.source === `PR #${pr}`).map(c => c.id)], evidence);
+    [...(ctx.pipeline?.(pr) ?? []), ...(index.sources.get(`PR #${pr}`) ?? [])], evidence, index.board);
 }
 
 export interface BoundPrs { readonly bound: number[]; readonly notMine: string[] }

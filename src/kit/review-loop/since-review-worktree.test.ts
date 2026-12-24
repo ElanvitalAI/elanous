@@ -43,6 +43,8 @@ function worktree(): string {
  *  runs for real in the worktree, the delta diff is answered locally, the PR metadata can miss after compare. */
 function deps(o: { wt: string; missAnchors: number; missHeadsAfterCompare?: number; compare?: 'ahead' | 'diverged' | 'fail'; anchorsAnswer?: string; anchorsAnswerTimes?: number }) {
   const h = harness({ review: { verdict: 'pass', reviewed: true, mustFix: [], shouldFix: [], requirements: ['DELTA-FINDING 1: FIXED'] } });
+  // Fixture heads do not exist in the worktree; scope measurement must not fetch the synthetic remote.
+  h.deps.reviewGitRun = () => ({ status: 1, stdout: '', stderr: 'fixture commits unavailable' });
   const base = h.deps.gh;
   const seen = { anchors: 0, compare: [] as string[], originCalls: 0, headReads: 0, prDiff: 0 };
   let anchorMisses = o.missAnchors;
@@ -85,6 +87,8 @@ function deps(o: { wt: string; missAnchors: number; missHeadsAfterCompare?: numb
     return { status: 1, stdout: '', stderr: 'not in this fixture' };
   };
   h.deps.git = realGit;
+  // The separate identity/round Git seam must not fetch the fixture's fictitious GitHub origin.
+  h.deps.reviewGitRun = () => ({ status: 1, stdout: '', stderr: 'not in this fixture' });
   h.deps.reviewRepositoryPath = o.wt;
   return { h, seen };
 }
@@ -164,12 +168,13 @@ test('a compare that does not answer is not «not an ancestor»: refused as comp
 test('E1: a saved review whose head is not an ancestor → a full review with a one-line reason (not refused · not the old round)', async () => {
   savedBaseline();
   const wt = worktree();
-  const { h } = deps({ wt, missAnchors: 0, compare: 'diverged' });
+  const { h, seen } = deps({ wt, missAnchors: 0, compare: 'diverged' });
   const outcome = await runSelfReviewCliCommand([PR], { ...OPTS, json: true, sinceReview: 'baseline' }, h.deps);
   expect(outcome.failed).toBe(0);
+  expect(seen.compare[0]).toBe('repos/joosung80/elanous-agent/compare/0123456789abcdef0123456789abcdef01234567...bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
   const reason = h.out.filter((l) => l.includes('saved-review-head-not-ancestor'));
   expect(reason).toHaveLength(1);
-  expect(reason[0]).toMatch(/조상이 아니어서 .* 전체 리뷰로 판정합니다/u);
+  expect(reason[0]).toBe('PR 5502: 저장 head로 비교할 수 없어 전체 리뷰로 전환합니다 (saved-review-head-not-ancestor).');
   expect(outcome.results[0]).not.toMatchObject({ refusal: 'delta-base-invalid' });
   expect(outcome.results[0]).toMatchObject({ reviewed: true, verdict: 'pass' }); // a new verdict — not the saved «fail» reprinted
   expect(outcome.results[0]).not.toMatchObject({ deltaOutcome: 'reused' });

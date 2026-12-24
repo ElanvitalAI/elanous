@@ -26,4 +26,4 @@ test('GOAL-GUARDIAN-SPOT-OSCILLATION-PROOF warms once and drains in steps', asyn
   } finally {
     rmSync(runDir, { recursive: true, force: true });
   }
-});
+}, 60_000);

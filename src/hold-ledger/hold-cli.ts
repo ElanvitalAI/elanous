@@ -13,6 +13,12 @@ const byOf = (deps: HoldCliDeps, by?: string): string => {
   if (!who) throw new Error('who is writing? --by <seat> (or ELANOUS_TRACK · ELANOUS_SEAT · run from seats/<SEAT>)');
   return who;
 };
+/** `--stops signature` → the mark · absent → the HOLD stops everything. */
+const stopsOf = (raw?: string): { stops?: 'signature' } => {
+  if (raw === undefined) return {};
+  if (raw.trim() !== 'signature') throw new Error(`--stops takes «signature» (got ${raw})`);
+  return { stops: 'signature' };
+};
 const cellsOf = (raw?: string): string[] | undefined => (raw === undefined ? undefined : raw.split(',').map(c => c.trim()).filter(Boolean));
 
 function act(deps: HoldCliDeps, fn: () => void): void {
@@ -23,17 +29,18 @@ export function registerHoldCommands(program: Command, deps: HoldCliDeps = {}): 
   const print = (line: string) => (deps.print ?? console.log)(line);
   const now = () => (deps.now ? deps.now() : new Date());
   const hold = program.command('hold').description('HOLD ledger — a HOLD is an object {id · owner · cells · reason · expiry · unlock}; unregistered HOLDs surface to OP after 30 min');
-  hold.command('add').description('Register a HOLD (default expiry 2h · wildcard * capped at 2h · max 24h)')
+  hold.command('add').description('Register a HOLD (default expiry 2h · wildcard * capped at 2h · max 24h). Unlock also accepts merged:#N or green:CELL.')
     .requiredOption('--cells <csv>', 'scope: cell ids (A,B) — or * for everything the owner leads')
     .requiredOption('--reason <text>', 'why')
-    .requiredOption('--unlock <cond>', 'what lifts it: merged:#N · green:CELL · or one line')
+    .requiredOption('--unlock <cond>', 'stamped: free cells when all rows have fresh sealed records')
     .option('--owner <seat>', 'HOLD owner (default: --by)').option('--expires <dur>', '30m · 2h · 1d', '2h')
     .option('--from-msg <id>', 'the mail that first said it (registers a broadcast HOLD)').option('--by <seat>', 'writer (default ELANOUS_TRACK)').option('--json')
     .option('--policy <row>', 'the policy row (file#key) a loop agent adds it under (JUDGE-BUTLER-RIGHTS · named cells only)')
-    .action((o: { cells: string; reason: string; unlock: string; owner?: string; expires: string; fromMsg?: string; by?: string; json?: boolean; policy?: string }) => act(deps, () => {
+    .option('--stops <what>', 'signature = only the green signature waits; assignment and hand recovery go on')
+    .action((o: { cells: string; reason: string; unlock: string; owner?: string; expires: string; fromMsg?: string; by?: string; json?: boolean; policy?: string; stops?: string }) => act(deps, () => {
       const by = byOf(deps, o.by);
       const h = addHold(stateRootOf(deps), { owner: o.owner ?? by, cells: cellsOf(o.cells)!, reason: o.reason, unlock: o.unlock, ttlMs: parseTtl(o.expires),
-        ...(o.fromMsg ? { sourceMsg: Number(o.fromMsg) } : {}), ...(o.policy ? { policy: o.policy } : {}), by }, { now: now(), ...(deps.fact ? { fact: deps.fact } : {}) });
+        ...(o.fromMsg ? { sourceMsg: Number(o.fromMsg) } : {}), ...(o.policy ? { policy: o.policy } : {}), ...stopsOf(o.stops), by }, { now: now(), ...(deps.fact ? { fact: deps.fact } : {}) });
       print(o.json ? JSON.stringify(h) : `added ${renderHold(h, now())}`);
     }));
   hold.command('ls').description('Active HOLDs (or --all) · --cell X = the HOLDs covering X')
@@ -47,10 +54,10 @@ export function registerHoldCommands(program: Command, deps: HoldCliDeps = {}): 
       for (const h of rows) print(renderHold(h, t));
     }));
   hold.command('narrow <id>').description('Narrow scope and/or expiry (owner · JUD · OP only — never widens)')
-    .option('--cells <csv>').option('--expires <dur>').option('--reason <text>').option('--by <seat>').option('--json')
-    .action((id: string, o: { cells?: string; expires?: string; reason?: string; by?: string; json?: boolean }) => act(deps, () => {
+    .option('--cells <csv>').option('--expires <dur>').option('--stops <what>', 'signature = only the green signature waits').option('--reason <text>').option('--by <seat>').option('--json')
+    .action((id: string, o: { cells?: string; expires?: string; stops?: string; reason?: string; by?: string; json?: boolean }) => act(deps, () => {
       const h = narrowHold(stateRootOf(deps), id, { ...(o.cells ? { cells: cellsOf(o.cells) } : {}), ...(o.expires ? { ttlMs: parseTtl(o.expires) } : {}),
-        ...(o.reason ? { reason: o.reason } : {}), by: byOf(deps, o.by) }, { now: now(), ...(deps.fact ? { fact: deps.fact } : {}) });
+        ...stopsOf(o.stops), ...(o.reason ? { reason: o.reason } : {}), by: byOf(deps, o.by) }, { now: now(), ...(deps.fact ? { fact: deps.fact } : {}) });
       print(o.json ? JSON.stringify(h) : `narrowed ${renderHold(h, now())}`);
     }));
   hold.command('lift <id>').description('Lift a HOLD (owner · JUD · OP)').requiredOption('--reason <text>').option('--by <seat>').option('--json')

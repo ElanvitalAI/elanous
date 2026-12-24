@@ -3,6 +3,7 @@
 // row) · read the history · roll back · import a dropped file. The editor keeps one `V2Session` = the version it started
 // from, so every apply sends the right base (a stale base is refused by the daemon, never overwritten).
 // Pure: no React, no window — the client is passed in.
+import { workflowText } from '../../../../../src/ui/workflow-brand';
 import { parse as parseYaml } from 'yaml';
 import type { GraphImportDropResponse, GraphV2ApplyResponse, GraphV2Client, GraphV2HistoryRow } from '../../../../../src/nexus/api/graphs-v2-wire';
 
@@ -133,14 +134,14 @@ export function canSaveDraft(state: { selectedName: string | null; creatingNew: 
  *  session. Base = the stored version when the graph already exists (so [적용] is a diff against it), else the draft
  *  itself (first version · the same rule as an imported file). Nothing is applied here. */
 export async function openChatDraft(
-  client: GraphV2Client & { getGraphAuthorDraft?(draftId: string): Promise<{ draftId: string; request: string; draftYaml: string }> },
+  client: GraphV2Client & { getGraphAuthorDraft?(draftId: string): Promise<{ draftId: string; request: string; draftYaml: string; screenRun?: unknown }> },
   draftId: string,
-): Promise<{ draftYaml: string; request: string; session: V2Session | null } | null> {
+): Promise<{ draftYaml: string; request: string; session: V2Session | null; screenRun?: true } | null> {
   if (!client.getGraphAuthorDraft) return null;
   const draft = await client.getGraphAuthorDraft(draftId);
   const id = v2GraphIdOf(draft.draftYaml);
   const stored = id ? await openV2(client, id) : null;
-  return { draftYaml: draft.draftYaml, request: draft.request, session: stored ?? (id ? { id, baseYaml: draft.draftYaml, hash: null } : null) };
+  return { draftYaml: draft.draftYaml, request: draft.request, ...(draft.screenRun ? { screenRun: true as const } : {}), session: stored ?? (id ? { id, baseYaml: draft.draftYaml, hash: null } : null) };
 }
 
 /**
@@ -149,4 +150,37 @@ export async function openChatDraft(
  */
 export function afterFreezeApplied(state: { draftYaml: string; session: V2Session | null }): 'reopen' | 'keep-draft' {
   return state.session && state.draftYaml !== state.session.baseYaml ? 'keep-draft' : 'reopen';
+}
+
+export type V2Issue = { check: string; path: string; message: string };
+
+const stepAt = (issue: V2Issue) => /(?:^|[./])nodes(?:\[|\/)(\d+)/.exec(issue.path);
+
+/** A check's finding in the person's words: the step is named by its id in the draft, never by its place in the file. */
+export function plainV2Issue(issue: V2Issue, draftYaml: string, locale?: string): string {
+  const at = stepAt(issue);
+  // The checker writes some findings in Korean only: on another language's screen the step is named instead.
+  if (issue.check !== 'owner-words' && !(at && !(locale ?? '').startsWith('ko') && /\p{Script=Hangul}/u.test(issue.message))) return issue.message;
+  if (!at) return workflowText('workflow.save.part', locale, { part: issue.path.replace(/^weave\./, '') });
+  let step: unknown;
+  try { step = (parseYaml(draftYaml) as { nodes?: Array<{ id?: unknown }> } | null)?.nodes?.[Number(at[1])]?.id; } catch { step = undefined; }
+  return workflowText(issue.check === 'owner-words' ? 'workflow.save.step' : 'workflow.save.look', locale, { step: typeof step === 'string' && step ? step : String(Number(at[1]) + 1) });
+}
+
+/** Why a save did not happen, without the request's address, status or JSON. */
+export function saveRefusal(error: unknown, draftYaml: string, locale?: string): string {
+  const body = (error as { body?: { issues?: unknown; error?: unknown } } | null)?.body;
+  const issues = (Array.isArray(body?.issues) ? body.issues : []) as V2Issue[];
+  // A step that may not be saved at all needs no second line about how it is written.
+  const barred = new Set(issues.filter(issue => issue.check === 'owner-words').map(issue => stepAt(issue)?.[1]).filter(Boolean));
+  if (issues.length) return [...new Set(issues.filter(issue => issue.check === 'owner-words' || !barred.has(stepAt(issue)?.[1])).map(issue => plainV2Issue(issue, draftYaml, locale)))].join('\n');
+  const reason = body?.error === 'stale_base' ? workflowText('workflow.save.changed', locale)
+    : status(error) === undefined && error instanceof Error && !/https?:|[{}<>]/u.test(error.message) ? error.message : workflowText('workflow.save.noAnswer', locale);
+  return workflowText('workflow.save.failed', locale, { reason });
+}
+
+/** Why an undo did not happen, without the request's address, status or JSON. */
+export function undoRefusal(error: unknown, locale?: string): string {
+  const kind = (error as { body?: { error?: unknown } } | null)?.body?.error;
+  return workflowText('workflow.undo.failed', locale, { reason: workflowText(kind === 'version_unknown' || kind === 'row_unknown' ? 'workflow.undo.gone' : 'workflow.undo.noAnswer', locale) });
 }

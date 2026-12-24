@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { linkSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { graphDocument } from '../../graph-v2/graph-document.js';
 import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import type { GraphNodeSpec } from '../../self-implement/graph-yaml.js';
@@ -29,7 +29,7 @@ export function pendingHitlChoices(node: GraphNodeSpec | undefined): Pick<NonNul
 /** Declared HITL option count of the pending node in the run's own graph snapshot (0 when unknown). */
 export function snapshotHitlOptionCount(state: GraphRunState): number {
   let raw: unknown;
-  try { raw = parseYaml(readFileSync(join(`${state.statePath}.graph`, 'graph.yaml'), 'utf8')); }
+  try { raw = graphDocument(readFileSync(join(`${state.statePath}.graph`, 'graph.yaml'), 'utf8'), state.graphPath ?? ''); }
   catch { return 0; }
   const nodes = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>).nodes : undefined;
   const node = Array.isArray(nodes) ? nodes.find((candidate: unknown) => candidate && typeof candidate === 'object'

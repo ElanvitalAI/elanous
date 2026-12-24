@@ -144,12 +144,14 @@ describe('SIM graph trigger registry', () => {
     at('2026-11-25T10:06:00Z'); await tickTriggers(db, deps());
     expect(cases()[0]?.closed_at).toBe('2026-11-25T10:05:00.000Z');
   });
-  test('consecutive exception cards retain the first failure and reset after a verified success', async () => {
+  test('one cause writes one exception letter, and a failure after a verified success writes a new one', async () => {
     registerTrigger(db, bulletin({ maxAttempts: 1, legacy: undefined }));
     runOutcome = () => 'failed';
     at('2026-11-25T09:05:00Z'); await tickTriggers(db, deps());
     at('2026-11-25T09:35:00Z'); await tickTriggers(db, deps());
-    expect(cards[1]?.body).toContain('Consecutive exceptions: 2, first recorded: 2026-11-25T09:05:00.000Z');
+    // The same cause again: no second letter, its count and first time stay readable in the registry.
+    expect(cards.filter(card => card.body.startsWith('[graph-trigger exception]'))).toHaveLength(1);
+    expect(listFires(db, 'sim-bulletin').map(fire => fire.status)).toEqual(['exception', 'exception']);
     runOutcome = () => 'done'; onRun = () => touchGoal(clock.toISOString());
     at('2026-11-25T10:05:00Z'); await tickTriggers(db, deps());
     at('2026-11-25T10:06:00Z'); await tickTriggers(db, deps());

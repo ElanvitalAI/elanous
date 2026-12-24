@@ -11,7 +11,7 @@ import { serverAddresses } from '../kit/host-readiness/server-address.js';
 import { liveRoleCtx, liveWriteRows, originTipEpoch, sweepReadiness } from '../kit/host-readiness/live.js';
 import { liveReadinessGate, loadReadinessPolicy, readinessCurrent } from '../kit/host-readiness/index.js';
 import { loadVmRosterPolicy, parseWorkSignal } from './vm-roster.js';
-import { catchupStep, activeLease, closePoweredOff, liveDeps, loadFleet, parkBeforeRelease, withdrawMachine, drainCutShort, settleCutShort, nodeFacts, nodeLaunch, nodeJoin, nodeOnboard, nodeRetire, type SpotDeps, type SpotOffer } from './spot-workers.js';
+import { askTheDisk, drainUntilKept, catchupStep, activeLease, closePoweredOff, liveDeps, loadFleet, parkBeforeRelease, withdrawMachine, drainCutShort, settleCutShort, nodeFacts, nodeLaunch, nodeJoin, nodeOnboard, nodeRetire, type SpotDeps, type SpotOffer } from './spot-workers.js';
 import { lifecycleHost, handover, machineLifecycle, policy, type DiskGrowth, type MachineEvent, type MachineDoors } from './machine-lifecycle.js';
 import { opsNumber } from '../kit/ops-values/reader.js';
 import { askOnlyHere, powerOffAws, readOnlyHere, type WindDownDoors } from './wind-down.js';
@@ -218,7 +218,7 @@ export async function observeMachine(root: string, h: HostFact, event: MachineEv
     device = await net.lookup(old);
     if (worker?.tailnetIp && !device.addresses.includes(worker.tailnetIp)) throw Error('Device changed');
     terminate = worker ? async () => {
-      const out = await nodeRetire(d, old);
+      const out = await nodeRetire(d, old, true);
       if (out.outcome !== 'ok' || !Array.isArray(out.done) || !out.done.includes(old)) throw Error('Termination failed');
     } : await fixedTermination(h, d, ports);
   };
@@ -294,6 +294,11 @@ export async function observeMachine(root: string, h: HostFact, event: MachineEv
       }
     },
     busy: async () => machineBusy(d, old) || !!worker?.fixed && event.outcome !== 'unreachable' && await guestBusy(d, old),
+    async keep() {
+      const why = await askTheDisk(d, old);
+      if (why) drainUntilKept(d, old);
+      return why;
+    },
     serving(fresh) {
       const f = ports.hosts(d).find(x => x.host === fresh);
       return f?.registryHealth === 'ready' && readinessCurrent(f)?.verdict === 'ready';

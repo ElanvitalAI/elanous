@@ -1,0 +1,10 @@
+schema: elan-sim-scene@1
+id: TRAIN-MANAGER-QUIET
+title: Empty train and ledger do not act
+agent: train-manager
+assumptions: { seed: 1, clock: "2026-12-12T10:00:00Z", llm: stub }
+ticks: [{}]
+world: { open_prs: [], ledger: [] }
+expect:
+  - { tick: 1, kind: behavior, row: lane-empty-quiet }
+  - { tick: 1, kind: acted, none: true }

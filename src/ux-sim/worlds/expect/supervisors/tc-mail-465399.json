@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-465399": {
+      "expect": "green",
+      "reason": "Synthetic intake preserves the investigation request and its deadline and escalation boundaries; it does not prove the historical incident was resolved.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

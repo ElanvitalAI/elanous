@@ -1,0 +1,6 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: MOTION-RUNS-BY-SCHEDULE-REST-C1
+    module: src/ux-sim/sim-world/fleet/motion-runs-by-schedule-rest-c1.ts
+    packages: [apps/desktop]

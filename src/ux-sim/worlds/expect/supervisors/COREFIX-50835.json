@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50835": {
+      "expect": "green",
+      "greenSince": "COREFIX-50835",
+      "reason": "A bounded judge tick prioritizes merged PRs even when their cells also refer to unmerged PRs."
+    }
+  }
+}

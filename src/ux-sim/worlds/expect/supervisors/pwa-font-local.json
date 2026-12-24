@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PWA-FONT-LOCAL": {
+      "expect": "green",
+      "reason": "The PWA's real offline build publishes fonts and their licence.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -189,14 +189,23 @@ describe('daemon v2 door — n8n file dropped → import doors → v2 → [적�
         expect(result.badges).toHaveLength(index % 3 === 0 ? 0 : 1);
         expect(JSON.stringify(result)).not.toContain('team slack');
         expect(JSON.stringify(result)).not.toContain('return [];');
-        const seeded = await applyV2Draft(client, session, result.graphYaml!, 'import');
-        expect(seeded.response).toMatchObject({ ok: true, seeded: true });
+        await expect(applyV2Draft(client, session, result.graphYaml!, 'import')).rejects.toThrow('execute requires human approval on every path');
+        const imported = parseYaml(result.graphYaml!) as { entry: string; nodes: unknown[]; edges: unknown[]; terminal: string[] };
+        const entry = imported.entry;
+        imported.entry = 'approve-import';
+        imported.nodes.push({ id: 'approve-import', type: 'hitl', hitl: { options: [
+          { key: 'y', exit: 'approved' }, { key: 'N', exit: 'rejected', default: true },
+        ] } });
+        imported.edges.push({ from: 'approve-import', on: 'outcome', map: { approved: entry, rejected: imported.terminal[0] } });
+        const approvedYaml = stringifyYaml(imported);
+        const seeded = await applyV2Draft(client, session, approvedYaml, 'import');
+        expect(seeded.response).toMatchObject({ ok: true, changed: true });
         // A semantic edit on the imported graph: a new purpose is metadata; widen the unit budget = a real change.
-        const doc = parseYaml(result.graphYaml!) as { nodes: Array<{ budget: { inner_steps: number } }> };
+        const doc = parseYaml(approvedYaml) as { nodes: Array<{ budget: { inner_steps: number } }> };
         doc.nodes[0]!.budget.inner_steps += 1;
         const edited = await applyV2Draft(client, seeded.session, stringifyYaml(doc), 'widen budget');
         expect(edited.response.changed).toBe(true);
-        expect((await historyV2(client, `n8n-weave-${index}`)).map((row) => row.toHash)).toEqual([edited.response.hash]);
+        expect((await historyV2(client, `n8n-weave-${index}`)).map((row) => row.toHash)).toEqual([seeded.response.hash, edited.response.hash]);
         passed += 1;
       }
     }

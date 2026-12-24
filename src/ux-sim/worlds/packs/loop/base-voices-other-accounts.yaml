@@ -1,0 +1,5 @@
+schema: 1
+world: loop
+scenarios:
+  - id: BASE-VOICES-ASK-THE-OTHER-ACCOUNTS
+    module: src/ux-sim/sim-world/loop/base-voices-other-accounts.ts

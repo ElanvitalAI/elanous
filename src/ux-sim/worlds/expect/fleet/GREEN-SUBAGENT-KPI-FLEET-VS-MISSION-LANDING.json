@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-SUBAGENT-KPI-FLEET-VS-MISSION-LANDING": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Real CLI reads temporary Git first-parent landings and harvest provenance."
+    }
+  }
+}

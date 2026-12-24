@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { failures } from '../../../kit/failure-inbox/index.js';
 import { serveMainStatus } from '../../../land-graph/train/main-refresh.js';
-import { checkMainWebBuild, webBuildPath, webBuildVerdict } from '../../../land-graph/train/main-web-build.js';
+import { checkMainWebBuild, DESKTOP_BUILD_SCRIPT, webBuildPath, webBuildVerdict, webScreenBroken } from '../../../land-graph/train/main-web-build.js';
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const close of cleanup.splice(0)) close(); });
@@ -61,4 +62,52 @@ test('the main check that serve runs starts the web build and a red one leaves t
   await built; await stop();
   expect(w.built).toEqual([A]);
   expect(JSON.parse(readFileSync(webBuildPath(w.root), 'utf8'))).toMatchObject({ commit: A, ok: false });
+});
+
+// MAIN-DESKTOP-BUILD-CHECK: on 12-24 a dependency was missing from the desktop program and main could not build it; nothing said so.
+test('serve builds the desktop program too: red opens its own failure with a P0 goal, and the rail still installs', async () => {
+  const w = world(['src/a.ts'], 0); w.advance(5000);
+  const desktop: string[] = []; let rc = 1, tip = A;
+  const round = async () => {
+    let done!: () => void; const built = new Promise<void>(r => { done = r; });
+    const stop = serveMainStatus(w.root, { clock: w.io.clock, ready: () => false, check: async () => undefined, gate: { tip: () => tip } as never, web: w.io,
+      desktop: { ...w.io, build: async (head: string) => { desktop.push(head); setTimeout(done, 80); return webBuildVerdict(`error: Could not resolve: "ffmpeg-static"\nDESKTOP_BUILD rc=${rc}\n`); } } });
+    await built; await stop();
+  };
+  await round();
+  const open = () => failures(w.root).filter(r => !r.closed && r.ref !== 'fleet-capacity');
+  expect(open().map(r => [r.ref, r.priority, r.goalId])).toEqual([['main-desktop-build', 'P0', 'MAIN-BROKEN-DESKTOP-BUILD-AAAAAAAAAAAA']]);
+  expect(open()[0]!.evidence).toContain('ffmpeg-static');
+  const same = (older: string, newer: string) => older === newer;
+  expect([webScreenBroken(w.root, A, same), webScreenBroken(w.root, A, same, 'desktop')]).toEqual([false, true]);
+  // The next shared change is built at once, a minute later: the web screen waits an hour for the same change.
+  w.advance(1); rc = 0; tip = B;
+  await round();
+  expect([desktop, w.built, open().length]).toEqual([[A, B], [A], 0]);
+  expect(webScreenBroken(w.root, B, same, 'desktop')).toBe(false);
+});
+
+test('a change that the desktop program is not made from does not build it, and its commit counts as built only after a green one', async () => {
+  const w = world([]), row = () => JSON.parse(readFileSync(webBuildPath(w.root, 'desktop'), 'utf8')) as { commit: string; ok: boolean };
+  await checkMainWebBuild(w.root, A, w.io, 'desktop'); w.advance(600);
+  w.files = ['docs/a.md', 'apps/pwa/src/x.tsx'];
+  expect([await checkMainWebBuild(w.root, B, w.io, 'desktop'), row().commit, row().ok]).toEqual(['skipped', B, true]);
+  w.files = ['bun.lock']; w.rc = 1;
+  expect([await checkMainWebBuild(w.root, A, w.io, 'desktop'), w.built.length]).toEqual(['red', 2]);
+  w.files = ['docs/a.md'];
+  expect([await checkMainWebBuild(w.root, B, w.io, 'desktop'), row().commit, row().ok]).toEqual(['skipped', A, false]);
+});
+
+test('the script that runs on the server: a lock file that does not match is red, a failed download is no verdict, a build without its program is red', () => {
+  const home = mkdtempSync(join(tmpdir(), 'desktop-script-')); cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, '.bun/bin'), { recursive: true }); mkdirSync(join(home, 'tree/apps/desktop'), { recursive: true });
+  writeFileSync(join(home, 'tree/apps/desktop/package.json'), '{}');
+  const tar = spawnSync('tar', ['cf', '-', '-C', join(home, 'tree'), '.']).stdout;
+  const run = (install: string, build: string) => {
+    writeFileSync(join(home, '.bun/bin/bun'), `#!/bin/sh\nif [ "$1" = install ]; then ${install}; else ${build}; fi\n`, { mode: 0o755 });
+    return webBuildVerdict(spawnSync('bash', ['-c', DESKTOP_BUILD_SCRIPT], { input: tar, env: { ...process.env, HOME: home }, encoding: 'utf8' }).stdout)?.rc;
+  };
+  const made = 'mkdir -p dist; echo x > dist/main.js';
+  expect([run('exit 0', made), run('exit 0', 'exit 0'), run('exit 0', 'exit 3'),
+    run('echo "error: lockfile had changes, but lockfile is frozen"; exit 1', made), run('echo "error: ConnectionRefused"; exit 1', made)]).toEqual([0, 1, 3, 1, undefined]);
 });

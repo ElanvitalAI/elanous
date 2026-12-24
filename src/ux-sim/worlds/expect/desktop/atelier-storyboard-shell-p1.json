@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STORYBOARD-SHELL-P1": { "expect": "green", "reason": "Brief through desktop storyboard IPC to the visible scene and shot cards.", "greenSince": "2026-12-24" }
+  }
+}

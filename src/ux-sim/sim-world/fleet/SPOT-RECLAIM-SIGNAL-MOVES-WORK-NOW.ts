@@ -36,6 +36,7 @@ import { bodyStopped, hearHere, liveCapsuleSnapshot, loadSpotCheckpointPolicy, p
 import { acceptSpotSignal, spotDrain } from '../../../worker/spot-park.js';
 import type { SimWorldScenario } from '../types.js';
 import { ownBrain } from './GOAL-ENDLESS-BODY-STOPS-PROOF.js';
+import { withOwnProcesses } from './own-processes.js';
 import { git, rig } from './spot-edge-conductor.js';
 import { makeWorld } from './spot-work-checkpoint.js';
 
@@ -292,7 +293,7 @@ async function lastCopy(root: string): Promise<unknown> {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SPOT-RECLAIM-SIGNAL-MOVES-WORK-NOW', title: 'The work of a server that is taken back goes on elsewhere at once, and only once',
-  async run(ctx) {
+  run: ctx => withOwnProcesses(ctx, import.meta.path, async () => {
     const wrong: unknown[] = [];
     for (const [i, [name, [c, want]]] of Object.entries(CASES).entries()) {
       const got = await run(join(ctx.universeRoot, `move-${i}`), c).catch(e => ({ error: String(e) })), full = { ...base, ...want };
@@ -301,9 +302,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     const last = await lastCopy(join(ctx.universeRoot, 'last-copy')).catch(e => String(e));
     if (JSON.stringify(last) !== '[[true,true],[true,true],true]') wrong.push({ name: 'a copy begun before the stop ends after it', got: last });
-    const p = { loopSec: 1, handoverSec: 1, saveSec: 1, retrySec: 1, afterSec: 1, turnSec: 1, silentSec: 120, restart: 0, perHour: [1, 3, 0], goodToWiden: 1 }, now = Date.now(), moved = (k: number) => Array.from({ length: k }, () => ({ at: new Date(now).toISOString(), host: A, goals: 1, sec: 1 }));
+    const p = { loopSec: 1, handoverSec: 1, saveSec: 1, retrySec: 1, afterSec: 1, turnSec: 1, lineSec: 1, silentSec: 120, restart: 0, perHour: [1, 3, 0], goodToWiden: 1 }, now = Date.now(), moved = (k: number) => Array.from({ length: k }, () => ({ at: new Date(now).toISOString(), host: A, goals: 1, sec: 1 }));
     const may = [[0, 0], [0, 1], [1, 2], [1, 3], [2, 50]].map(([step, k]) => mayMove({ restart: 0, step: step!, moves: moved(k!) }, p, now));
-    if (JSON.stringify([...may, mayMove({ restart: 0, step: 2, moves: [], off: 'x' }, p, now)]) !== '[true,false,true,false,true,false]') wrong.push({ name: 'one server first, then three, then all', got: may });
+    if (JSON.stringify([...may, mayMove({ restart: 0, step: 0, moves: moved(1).map(m => ({ ...m, failed: 'x' })) }, p, now)]) !== '[true,false,true,false,true,true]') wrong.push({ name: 'one server first, then three, then all', got: may });
     return wrong.length ? { ok: false as const, reason: 'the work of a leaving server', diff: JSON.stringify(wrong) } : { ok: true as const };
-  },
+  }),
 }];

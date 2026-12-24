@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-CHAT-ALLOW-LIST": { "expect": "green", "reason": "The eight free booth commands reach the chat; paid ones and any place outside the save folder are refused, and a hand-made disconnect stays.", "greenSince": "2026-12-24" }
+  }
+}

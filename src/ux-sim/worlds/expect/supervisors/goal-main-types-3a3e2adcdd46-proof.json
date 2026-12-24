@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-3A3E2ADCDD46-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Partial proof: literal train verdict type and real train KPI behavior; full type checking remains separate.",
+      "productFiles": [
+        "src/fed-state/fed-cli.ts"
+      ]
+    }
+  }
+}

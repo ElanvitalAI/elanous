@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50404-PROOF": {
+      "expect": "green",
+      "reason": "The real CEO tick retries interrupted orders, executes auxiliary decisions, escalates resend failures and leaves a healthy world alone.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

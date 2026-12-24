@@ -207,6 +207,17 @@ test('repair-one queues into repair-wake.json idempotently; failed acts record ì
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('landRepairPlan ignores future landing, hold and repair records until observed', () => {
+  const h = 'a'.repeat(40);
+  const input = { churnClasses: ['merge-conflict'], ledger: [
+    { at: at(10), pr: 81, head: h, event: 'refused', cls: 'merge-conflict' },
+    { at: at(-1), pr: 81, head: h, event: 'landed' },
+    { at: at(-1), pr: 81, head: h, event: 'decision', action: 'hold' },
+  ], repairs: [{ at: at(-1), pr: 81, head: h }], excluded: new Map<string, string>(), wake: [] };
+  expect(landRepairPlan(input, NOW).heads.map(x => x.pr)).toEqual([81]);
+  expect(landRepairPlan(input, NOW + 60_000).heads).toEqual([]);
+});
+
 test('landRepairPlan reads decision/refuse and train rows in addition to refused', () => {
   const plan = landRepairPlan({
     churnClasses: ['merge-conflict'],

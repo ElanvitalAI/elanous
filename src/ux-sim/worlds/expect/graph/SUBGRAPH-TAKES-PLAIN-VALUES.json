@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/SUBGRAPH-TAKES-PLAIN-VALUES": {
+      "expect": "green",
+      "greenSince": "2026-12-24 SUBGRAPH-TAKES-PLAIN-VALUES",
+      "reason": "A graph calls one unit three times with other values, two at once and inside another unit. A number, a sentence and a list arrive as they were written."
+    }
+  }
+}

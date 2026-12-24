@@ -51,36 +51,45 @@ export async function runRepairGoalOwnName(root: string): Promise<string | null>
   };
   const open = () => readIncidents(io).filter(i => i.state !== 'resolved').map(i => `${i.owner} ${i.key.split(':')[0]}`);
 
+  const issues: string[] = [];
+  const report = (ok: boolean, row: string, part: string, expected: unknown, observed: unknown) => { if (!ok) issues.push(`${row} ${part}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`); };
+  const own = (ok: boolean, expected: unknown, observed: unknown) => {
+    report(ok, 'C1', "A pull request repair goal passes the conductor check under its own ID with the original claims.", expected, observed);
+    report(ok, 'U1', "When a repair cell takes over the contract of the cell that made the pull request, the pull request repair goal passes the conductor check under its own ID with the original claims.", expected, observed);
+  };
+  const incident = (ok: boolean, expected: unknown, observed: unknown) => report(ok, 'E1', 'A refusal cause seen on two goals is one incident.', expected, observed);
   // 1. The original's contract really carries the original's id, and the repair goal still passes under its own.
-  if (repair.goal !== ORIGINAL.goal) return `the repair cell no longer carries the original's id (${repair.goal})`;
+  own(repair.goal === ORIGINAL.goal, ORIGINAL.goal, repair.goal);
   let goals = await tick(T0, [[REPAIR, repair], wrong(WRONG[0]!, 'OTHER')]);
-  if (goals[REPAIR]?.status !== 'verified') return `repair goal: ${goals[REPAIR]?.status} — ${goals[REPAIR]?.why}`;
+  own(goals[REPAIR]?.status === 'verified', 'verified', { status: goals[REPAIR]?.status, why: goals[REPAIR]?.why });
   const text = contractFromDocument(goals[REPAIR]!.goal!);
-  if (!('value' in text) || text.value.goal !== REPAIR) return 'the repair goal does not answer under its own id';
-  if (!same([text.value.core, text.value.edges, text.value.universe], [ORIGINAL.core, ORIGINAL.edges, ORIGINAL.universe])) return 'the repair goal lost the claims or proofs of the original cell';
+  own('value' in text && text.value.goal === REPAIR, REPAIR, 'value' in text ? text.value.goal : text);
+  if ('value' in text) own(same([text.value.core, text.value.edges, text.value.universe], [ORIGINAL.core, ORIGINAL.edges, ORIGINAL.universe]), [ORIGINAL.core, ORIGINAL.edges, ORIGINAL.universe], [text.value.core, text.value.edges, text.value.universe]);
   const pieces = await tick(T0, [[PIECE, ORIGINAL]]);
-  if (pieces[PIECE]?.status !== 'verified') return `piece of a split goal: ${pieces[PIECE]?.status} — ${pieces[PIECE]?.why}`;
+  report(pieces[PIECE]?.status === 'verified', 'C1', 'piece of a split goal', 'verified', { status: pieces[PIECE]?.status, why: pieces[PIECE]?.why });
   const piece = contractFromDocument(pieces[PIECE]!.goal!);
-  if (!('value' in piece) || piece.value.goal !== PIECE || !same(piece.value.core, ORIGINAL.core)) return 'the piece does not answer under its own id with the claims of the whole';
+  report('value' in piece && piece.value.goal === PIECE && same(piece.value.core, ORIGINAL.core), 'C1', 'piece answers under its own id with the claims of the whole', { goal: PIECE, core: ORIGINAL.core }, piece);
   // 2. One refused goal is a card, not an incident; the check itself stands for every other kind.
-  if (!goals[WRONG[0]!]?.rejected || open().length) return `one refusal: ${JSON.stringify({ rejected: goals[WRONG[0]!]?.rejected, open: open() })}`;
+  incident(!!goals[WRONG[0]!]?.rejected && !open().length, { rejected: true, open: [] }, { rejected: !!goals[WRONG[0]!]?.rejected, open: open() });
   // 3. The same cause a second time, on another goal → one incident to TC, and a third refusal joins it.
   const second = await tick(T0 + HOUR, [wrong(WRONG[1]!, 'OP-SOMEBODY-ELSES-CELL')]);
-  if (!same(open(), ['TC fleet-goal-refused']) || !same(told, ['TC fleet-goal-refused'])) return `second refusal: ${JSON.stringify({ open: open(), told, why: second[WRONG[1]!]?.why })}`;
+  incident(same(open(), ['TC fleet-goal-refused']) && same(told, ['TC fleet-goal-refused']), { open: ['TC fleet-goal-refused'], told: ['TC fleet-goal-refused'] }, { open: open(), told, why: second[WRONG[1]!]?.why });
   await tick(T0 + 2 * HOUR, [wrong(OTHER, 'OTHER')]);
-  if (open().length !== 1 || told.length !== 1) return `third refusal: ${JSON.stringify({ open: open(), told })}`;
+  incident(open().length === 1 && told.length === 1, { open: 1, told: 1 }, { open: open().length, told: told.length });
   // 4. A day later nothing is refused for it any more → the next verify closes the incident.
   await tick(T0 + 27 * HOUR, []);
-  if (open().length) return `after a quiet day: ${JSON.stringify(open())}`;
+  incident(open().length === 0, [], open());
   goals = { ...goals, ...await tick(T0 + 27 * HOUR, [[COUSIN, ORIGINAL]]) };
-  if (!goals[COUSIN]?.rejected || open().length) return `a cell that is no piece: ${goals[COUSIN]?.status} ${JSON.stringify(open())}`;
+  incident(!!goals[COUSIN]?.rejected && open().length === 0, { rejected: true, open: [] }, { rejected: !!goals[COUSIN]?.rejected, open: open() });
   // 5. Another cause that names the goal in its text: two documents without the CHILD_RESULT line are one incident, not one each.
   const written = goals[REPAIR]!.goal!;
   const mute = (id: string): [string, GoalContract, string] => [id, { ...ORIGINAL, goal: id }, written.replaceAll(REPAIR, id).replaceAll(`CHILD_RESULT ${id} pr=`, 'the result: pr=')];
   goals = await tick(T0 + 28 * HOUR, [mute('OP-NO-ANSWER-LINE'), mute('SOLO2')]);
   const whys = ['OP-NO-ANSWER-LINE', 'SOLO2'].map(id => goals[id]?.why);
-  if (!same(whys, ['OP-NO-ANSWER-LINE', 'SOLO2'].map(id => `goal contract: missing «CHILD_RESULT ${id} pr=»`))) return `no result line: ${JSON.stringify(whys)}`;
-  return open().length === 1 && Number(told.length) === 2 ? null : `two goals without a result line: ${JSON.stringify({ open: open(), told })}`;
+  const expectedWhys = ['OP-NO-ANSWER-LINE', 'SOLO2'].map(id => `goal contract: missing «CHILD_RESULT ${id} pr=»`);
+  incident(same(whys, expectedWhys), expectedWhys, whys);
+  incident(open().length === 1 && Number(told.length) === 2, { open: 1, told: 2 }, { open: open().length, told: told.length });
+  return issues.length ? issues.join('\n') : null;
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

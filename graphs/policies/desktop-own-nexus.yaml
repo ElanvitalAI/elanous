@@ -1,0 +1,4 @@
+question_ttl_ms: 300000
+# One question per proof. Weave reads and saves prove too (the canvas checks a draft while it is typed), so a long edit needs many.
+max_questions: 8192
+timeout_ms: 2000

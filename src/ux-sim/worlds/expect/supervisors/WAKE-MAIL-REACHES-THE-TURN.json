@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/WAKE-MAIL-REACHES-THE-TURN":{"expect":"green","greenSince":"SC-2718","reason":"The shipped TUI stays idle without mail and carries the posted message id into a runtime turn."}}}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLASS-CHAT-ANSWER-CAP": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A chat answer with no limit, a huge one or an unreadable one goes out with the class length; a smaller one is kept; Codex is unchanged and both spend one key."
+    }
+  }
+}

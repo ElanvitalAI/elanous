@@ -57,17 +57,17 @@ export async function scene(root: string, seed = 1) {
   await sweep('ok');
   const measured = fact();
   if (measured.health !== 'reserved' || measured.ncpu !== 8 || measured.readiness?.verdict !== 'ready'
-    || eligibility(measured, 'pregate').ok || onboard(host).outcome !== 'incident' || onboard().outcome !== 'incident')
+    || eligibility(measured, 'pregate').ok || (await onboard(host)).outcome !== 'incident' || (await onboard()).outcome !== 'incident')
     throw new Error('Probe must record readiness without clearing the hold: ' + JSON.stringify(measured));
   // Registry transition invalidates the old measurement. A separate reservation remains in force.
   writeHost({ op: 'set', host, by: 'GUARDIAN', reason: 'boot complete', health: 'ready' }, { ledgerPath, now });
   await sweep('ok');
-  if (onboard(host).outcome !== 'incident' || fact().health !== 'reserved') throw new Error('Ready bypassed reservation');
+  if ((await onboard(host)).outcome !== 'incident' || fact().health !== 'reserved') throw new Error('Ready bypassed reservation');
   health('healthy');
   await sweep('missing');
-  if (onboard().outcome !== 'incident' || calls.length) throw new Error('Failed readiness admitted work');
+  if ((await onboard()).outcome !== 'incident' || calls.length) throw new Error('Failed readiness admitted work');
   await sweep('ok');
-  const result = onboard();
+  const result = await onboard();
   if (result.outcome !== 'registered' || result.host !== host || !calls.length || calls.some(h => h !== host))
     throw new Error('Ready ledger VM was not enrolled: ' + JSON.stringify(result));
   return { probed: probes.length, verdict: measured.readiness.verdict, enrolled: result.host };

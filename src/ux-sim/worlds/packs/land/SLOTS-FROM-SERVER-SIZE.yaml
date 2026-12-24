@@ -1,0 +1,7 @@
+schema: 1
+world: land
+scenarios:
+  - id: SLOTS-FROM-SERVER-SIZE
+    module: src/ux-sim/sim-world/land/SLOTS-FROM-SERVER-SIZE.ts
+  - id: INSTALL-TAKES-NO-HEAVY-SLOT
+    module: src/ux-sim/sim-world/land/SLOTS-FROM-SERVER-SIZE.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49508-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LAND-REPAIR-49508",
+      "reason": "Review direction is exercised and simulated landing pins stale, red and conflicting repairs while accepting a same-head green receipt."
+    }
+  }
+}

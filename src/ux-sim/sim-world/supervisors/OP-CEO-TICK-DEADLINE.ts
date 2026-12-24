@@ -50,7 +50,7 @@ async function drive(ctx: SimWorldScenarioContext, mode: Mode, frozenClock: bool
     spawn(argv, ms) { call(argv.join(' '), ms); return { status: null, stdout: '', stderr: '' }; },
     ps(ms) { call('ps', ms); return null; },
     cwds(ms) { call('lsof', ms); if (mode === 'probe') elapsed += 1; return []; },
-    git(_cwd, args, ms) { call('git', ms); return args.includes('status') ? '' : args.includes('rev-parse') ? dir : 'OP/old'; },
+    git(_cwd, args, ms) { call('git', ms); return args.includes('status') ? '' : args.includes('rev-list') ? '0\n' : args.includes('rev-parse') ? dir : 'OP/old'; },
     start() { calls.push('revive'); return { pid: 42, exited: Promise.resolve(0), unref() {}, tail: () => '' }; },
   });
   if (live.calls.remaining() !== 150_000) violations.push(`${mode}: tick budget ${live.calls.remaining()} ≠ 150000`);

@@ -3,9 +3,14 @@
 //         landed on a carried review and never settled) · a fixed core finding whose scene is registered nowhere is named.
 // edges = unmeasured identity / a changed own diff never carry (fail closed) · a review AT the landed head wins over any carry ·
 //         a review in a rotated ledger generation is still carried · a world-prefixed scene label keeps its scene.
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { runTick, type ButlerPorts } from '../../../judge-butler/body.js';
+import type { CellIn, PrFacts } from '../../../judge-butler/done-when.js';
+import { fileMemory } from '../../../judge-butler/memory.js';
+import { withPolicies } from '../../../loop-agent/policy-context.js';
+import { lintAgentDir } from '../../../loop-agent/v3/agent-yaml.js';
 import { parseReviewResult } from '../../../agent-substrate/pr-reviewer.js';
 import { contractReviewAtLanded, reviewCarryDoor } from '../../../kit/requirement-judge/contract-review.js';
 import type { IdentityMatch } from '../../../kit/receipt-identity/index.js';
@@ -64,6 +69,37 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const c5 = contractReviewAtLanded(root, base + 5, h('e'), { sceneRegistered: registered });
     const absent = [...(c5.reviewSceneAbsent ?? [])].sort().join(',');
     if (c5.reviewCoreClear !== false || absent !== '(none),GHOST-SCENE') return { ok: false, diff: `scene absent: clear ${c5.reviewCoreClear} absent [${absent}] (want [(none),GHOST-SCENE])` };
+
+    // Drive the real judge tick with the review result above, not a manufactured refusal.
+    const repo = resolve(import.meta.dir, '../../../..');
+    const scene = 'JUDGE-LANDED-HEAD-REVIEW-CARRY';
+    const pr5 = base + 5;
+    const id = 'CARRY-REFUSAL';
+    const proof = { kind: 'sim', ref: `supervisors/${scene}`, status: 'exists' } as const;
+    const cell: CellIn = { id, title: id, status: 'yellow', owner: 'SIM', evidence: `#${pr5} merged`, doneCriterion: 'The scene passes on the landed head',
+      contract: { contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
+        core: [{ id: 'C1', claim: 'review core', security4: 'none', proof }],
+        edges: [{ id: 'E1', case: 'review edge', expect: 'pinned', proof }],
+        universe: [{ id: 'U1', universe: 'test', event: 'review ledger', proof }] } };
+    const focused = 'src/judge-butler/judge-tick-complete.sim.test.ts';
+    const facts = new Map<number, PrFacts>([[pr5, { pr: pr5, merged: true, landedHead: h('e'), files: ['src/judge-butler/body.ts', focused], securityFindings: [],
+      binding: { declared: [id], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] }, ...c5, securityClear: true,
+      receipt: { head: h('e'), dir: `PREGATE-GREEN/${pr5}-${h('e').slice(0, 12)}-sim`, focusedFiles: 1, focused: { pass: 9, fail: 0 }, grade: 'L2', focusedExit: 0, focusedList: [focused] } }]]);
+    const summaries = [1, 2, 3, 4, 5].map(seed => ({ runId: `${pr5}-${h('e').slice(0, 12)}-s${seed}-${scene}`,
+      summary: { scenarios: (['legacy', 'graph'] as const).map(engine => ({ world: 'supervisors', scenario: scene, engine, seed, expected: 'green' as const, actual: 'pass' as const, verdict: 'pass' as const, diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 })) } }));
+    const ports: ButlerPorts = { memory: fileMemory(join(root, 'refusal-memory')), merged: new Set([pr5]), readCell: () => cell, freshFacts: () => facts,
+      sign: () => { throw new Error('unexpected signature'); },
+      decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
+      judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'receipt present' })) }),
+      simSummaries: () => summaries, prSimSummaries: () => [], simSourceAt: (_head, path) => readFileSync(join(repo, path), 'utf8'),
+      expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null };
+    const policies = lintAgentDir(join(repo, 'graphs/loop-agents/judge-butler'), { triggersDir: join(repo, 'graphs/triggers') }).compiled?.policies ?? {};
+    const report = await withPolicies(policies, () => runTick({ now: new Date('2026-12-17T10:00:00Z'), version: '0.4.25', build: 'b'.repeat(40),
+      cells: [cell], prFacts: facts, holds: [], blocks: [], hands: [] }, ports));
+    const refusal = report.signRefused.find(row => row.cell === id)?.why;
+    const expectedAbsent = `#${pr5} 장면 부재 GHOST-SCENE · (none)`;
+    if (!refusal?.includes(expectedAbsent)) return { ok: false, diff: `C1 refusal must contain ${JSON.stringify(expectedAbsent)}; observed ${JSON.stringify(refusal ?? null)}` };
+    if (!refusal?.includes(`#${pr5} 장면 부재`) || !refusal.includes('GHOST-SCENE')) return { ok: false, diff: `C1 refusal missing scene: ${JSON.stringify(report.signRefused)}` };
 
     // edge ⑥ — the older review rotated out of review.jsonl (10 MB → .1) is still carried
     if (!record(base + 6, h('f'), 'warn', [edge])) return { ok: false, diff: 'record 6 failed' };

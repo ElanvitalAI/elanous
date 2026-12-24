@@ -545,7 +545,7 @@ async function postLedgerMessage(rawArgs: Record<string, unknown>, deps: MsgLedg
     try { followUp = await (deps.followUp ?? armMessageFollowUp)(posted, waitForPr, undefined, watch === undefined ? undefined : formatWaitCondition(watch)); }
     catch (error) { followUp = { error: error instanceof Error ? error.message : String(error) }; }
   }
-  const suggestedWatch = watch === undefined ? suggestWatch({ kind: envelope.kind, waitForPr }) ?? undefined : undefined;
+  const suggestedWatch = watch === undefined ? suggestWatch({ kind: envelope.kind, waitForPr, refs: envelope.refs }) ?? undefined : undefined;
   return {
     output: `${moves.map((move) => `${move.note} · `).join('')}${posted.digested !== undefined && posted.id === 0 ? `MsgPost ${posted.from} → OP · parked for the 30-min digest (item ${posted.digested})` : `MsgPost #${posted.id} ${posted.from} → ${posted.to}`}${posted.deduped ? ' · deduped: already stored, no new row' : ''}${followUp ? 'error' in followUp ? ' · follow-up failed; retry or schedule manually' : ` · ${followUp.watch ? 'watch' : 'follow-up'} ${followUp.condition}` : ''}${suggestedWatch ? ` · suggest watch ${suggestedWatch} (outcome instead of a reply)` : ''}${applyNote}`,
     ok: true,

@@ -537,7 +537,8 @@ describe('session chat dispatchTool ctx forwarding', () => {
 
     const human = 'please inspect the harness mention';
     const recorded: Array<Parameters<CoreTurnDispatchTool>[2]> = [];
-    await runToolTurn([tool('Read')], undefined, {
+    // #41759: the stream fixture must call a tool present in the injected catalog.
+    await runToolTurn([tool('PtyShellScreenshot')], undefined, {
       userText: human,
       goalLoop: true,
       goalLoopMaxIterations: 1,
@@ -762,7 +763,7 @@ test('Next TUI replays a short evidence challenge through real tools and answers
       dispatchTool: async (name, args) => ({
         ok: true, evidence: `verified:${name}:${String(args.name ?? args.query ?? '')}`,
       }), provider,
-      goalLoop: true, goalLoopMaxIterations: 1,
+      // #39618: an ordinary TUI evidence challenge does not arm an explicit goal loop.
     });
     expect(streamCalls).toHaveLength(1);
     expect(calledTools).toEqual(['elanous_skills_list', 'skill_exec', 'skill_exec', 'skill_exec', 'OmniSearch']);

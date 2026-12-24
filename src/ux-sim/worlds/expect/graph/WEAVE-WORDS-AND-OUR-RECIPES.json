@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-WORDS-AND-OUR-RECIPES": {
+      "expect": "green",
+      "greenSince": "2026-12-24 WEAVE-WORDS-AND-OUR-RECIPES",
+      "reason": "Shipped recipes run only for verified sources and unknown words are refused or reported for saved runs."
+    }
+  }
+}

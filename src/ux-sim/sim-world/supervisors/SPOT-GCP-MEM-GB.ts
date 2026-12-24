@@ -43,22 +43,22 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     return fail('offer-memory-mismatch-with-cloud-machine-table', mismatches);
   }
 
-  // Verify check room (desk slots) on GCP offers reflects their real memory (64 GB for c2d-standard-16, 128 GB for c2d-standard-32).
+  // Verify check room (desk slots) on GCP offers reflects their real memory (64 GB for c2d-standard-16, 128 GB for c2d-standard-32), 21 GB to a type check.
   const gcpOffers = allOffers.filter((o) => o.provider === 'gcp');
   const gcpSlots = offerDeskSlots(gcpOffers, NOW);
   const c2d16Slots = gcpSlots['gcp-spot-c2d-16-b'];
   const c2d32Slots = gcpSlots['gcp-spot-c2d-32-a'];
   const n2hm16Slots = gcpSlots['gcp-spot-n2hm-16-a'];
-  if (c2d16Slots !== 4 || c2d32Slots !== n2hm16Slots || (c2d32Slots ?? 0) < 8) {
+  if (c2d16Slots !== 2 || c2d32Slots !== n2hm16Slots || (c2d32Slots ?? 0) < 5) {
     return fail('gcp-desk-slots-too-low', { c2d16Slots, c2d32Slots, n2hm16Slots, gcpSlots });
   }
 
-  // Verify rankOffers with deskSlots ranks GCP c2d-standard-16 (4 slots at $0.24 = $0.06/slot) ahead of 32 GB AWS m7g.2xlarge (1 slot at $0.10 = $0.10/slot).
+  // Verify rankOffers with deskSlots ranks GCP c2d-standard-16 (2 slots at $0.16 = $0.08/slot) ahead of 32 GB AWS m7g.2xlarge (1 slot at $0.10 = $0.10/slot).
   const pair = policy.offers.filter((o) => o.id === 'gcp-spot-c2d-16-b' || o.id === 'aws-spot-m7g-2xl-a');
   const ranked = rankOffers(
     { ...policy, offers: pair },
     {
-      prices: { 'gcp-spot-c2d-16-b': 0.24, 'aws-spot-m7g-2xl-a': 0.10 },
+      prices: { 'gcp-spot-c2d-16-b': 0.16, 'aws-spot-m7g-2xl-a': 0.10 },
       onDemand: { 'c2d-standard-16': 0.90, 'm7g.2xlarge': 0.40 },
       hold: null,
       spentUsd: 0,

@@ -29,28 +29,24 @@ const refusals = new WeakMap<Gh, string>();
 export const budgetRefusal = (gh: Gh): string | undefined => refusals.get(gh);
 
 /** REVIEW-PR-FACTS-REST (12-22 16:54 KST): every review from one pane died as «PR and source branch disagree» because `gh pr view` spends
- *  the GraphQL budget that all agents of the pane share. The governor's refusal is answered by one REST read of the same PR; each call
- *  reads again, so a head that moves between two reads is still seen. When REST fails for another reason (502, 404), that failure is the
- *  answer; only a refusal of both reads is a spent budget. */
+ *  the GraphQL budget that all callers share. REVIEW-READS-REST-FIRST (12-24 01h: spent again, 331 of its calls were reviews reading facts
+ *  that one REST read holds): REST is asked first and GraphQL only when REST does not answer. Each call reads again, so a head that moves
+ *  between two reads is still seen. Only a refusal of both reads is a spent budget; REST failing another way (502, 404) is named as that. */
 export function prViewOverRest(gh: Gh, log: (event: string, data: Record<string, unknown>) => void, once?: PrViewOnce): Gh {
   const ask: Gh = (args, timeoutMs) => {
-    const first = gh(args, timeoutMs);
-    const [noun, verb, pr, flag, list] = args;
+    const [noun, verb, pr, flag, list] = args, fields = (list ?? '').split(',');
     refusals.delete(read);
-    // GitHub's refusal of GraphQL itself says as little about REST as our own (12-23 10:03: a review on every server died on the first refused call).
-    if ((first.status !== GOVERNOR_EXIT && !(first.status !== 0 && graphqlOwnLimit(first.stderr.trim()))) || noun !== 'pr' || verb !== 'view' || args.length !== 5 || flag !== '--json' || !/^\d+$/.test(pr ?? '')) return first;
-    refusals.set(read, first.stderr.trim());
-    const fields = (list ?? '').split(',');
-    if (!fields.every(name => Object.hasOwn(FROM_REST, name))) return first;
+    if (noun !== 'pr' || verb !== 'view' || args.length !== 5 || flag !== '--json' || !/^\d+$/.test(pr ?? '') || !fields.every(name => Object.hasOwn(FROM_REST, name))) return gh(args, timeoutMs);
     const rest = gh(['api', `repos/{owner}/{repo}/pulls/${pr}`], timeoutMs);
     let pull: RestPull | undefined;
     try { if (rest.status === 0) pull = JSON.parse(rest.stdout) as RestPull; } catch { /* an unreadable answer is no answer */ }
-    log('review.pr-view-rest', { pr, fields, ok: !!pull });
+    if (typeof pull?.head?.sha === 'string') return { status: 0, stdout: JSON.stringify(Object.fromEntries(fields.map(name => [name, FROM_REST[name]!(pull!)]))), stderr: '' };
+    const view = gh(args, timeoutMs);
+    // GitHub's refusal of GraphQL itself says as little about REST as our own (12-23 10:03: a review on every server died on the first refused call).
+    if (view.status !== GOVERNOR_EXIT && !(view.status !== 0 && graphqlOwnLimit(view.stderr.trim()))) return view;
     // GitHub's hourly REST limit, met before our governor knows of it, is a spent budget too (12-23 13:54: a server has no pause of its own).
-    if (rest.status === GOVERNOR_EXIT || (rest.status !== 0 && /API rate limit (?:already )?exceeded/i.test(rest.stderr))) return first;
-    refusals.delete(read);
-    return pull ? { status: 0, stdout: JSON.stringify(Object.fromEntries(fields.map(name => [name, FROM_REST[name]!(pull!)]))), stderr: '' }
-      : { status: rest.status || 1, stdout: '', stderr: rest.stderr.trim() || `pull ${pr} over REST: no readable answer` };
+    if (rest.status === GOVERNOR_EXIT || (rest.status !== 0 && /API rate limit (?:already )?exceeded/i.test(rest.stderr))) { refusals.set(read, view.stderr.trim()); return view; }
+    return { status: rest.status || 1, stdout: '', stderr: rest.stderr.trim() || `pull ${pr} over REST: no readable answer` };
   };
   const read: Gh = once ? onePrView(ask, once, log) : (args, timeoutMs) => ask(args, timeoutMs);
   return read;

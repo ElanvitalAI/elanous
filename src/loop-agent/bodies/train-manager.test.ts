@@ -40,6 +40,21 @@ function harness(w: ReturnType<typeof world>) {
   return { card, ports, body: createBody({ stateRoot: root, card }, w.deps) };
 }
 
+test('main verification is not starved by an unfinished overlap stage', async () => {
+  const w = world();
+  let checks = 0;
+  w.deps.mainRed = async () => { checks++; return { sweep: { line: 'failure sweep ran' } }; };
+  const root = mkdtempSync(join(tmpdir(), 'tm-main-'));
+  const dir = join(root, 'loop-agents', 'train-manager');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'lead-progress.json'), JSON.stringify({ timings: {}, skipped: ['overlap'], overruns: 1, waited: { overlap: 38 } }));
+  const card = loadCard('train-manager');
+  const ports: AgentPorts = { memory: fileAgentMemory(root, card.id, card.supervisor), post: () => null, beat: () => {}, speak: () => {}, llm: null };
+  await tickAgent(card, createBody({ stateRoot: root, card }, w.deps), ports, T0);
+  expect(checks).toBe(1);
+  expect(readFileSync(join(dir, 'train-supervision.json'), 'utf8')).toContain('failure sweep ran');
+});
+
 describe('train-manager → land-steward train manager (delegated body)', () => {
   test('a churning hot-file lane → one pin proposal mail to TC with the YAML line · nothing written', async () => {
     const w = world(); const h = harness(w);

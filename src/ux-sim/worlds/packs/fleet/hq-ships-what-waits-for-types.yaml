@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HQ-SHIPS-WHAT-WAITS-FOR-TYPES
+    module: src/ux-sim/sim-world/fleet/hq-ships-what-waits-for-types.ts

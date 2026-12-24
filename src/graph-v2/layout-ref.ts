@@ -14,7 +14,7 @@ export function graphLayoutRefForSource(source: string, label = '<graph>'): stri
   if (raw === null || typeof raw !== 'object') return null;
   const head = raw as { apiVersion?: unknown; graph?: { id?: unknown }; graph_id?: unknown };
   if (head.apiVersion === 'elanous.dev/graph/v2') {
-    const lowered = lowerGraphV2(source, { label });
+    const lowered = lowerGraphV2(source, { label, warnUnknownWords: true }); // a saved graph keeps its layout
     const id = typeof head.graph?.id === 'string' ? head.graph.id : lowered.template?.graphId;
     return lowered.template && id ? graphLayoutRef(id, graphVersionHash(lowered.template)) : null;
   }

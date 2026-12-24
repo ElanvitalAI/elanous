@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: BRAKE-NEEDS-ANOTHER-BRAIN
+    module: src/ux-sim/sim-world/fleet/BRAKE-NEEDS-ANOTHER-BRAIN.ts
+  - id: BRAKE-COUNTS-BRAIN-FAULTS
+    module: src/ux-sim/sim-world/fleet/brake-counts-brain-faults.ts

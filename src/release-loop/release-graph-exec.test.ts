@@ -363,10 +363,10 @@ describe('plan', () => {
     const hostOptions = { ...OPTS, pregateHosts: ['msb1', 'gcp3'] };
     const gate = releaseSteps(V, CLOCK, files, hostOptions).find(s => s.id === 'pregate')!;
     expect(gate.host).toBe('msb1');
-    expect(gate.cmd).toContain('pregate.py --host msb1 --light ');
+    expect(gate.cmd).toContain('pregate.py --light ');
     const explicit = releaseSteps(V, CLOCK, files, { ...hostOptions, pregateHost: 'gcp3' }).find(s => s.id === 'pregate')!;
     expect(explicit.host).toBe('gcp3');
-    expect(explicit.cmd).toContain('--host gcp3');
+    expect(explicit.cmd).not.toContain('--host');
     expect(explicit.pregateFallbackFrom).toBeUndefined();
     const unavailable = 'sim-unavailable-gate';
     const fallback = releaseSteps(V, CLOCK, files, { ...hostOptions, pregateHost: unavailable }).find(s => s.id === 'pregate')!;
@@ -385,7 +385,7 @@ describe('plan', () => {
     }] });
     const cloud = { ...OPTS, railFacts, pregateHost: 'gcp3', pagesHost: 'local', railHqHost: 'gcp3', railHosts: 'local fixture-worker gcp3' };
     const byId = new Map(releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, cloud).map(s => [s.id, s.cmd]));
-    expect(byId.get('pregate')).toContain('pregate.py --host gcp3 --light ');
+    expect(byId.get('pregate')).toContain('pregate.py --light ');
     expect(byId.get('pregate')).not.toContain('minim5');
     expect(byId.get('rail')).toBe("elanous loop trigger emit rail.now --data actor=REL caller=release-graph-exec 'why=release-graph-exec: L-8 after publishing 0.3.36' 'hosts=gcp3 local fixture-worker' --json");
     expect(byId.get('docs')).toContain(' && bun website/scripts/deploy-pages.ts --yes; rc=$?; ');
@@ -415,7 +415,7 @@ describe('plan', () => {
 
   test('commands are the golden ledger lines', () => {
     const byId = new Map(stepsFor(loadRun(root, V)!, OPTS).map(s => [s.id, s.cmd]));
-    expect(byId.get('prepare')).toBe('cd /r/.claude/wt/release-0.3.36 && bun scripts/release-loop/prepare-remote.ts --version 0.3.36 --cut $(cat /h/cut.sha) --out /h/prep && cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release critpath --version 0.3.36 --cut-commit $(cat /h/cut.sha) --notes-file /h/notes.md --dry-run');
+    expect(byId.get('prepare')).toBe('cd /r/.claude/wt/release-0.3.36 && bun scripts/release-loop/prepare-remote.ts --version 0.3.36 --cut $(cat /h/cut.sha) --out /h/prep && cd /r/.claude/wt/release-0.3.36 && env ELANOUS_RELEASE_PREPARED_DIR=/h/prep bun bin/elanous.mjs --config-dir /i release critpath --version 0.3.36 --cut-commit $(cat /h/cut.sha) --notes-file /h/notes.md --dry-run');
     expect(byId.get('publish')).toBe('cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release publish --dir /h/prep --notes-file /h/notes.public.md --yes');
     const npmCmd = byId.get('npm') ?? '';
     expect(npmCmd.startsWith('npm view elanous@0.3.36 version | grep -qx 0.3.36 || ')).toBe(true);
@@ -432,7 +432,7 @@ describe('plan', () => {
     expect(byId.get('notes-land')).toBe("cd /r && bun /r/.claude/wt/release-0.3.36/scripts/release-loop/notes-land.ts --version 0.3.36 --notes /h/notes.public.md --repo /r --wait-min 60");
     expect(byId.get('verify')).toBe('cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release verify --version 0.3.36 --public-repo ElanvitalAI/elanous --docs-result /h/docs-result.json');
     expect(stepsFor(loadRun(root, V)!, OPTS).find(s => s.id === 'verify')!.needs).toEqual(['publish', 'docs']);
-    expect(byId.get('pregate')).toContain('pregate.py --host minim5 --light ');
+    expect(byId.get('pregate')).toContain('pregate.py --light ');
     expect(byId.get('go')).toBe(null);
     expect(byId.get('board-flip')).toBe(null); // in-process (CURRENT-RELEASE-ONE-SOURCE), needs only publish
     expect(stepsFor(loadRun(root, V)!, OPTS).find(s => s.id === 'board-flip')!.needs).toEqual(['publish']);
@@ -697,7 +697,7 @@ describe('rehearsal = the dry-run subset of the same DAG', () => {
     expect(started.length).toBe(12);
     const r = loadRun(root, RK)!;
     expect(r.done).toBe(true);
-    const receipt = JSON.parse(readFileSync(rehearsalReceiptPath(V), 'utf8')) as { ok: boolean; kind: string; steps: unknown[] };
+    const receipt = JSON.parse(readFileSync(rehearsalReceiptPath(V, root), 'utf8')) as { ok: boolean; kind: string; steps: unknown[] };
     expect(receipt.kind).toBe('rehearsal');
     expect(receipt.ok).toBe(true);
     expect(receipt.steps.length).toBe(12);
@@ -725,7 +725,7 @@ describe('rehearsal = the dry-run subset of the same DAG', () => {
     for (let m = 0; m < 60; m += 1) { await tickRelease(RK, withReceiptDeps); advance(1); }
     const r = loadRun(root, RK)!;
     expect([r.hardStop, r.done]).toEqual([null, true]);
-    const receipt = JSON.parse(readFileSync(rehearsalReceiptPath(V), 'utf8')) as {
+    const receipt = JSON.parse(readFileSync(rehearsalReceiptPath(V, root), 'utf8')) as {
       ok: boolean;
       steps: { step: string; exit: number | null; warnings: string[] }[];
     };
@@ -746,7 +746,43 @@ describe('rehearsal = the dry-run subset of the same DAG', () => {
     expect(r.hardStop).toBe(null);
     expect(r.done).toBe(true);
     expect(started).toContain('notes-public');
-    expect((JSON.parse(readFileSync(rehearsalReceiptPath(V), 'utf8')) as { ok: boolean }).ok).toBe(false);
+    expect((JSON.parse(readFileSync(rehearsalReceiptPath(V, root), 'utf8')) as { ok: boolean }).ok).toBe(false);
+  });
+
+  test('a transient network failure that step-heal retries and exits 0 leaves no productFailures and does not hold cut', async () => {
+    createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
+    at('2026-11-25T13:00:00.000Z');
+    let pregateAttempt = 0;
+    const base = deps('live');
+    const healDeps: ExecDeps = {
+      ...base,
+      start: (step, cmd, logPath, rcPath, secPath) => {
+        if (step.id === 'pregate' && pregateAttempt++ === 0) {
+          started.push(step.id);
+          writeFileSync(logPath, 'Could not resolve host: rehearsal runner\n');
+          writeFileSync(rcPath, '1\n');
+          return 9001;
+        }
+        return base.start(step, cmd, logPath, rcPath, secPath);
+      },
+    };
+    for (let m = 0; m < 60; m += 1) { await tickRelease(RK, healDeps); advance(1); }
+    const r = loadRun(root, RK)!;
+    expect(r.done).toBe(true);
+    expect(r.steps.pregate!.status).toBe('done');
+    expect(r.steps.pregate!.exit).toBe(0);
+    expect(r.steps.pregate!.warnings?.length).toBeGreaterThan(0);
+    const receipt = JSON.parse(readFileSync(rehearsalReceiptPath(V, root), 'utf8')) as { productFailures: string[]; rehearsalFaults: string[] };
+    expect(receipt.productFailures).toEqual([]);
+    expect(receipt.rehearsalFaults).toEqual([]);
+
+    at('2026-11-25T19:00:00.000Z');
+    started = [];
+    const cutDeps = deps('live');
+    for (let m = 0; m < 5; m += 1) { await tickRelease(V, cutDeps); advance(1); }
+    const cutRun = loadRun(root, V)!;
+    expect(cutRun.hardStop).toBe(null);
+    expect(started).toContain('cut');
   });
 });
 
@@ -1053,7 +1089,7 @@ describe('prepare-remote', () => {
 
   test('the prepare step runs prepare-remote before the critpath dry-run and waits for the pushed cut', () => {
     const prep = stepsFor(loadRun(root, V)!, OPTS).find(s => s.id === 'prepare')!;
-    expect(prep.cmd).toBe('cd /r/.claude/wt/release-0.3.36 && bun scripts/release-loop/prepare-remote.ts --version 0.3.36 --cut $(cat /h/cut.sha) --out /h/prep && cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release critpath --version 0.3.36 --cut-commit $(cat /h/cut.sha) --notes-file /h/notes.md --dry-run');
+    expect(prep.cmd).toBe('cd /r/.claude/wt/release-0.3.36 && bun scripts/release-loop/prepare-remote.ts --version 0.3.36 --cut $(cat /h/cut.sha) --out /h/prep && cd /r/.claude/wt/release-0.3.36 && env ELANOUS_RELEASE_PREPARED_DIR=/h/prep bun bin/elanous.mjs --config-dir /i release critpath --version 0.3.36 --cut-commit $(cat /h/cut.sha) --notes-file /h/notes.md --dry-run');
     expect(prep.needs).toEqual(['cut', 'notes', 'cut-push']);
     expect(prep.hard).toBe(true);
   });

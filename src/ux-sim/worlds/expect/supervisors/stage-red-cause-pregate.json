@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STAGE-RED-CAUSE-PREGATE": {
+      "expect": "green",
+      "greenSince": "STAGE-RED-CAUSE-PREGATE",
+      "reason": "Interrupted placement evidence does not become a no-server refusal; complete refusals retain their numeric detail. This is only a partial repair."
+    }
+  }
+}

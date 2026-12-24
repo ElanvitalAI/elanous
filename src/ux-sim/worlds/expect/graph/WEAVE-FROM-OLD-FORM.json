@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-FROM-OLD-FORM": { "expect": "green", "greenSince": "2026-12-24", "reason": "Conversion differences and repository baseline are checked together." }
+  }
+}

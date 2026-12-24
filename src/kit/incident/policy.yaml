@@ -104,6 +104,13 @@ auto_resolve:
     - id: pr-closed
       fact: pr-closed
       match: '^review-loop:no-result:(\d+)@'
+    # FAIL-STRUCT-278E69F342E0BB6EB7E0-3757 (12-24): land-graph raises `pr-<n>-merge-conflict` (TRAIN-MANAGER lane) but no rule
+    # closed it — the PR merged/closed and the incident stayed open forever, so every COS owner-sla tick re-minted the same
+    # failure («TRAIN-MANAGER does not close «pr-merge-conflict» in time», x3). The same pr-closed reader (open-PR snapshot)
+    # ends it: PR gone from the fresh open list → resolved.
+    - id: pr-merge-conflict-closed
+      fact: pr-closed
+      match: '^pr-(\d+)-merge-conflict'
     - id: loop-ticks-again
       fact: loop-ticked
       match: '^loop-stalled:([a-z][a-z0-9-]*)$'

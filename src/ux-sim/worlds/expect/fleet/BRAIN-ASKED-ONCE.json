@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BRAIN-ASKED-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 BRAIN-ASKED-ONCE",
+      "reason": "The real place node asks each full-seat question once per tick and starts waiting goals once seats open."
+    }
+  }
+}

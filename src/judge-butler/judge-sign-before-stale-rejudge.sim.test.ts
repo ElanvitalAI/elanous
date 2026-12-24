@@ -1,7 +1,7 @@
 // JUDGE-SIGN-BEFORE-STALE-REJUDGE (12-21 19:33 KST tick: collect over budget → 197 carried PR facts → every refusal on the same key
 // re-judged first as «changed» · freshFacts 585 s · 138 «틱 서명 예산 소진» incl. 51 signable · signed 0). A refusal whose key did
 // not move and whose facts are only carried is still judged (#47156) — after the cells whose inputs really moved.
-import { expect, test } from 'bun:test';
+import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,8 +12,11 @@ import type { GoalContract } from '../kit/goal-contract/index.js';
 import type { SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
 import { lintAgentDir } from '../loop-agent/v3/agent-yaml.js';
 import { withPolicies } from '../loop-agent/policy-context.js';
+import { quotingReader } from '../ux-sim/sim-world/judge/SCENE-READ-WHERE-IT-STANDS.js';
 
 const REPO = resolve(import.meta.dir, '../..');
+const originalEnv = { ...process.env };
+afterEach(() => { process.env = { ...originalEnv }; });
 const SCENE = 'GOAL-JUDGE-SIGN-BUDGET-REFUSAL-CACHE-PROOF'; // an existing supervisors scene module (the receipt names it)
 const T0 = Date.parse('2026-12-21T10:14:00.000Z');
 const READ_MS = 15_000; const REFUSED = 30; const NEW = 3;
@@ -51,7 +54,7 @@ test('carried facts on an unchanged refusal key are judged after the cells whose
       readCell: id => cells.get(id) ?? null,
       freshFacts: c => { clock += READ_MS; return new Map([...facts].filter(([pr]) => (c.evidence ?? '').includes(`#${pr}`))); },
       decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
-      judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
+      judgeCriterion: async input => input.sceneReview ? quotingReader(input) : ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
       simSummaries: () => disk, prSimSummaries: () => [],
       simSourceAt: (_h, path) => readFileSync(join(REPO, path), 'utf8'),
       expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,

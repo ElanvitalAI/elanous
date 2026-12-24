@@ -1,3 +1,4 @@
+import type { PageWaitProgress } from '../../../../src/browser-shared/browser-page-wait';
 // VIEW-BROWSER-AGENT-TAB A4 — the chat browser widget follows the browser session actor by seq. The widget remembers one
 // number per session (the last seq it drew); on mount — a new card, a reloaded page, a restarted app — it asks the desktop
 // for the events after it (apps/desktop/src/browser-actor-feed-relay.ts) and draws each next seq exactly once. The actor's
@@ -12,8 +13,8 @@ const WIDGET_LINE = 'elanous-browser-widget ';
 const SEQ_KEY = 'elanous.browser-actor.lastSeq.';
 
 export type BrowserActorKind = 'step' | 'cursor' | 'waiting-for-consent' | 'error' | 'stopped' | 'ended' | 'idle'
-  | 'consent-resolved' | 'handed-to-person' | 'continued';
-export interface BrowserActorFeedEvent { session: string; seq: number; at: number; kind: BrowserActorKind }
+  | 'consent-resolved' | 'handed-to-person' | 'continued' | 'page-wait';
+export interface BrowserActorFeedEvent { session: string; seq: number; at: number; kind: BrowserActorKind; pageWait?: PageWaitProgress }
 /** `call` = the desktop's announcement «tool call `call` runs in `session`» (sent when the step starts). */
 export interface BrowserActorFeedFrame { session: string; events: BrowserActorFeedEvent[]; ended: boolean; call?: string }
 
@@ -42,6 +43,7 @@ export interface BrowserActorView {
   /** Last kind drawn in this mount (null until one arrives). */
   kind: BrowserActorKind | null;
   ended: boolean;
+  pageWait?: PageWaitProgress;
 }
 
 type SeqStore = Pick<Storage, 'getItem' | 'setItem'>;
@@ -68,7 +70,7 @@ export function foldBrowserActorFrame(view: BrowserActorView, frame: BrowserActo
   for (const event of events) {
     if (next.ended || !Number.isSafeInteger(event?.seq) || event.seq <= next.lastSeq) continue;
     if (event.seq > next.lastSeq + 1) { gap = true; break; }
-    next = { ...next, lastSeq: event.seq, kind: event.kind, ended: event.kind === 'ended' || event.kind === 'stopped' };
+    next = { ...next, lastSeq: event.seq, kind: event.kind, pageWait: event.kind === 'page-wait' ? event.pageWait : undefined, ended: event.kind === 'ended' || event.kind === 'stopped' };
     drawn.push(event);
   }
   // The desktop says the session is over (ended while away · unknown id): the card reads «Ended» once.

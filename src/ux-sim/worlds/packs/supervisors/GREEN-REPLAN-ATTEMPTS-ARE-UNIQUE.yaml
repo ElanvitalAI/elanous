@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GREEN-REPLAN-ATTEMPTS-ARE-UNIQUE
+    module: src/ux-sim/sim-world/supervisors/GREEN-REPLAN-ATTEMPTS-ARE-UNIQUE.ts
+    packages: [apps/desktop]

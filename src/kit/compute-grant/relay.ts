@@ -144,7 +144,7 @@ export function badge(store: GrantStore, grant: GrantRow, seat?: SeatRow, jobs?:
   const leftGrant = Math.max(0, grant.budget_micros - store.committed(grant.id));
   const leftSeat = seat ? Math.max(0, grant.per_seat_micros - store.committed(grant.id, seat.id)) : grant.per_seat_micros;
   // a key-issuing grant: what is left is the seat's live key limit minus what the provider says it used
-  const live = seat ? store.keys(grant.id, { seatId: seat.id, live: true }) : [];
+  const live = seat ? store.seatKeys(grant.id, seat.id, true) : [];
   const left = live.length ? live.reduce((a, k) => a + Math.max(0, k.limit_micros - k.usage_micros), 0) : Math.min(leftGrant, leftSeat);
   // holds ⊕ jobLimits per job · a one-job grant also has max_seconds (the single number Atelier gen3d reads)
   const lim = jobs ? jobLimitsFor(grant, jobs) : null;
@@ -646,7 +646,8 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         if (!seat) return refuse('unknown-seat');
         const g = deps.store.grant(seat.grant_id)!;
         // a key-issuing grant: refresh what the provider says this seat's key used (best effort — the last known value otherwise)
-        const live = policy.llmKeys[g.provider] ? deps.store.keys(g.id, { seatId: seat.id, live: true }) : [];
+        const keySpec = policy.llmKeys[g.provider];
+        const live = !keySpec ? [] : keySpec.delivery === 'relay' ? deps.store.seatKeys(g.id, seat.id, true) : deps.store.keys(g.id, { seatId: seat.id, live: true });
         if (live.length) {
           try {
             const client = await deps.llmKeysFor?.(g);
@@ -865,7 +866,9 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         // allow-list ⊕ mask: only the job's declared fields, primitives only, the key masked in every string
         const output = sanitizeOutput(result.output, job!.outputFields, key);
         // Only persist an opaque, allow-listed id with the original paid settlement.
-        const requestId = !result.ok && detail === 'poll-timeout' && typeof output.requestId === 'string'
+        // A finished Meshy model gets one too: its file may still turn out too large, or not arrive, after the money is spent.
+        const mayBeLost = result.ok ? !job!.serverless && !!deps.files : detail === 'poll-timeout';
+        const requestId = mayBeLost && typeof output.requestId === 'string'
           && output.requestId === result.output.requestId && /^[A-Za-z0-9._~-]+$/.test(output.requestId) ? output.requestId : undefined;
         let s;
         try { s = deps.store.settle(grant.id, jobRef, cost, result.seconds, requestId); }
@@ -873,9 +876,10 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         // the provider's signed result link → a copy on this machine ⊕ a seat-scoped relay link (a failed copy never fails the run)
         if (job!.serverless) Object.assign(output, kept);
         else if (result.ok && deps.files) Object.assign(output, await deps.files.keep({ grant: grant.id, seat: seat.id, run: jobRef, job: jobId, output: result.output, base: policy.relay.publicBase ?? url.origin }, audit));
+        const lost = result.ok && output.fileStatus !== undefined && output.fileStatus !== 'kept';
         const refusal = !result.ok && s.settled === 0
           ? result.refusal ?? (detail === 'rate-limited' ? detail : undefined) : undefined;
-        const recovery = requestId && s.settled > 0 ? { request_id: requestId } : {};
+        const recovery = requestId && s.settled > 0 && (!result.ok || lost) ? { request_id: requestId } : {};
         audit({ ...recovery, event: 'run', grant: grant.id, seat: seat.id, job: jobId, outcome: result.ok ? 'ok' : refusal === 'provider-credit-out' ? 'refused' : 'error', costMicros: s.settled, seconds: Math.round(result.seconds), ms: now() - started, peer, ...(detail ? { detail } : {}), ...(refusal ? { code: refusal } : s.overrun ? { code: `overrun:${s.overrun}` } : {}) });
         key = null;
         const b = badge(deps.store, grant, seat, policy.jobs);
@@ -892,7 +896,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
             refusal ? STATUS[refusal] : 502,
           );
         }
-        return json({ ok: true, job: jobId, output, cost: usd(s.settled), seconds: Math.round(result.seconds), max_seconds: job!.maxSeconds, left: b.left, badge: b });
+        return json({ ok: true, ...recovery, job: jobId, output, cost: usd(s.settled), seconds: Math.round(result.seconds), max_seconds: job!.maxSeconds, left: b.left, badge: b });
       }
 
       const file = /^\/v1\/grant\/files\/([A-Za-z0-9_]{1,64})$/.exec(url.pathname);

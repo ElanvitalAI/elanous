@@ -5,7 +5,8 @@ import { parse as parseYaml, stringify as yamlStringify } from 'yaml';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 import { getGlobalWorkflowDir } from '../workflow-runtime/discovery.js';
 import { nextRuns } from './next-runs.js';
-import { buildCronLine, parseCronLine } from './schedule-registry.js';
+import { CHAT_CLOCK, changeChatClockJob, chatAutomationId, setChatClockJob } from './chat-clock.js';
+import { openSchedulesDb } from './schedule-registry.js';
 import { dispatchScheduleManage } from './schedule-manage-tool.js';
 
 import type { ScheduleAction as Action, ScheduleProposal } from './chat-schedule-types.js';
@@ -18,23 +19,25 @@ const projectId = (s: string): boolean => /^[a-z0-9][a-z0-9-]*$/i.test(s);
 
 export const PROPOSE_SCHEDULE_SPEC: LLMToolSpec = {
   name: 'propose_schedule',
-  description: 'Propose an Automation in chat. Returns a confirmation card and next runs; it never registers anything. Use when the person asks to automate a recurring organ mission or prompt.',
+  description: 'Use when someone asks in chat to schedule an automation, for example "every morning" or "매일 아침 9시에". Ask for a time if it is missing. Leave timezone out unless the person names one: the zone of this computer is used. This tool needs a title, an organ mission or prompt, and a five-field recurring cron rule. It returns a confirmation card and next runs; nothing is registered or runs until the person presses Set. While nobody is there a prompt Automation can only read, search and answer in the chat; if the request needs more (a file changed, something sent, bought or deleted), say that before they press Set and offer a version that only reports. That button reads «예약하기» on a Korean screen: name it in the language of the conversation. One-off requests such as "in two hours" or a past time cannot be represented by this recurring scheduler: explain that rather than making a recurring schedule.',
   parameters: { type: 'object', properties: {
     title: { type: 'string' },
     action: { type: 'object', description: 'Either {kind:"organ",organ,mission,project?} or {kind:"prompt",text}.' },
     rule: { type: 'string', description: 'Five-field cron expression, e.g. 0 8 * * 1 for Monday 08:00.' },
-    timezone: { type: 'string', description: 'IANA timezone.' },
-  }, required: ['title', 'action', 'rule', 'timezone'] },
+    timezone: { type: 'string', description: 'IANA timezone, only when the person names one.' },
+  }, required: ['title', 'action', 'rule'] },
 };
 
 export function proposeSchedule(args: Record<string, unknown>, now = new Date()): { proposal: ScheduleProposal } | { error: string } {
   const p = policy();
   const title = typeof args.title === 'string' ? args.title.trim() : '';
   const rule = typeof args.rule === 'string' ? args.rule.trim() : '';
-  const timezone = typeof args.timezone === 'string' ? args.timezone.trim() : '';
+  // The computer's own zone is always good: the clock that runs the Automation is that computer's.
+  const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const timezone = (typeof args.timezone === 'string' && args.timezone.trim()) || own;
   const action = args.action as Record<string, unknown> | null;
   if (!title || title.length > p.max_title_chars) return { error: `Title must be 1–${p.max_title_chars} characters.` };
-  if (!p.allowed_timezones.includes(timezone)) return { error: `Timezone ${timezone || '(missing)'} is not allowed by policy.` };
+  if (timezone !== own && !p.allowed_timezones.includes(timezone)) return { error: `Timezone ${timezone} is not allowed by policy.` };
   if (!action || typeof action !== 'object' || !p.allowed_actions.includes(String(action.kind))) return { error: 'Action is not allowed by policy.' };
   let safeAction: Action;
   if (action.kind === 'organ') {
@@ -45,43 +48,38 @@ export function proposeSchedule(args: Record<string, unknown>, now = new Date())
     safeAction = { kind: 'prompt', text: action.text.trim() };
   }
   const fields = rule.split(/\s+/);
-  if (fields.length !== 5 || !/^\d{1,2}$/.test(fields[0]!) || !/^\d{1,2}$/.test(fields[1]!) || fields[2] !== '*' || fields[3] !== '*' || !/^[0-6]$/.test(fields[4]!) || Number(fields[0]) > 59 || Number(fields[1]) < p.min_hour || Number(fields[1]) > p.max_hour) return { error: 'Use a weekly cron rule within the policy hours (minute hour * * weekday).' };
+  if (fields.length !== 5 || !/^\d{1,2}$/.test(fields[0]!) || !/^\d{1,2}$/.test(fields[1]!) || fields[2] !== '*' || fields[3] !== '*' || !/^([0-6]|\*)$/.test(fields[4]!) || Number(fields[0]) > 59 || Number(fields[1]) < p.min_hour || Number(fields[1]) > p.max_hour) return { error: 'Use a daily or weekly cron rule within the policy hours (minute hour * * weekday).' };
   const upcoming = nextRuns(rule, now, p.next_runs, { timeZone: timezone });
   if (upcoming.length !== p.next_runs) return { error: 'Rule has no valid upcoming runs.' };
   const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const humanRule = `Every ${days[Number(fields[4])]} ${fields[1]!.padStart(2, '0')}:${fields[0]!.padStart(2, '0')} ${timezone === 'Asia/Seoul' ? 'KST' : timezone}`;
+  const humanRule = `Every ${fields[4] === '*' ? 'day' : days[Number(fields[4])]} ${fields[1]!.padStart(2, '0')}:${fields[0]!.padStart(2, '0')} ${timezone === 'Asia/Seoul' ? 'KST' : timezone}`;
+  const conversation = typeof args.conversation === 'string' && /^[\w:.-]{1,200}$/.test(args.conversation) ? args.conversation : undefined;
   const id = createHash('sha256').update(JSON.stringify({ title, safeAction, rule, timezone })).digest('hex').slice(0, 20);
-  return { proposal: { id, title, action: safeAction, rule, timezone, humanRule, nextRuns: upcoming, actionSummary: safeAction.kind === 'organ' ? `${safeAction.organ}: ${safeAction.mission}` : safeAction.text } };
+  return { proposal: { id, title, action: safeAction, rule, timezone, humanRule, nextRuns: upcoming, actionSummary: safeAction.kind === 'organ' ? `${safeAction.organ}: ${safeAction.mission}` : safeAction.text, ...(conversation ? { conversation } : {}) } };
 }
 
 const pending = new Map<string, Promise<{ id: string } | { error: string }>>();
-/** Confirm through the same dispatch as `elanous schedule create`; the deterministic cron line is the retry key. */
-export function confirmSchedule(args: Record<string, unknown>, dispatch = dispatchScheduleManage): Promise<{ id: string } | { error: string }> {
+export interface ConfirmScheduleDeps { dispatch?: typeof dispatchScheduleManage; openDb?: typeof openSchedulesDb }
+/** Set, Start again and a changed time. The Automation goes on the clock of the Elanous service (chat-clock.ts), the same on Mac and Windows.
+ *  One set before that clock stays on the system's own scheduler until the person changes or stops it, so nothing runs twice.
+ *  `replaces` = the schedule id whose time the person changed. */
+export function confirmSchedule(args: Record<string, unknown>, deps: ConfirmScheduleDeps = {}): Promise<{ id: string } | { error: string }> {
+  const dispatch = deps.dispatch ?? dispatchScheduleManage;
   const proposed = proposeSchedule(args);
   if ('error' in proposed) return Promise.resolve(proposed);
   const { proposal } = proposed;
+  const replaces = typeof args.replaces === 'string' ? args.replaces : null;
   const active = pending.get(proposal.id);
   if (active) return active;
   const work = (async (): Promise<{ id: string } | { error: string }> => {
-    // Cron itself follows the host clock. Project the validated KST instants
-    // onto that clock so a UTC daemon still fires at 08:00 KST.
-    const hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (hostZone !== 'UTC' && hostZone !== proposal.timezone) return { error: `Host timezone ${hostZone} cannot safely run this Automation.` };
-    const hostCron = hostZone === proposal.timezone ? proposal.rule : (() => {
-      const instant = new Date(proposal.nextRuns[0]!);
-      return `${instant.getUTCMinutes()} ${instant.getUTCHours()} * * ${instant.getUTCDay()}`;
-    })();
-    // The live organ chat door is not on main yet. Keep the structured action
-    // in a workflow and fire it through the existing workflow prompt runner.
-    const command = `bun bin/elanous.mjs workflow run chat-schedule-${proposal.id}`;
-    const line = buildCronLine(hostCron, command);
-    const find = async (): Promise<string | undefined> => {
-      const listed = await dispatch({ action: 'list' }) as { schedules?: Array<{ id: string; cron?: string; command_full?: string }> };
-      const parsed = parseCronLine(line)!;
-      return listed.schedules?.find(row => row.cron === parsed.cron && row.command_full === parsed.command)?.id;
-    };
-    const existing = await find();
-    if (existing) return { id: existing };
+    const listed = await dispatch({ action: 'list' }) as { schedules?: Array<{ id: string; enabled?: boolean; run_via?: string; command_full?: string }>; error?: string };
+    if (!listed.schedules) return { error: listed.error ?? 'The list of Automations could not be read.' };
+    const mine = listed.schedules.filter(row => chatAutomationId(row.command_full) === proposal.id);
+    const old = mine.filter(row => row.run_via !== CHAT_CLOCK);
+    const running = old.find(row => row.enabled !== false);
+    if (running && !replaces) return { id: running.id };
+    const changed = replaces ? listed.schedules.find(row => row.id === replaces) : undefined;
+    if (replaces && (!changed || !chatAutomationId(changed.command_full))) return { error: 'The Automation to change was not found.' };
     const dir = getGlobalWorkflowDir();
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const file = join(dir, `chat-schedule-${proposal.id}.yaml`);
@@ -89,11 +87,20 @@ export function confirmSchedule(args: Record<string, unknown>, dispatch = dispat
       ? `Run the organ mission for ${proposal.action.organ}${proposal.action.project ? ` in project ${proposal.action.project}` : ''}: ${proposal.action.mission}`
       : proposal.action.text;
     if (!existsSync(file)) writeFileSync(file, yamlStringify({ name: `chat-schedule-${proposal.id}`, description: proposal.title, action: proposal.action, nodes: [{ id: 'run', prompt }] }), { flag: 'wx', mode: 0o600 });
-    const made = await dispatch({ action: 'create', cron: hostCron, command }) as { error?: string };
-    if (made.error) return { error: made.error };
-    const id = await find();
-    return id ? { id } : { error: 'Schedule was created but its registry id is unavailable.' };
-  })().finally(() => pending.delete(proposal.id));
+    const onClock = mine.find(row => row.run_via === CHAT_CLOCK);
+    const db = (deps.openDb ?? openSchedulesDb)();
+    try {
+      // Pressed twice: it is set already, and its missed times stay as they are.
+      const id = onClock?.enabled ? onClock.id : setChatClockJob(db, { automationId: proposal.id, title: proposal.title, prompt, rule: proposal.rule, timezone: proposal.timezone, session_id: proposal.conversation ?? null, organ: proposal.action.kind === 'organ' });
+      for (const row of [...old, ...(changed && changed.id !== id && !old.includes(changed) ? [changed] : [])]) {
+        const gone = await dispatch({ action: 'delete', id: row.id }) as { error?: string };
+        if (!gone.error) continue;
+        if (!onClock?.enabled) changeChatClockJob(db, id, 'delete');
+        return { error: gone.error };
+      }
+      return { id };
+    } finally { db.close(); }
+  })().catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) })).finally(() => pending.delete(proposal.id));
   pending.set(proposal.id, work);
   return work;
 }

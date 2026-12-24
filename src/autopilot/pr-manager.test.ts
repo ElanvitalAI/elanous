@@ -259,6 +259,22 @@ describe('makePrManager.upsertPr — 기존 PR 재활용(대표 2026-07-12)', ()
     return { run, calls };
   }
 
+  it('held dev bump requests a machine-readable committed diff even with color.ui=always', () => {
+    const { run, calls } = forecastRunner({ census: 'empty' });
+    const branch = 'release-version-dev-bump-1-1';
+    const manager = makePrManager((cmd, args, opts) => args.includes('symbolic-ref')
+      ? { ok: true, out: `refs/heads/${branch}` }
+      : run(cmd, args, opts));
+    const result = manager.upsertPr({
+      ...input, branch, title: 'version: 0.4.20-dev.0',
+      draft: true, landCurrentHead: true,
+    });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(calls.find(call => call.includes('--unified=0'))).toContain('--no-color');
+    // An empty diff still requires the normal forecast.
+    expect(calls.some(call => call.some(arg => arg.includes('/pulls?state=open')))).toBe(true);
+  });
+
   it('census 미측정을 conflict:null 원장에 남기고 push는 계속한다', () => {
     const home = mkdtempSync(join(tmpdir(), 'pr-push-forecast-census-'));
     const previousHome = process.env.HOME;

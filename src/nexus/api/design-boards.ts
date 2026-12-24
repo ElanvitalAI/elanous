@@ -30,11 +30,16 @@ import { createHash, randomUUID } from 'node:crypto';
 import { recordDesignEvent, type DesignEvent } from '../../design/design-events.js';
 import { listGeneratedMedia } from '../../design/genjob-media-ref.js';
 import { noteOwner, mayTouch } from '../../graph-runner/run-owner.js';
+import { createGuardedDesignDevice } from '../../graph-runner/capability-providers/design-gen-registry.js';
+import { listDesignOrders, startDesignOrder, retryDesignOrder } from './design-orders.js';
+import type { DesignGenPorts } from '../../graph-runner/genjob-design-provider.js';
+import { SubmitRefused } from '../../graph-runner/gen-job.js';
 import { designRunEngine } from './graphs-api.js';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { isProjectPngName } from '../../design/png-name.js';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { createMemberStore } from '../members/member-store.js';
-import { lockSpaceSystem, resolveSpaceSystemDefault } from '../../design/space-system-default.js';
+import { canLockSpaceSystem, lockSpaceSystem, resolveSpaceSystemDefault, unlockSpaceSystem } from '../../design/space-system-default.js';
 import { libraryDir } from '../../design/design-library.js';
 import { defaultDesignSystemsDir, listDesignSystems } from '../../design/design-systems.js';
 import { readCssRootTokens } from '../../design/css-root-tokens.js';
@@ -122,11 +127,13 @@ export interface DesignBoardsRouteDeps {
   instanceRoot: () => string;
   askEdit: (system: string, user: string) => Promise<string>;
   designRun: typeof designRunEngine;
+  designDevice: (root: string, project: string) => DesignGenPorts;
   person: string | null;
 }
 
 const liveDeps: DesignBoardsRouteDeps = {
   designRun: designRunEngine,
+  designDevice: (root, projectRoot) => createGuardedDesignDevice({ root, projectRoot }),
   person: null,
   instanceRoot: effectiveInstanceRoot,
   resolveRepository: () => resolveDesignRepository(designCheckLiveDeps),
@@ -284,8 +291,18 @@ async function handleDesignBoardsInner(
   if (pathname === DESIGN_BOARDS_PATH) {
     if (method === 'GET') {
       try {
-        const inherited = spaceTokens(req);
-        return jsonResponse({ ...listDesignBoardRows(deps), defaultSystemId: inherited.systemId }, 200);
+        const p = project(deps);
+        const dir = p.repoRoot && join(p.repoRoot, '.elanous', 'design');
+        let assets: string[] = [];
+        if (dir && existsSync(dir) && lstatSync(dir).isDirectory() && lstatSync(join(p.repoRoot!, '.elanous')).isDirectory()) {
+          assets = readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isFile() && isProjectPngName(entry.name)).map(entry => entry.name).sort();
+        }
+        const spaceId = new URL(req.url).searchParams.get('space');
+        const hasSession = (req.headers.get('cookie') ?? '').includes('__Host-elanous_member_session=');
+        const lock = spaceLock(req);
+        const canLock = !!spaceId && hasSession && canLockSpaceSystem(spaceId, authenticatedMember(req));
+        const systems = spaceId ? [...new Map([defaultDesignSystemsDir(), libraryDir()].flatMap(dir => listDesignSystems(dir)).map(system => [system.id, { id: system.id, name: system.name }])).values()] : [];
+        return jsonResponse({ ...listDesignBoardRows(deps), assets, defaultSystemId: lock.systemId, choiceKnown: lock.known, systemMissing: lock.missing, canLock, systems }, 200);
       } catch { return jsonResponse({ ok: false, reason: 'Space design system access refused' }, 403); }
     }
     if (method === 'POST') return createBoard(req, deps);
@@ -304,6 +321,20 @@ async function handleDesignBoardsInner(
     return handleDesignApply(req, p.repoRoot!, id, () => deps.store(p.repoRoot!).loadBoard(id));
   }
   if (method === 'GET') {
+    const assetName = new URL(req.url).searchParams.get('asset');
+    if (assetName !== null) {
+      if (!isProjectPngName(assetName)) return jsonResponse({ ok: false, reason: 'invalid-asset' }, 400);
+      const p = project(deps);
+      if (p.reason) return jsonResponse({ ok: false, reason: p.reason }, 409);
+      try {
+        if (!deps.store(p.repoRoot!).loadBoard(id)) return jsonResponse({ ok: false, reason: 'not-found' }, 404);
+        const parent = join(p.repoRoot!, '.elanous');
+        const dir = join(parent, 'design');
+        const file = join(dir, assetName);
+        if (![parent, dir].every(path => lstatSync(path).isDirectory()) || !lstatSync(file).isFile()) throw new Error('Not a regular asset');
+        return new Response(new Uint8Array(readFileSync(file)), { headers: { 'content-type': 'image/png', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+      } catch { return jsonResponse({ ok: false, reason: 'unreadable' }, 404); }
+    }
     const frameId = new URL(req.url).searchParams.get('playtest-frame');
     if (frameId !== null) return playtestFrame(req, id, frameId, deps);
     return getBoard(id, deps);
@@ -317,6 +348,27 @@ async function runBoardAction(req: Request, id: string, deps: DesignBoardsRouteD
   const parsed = await readJson(req);
   if (!parsed.ok || !isObj(parsed.body)) return jsonResponse({ ok: false, reason: 'invalid-system' }, 400);
   const { action, systemId } = parsed.body;
+  if (action === 'design-order-list' || action === 'design-order-start' || action === 'design-order-retry') {
+    const person = deps.person;
+    if (!person) return jsonResponse({ ok: false, reason: 'not-found' }, 404);
+    const p = project(deps);
+    if (p.reason || !p.repoRoot) return jsonResponse({ ok: false, reason: p.reason }, 409);
+    try { if (!deps.store(p.repoRoot).loadBoard(id)) return jsonResponse({ ok: false, reason: 'not-found' }, 404); }
+    catch { return jsonResponse({ ok: false, reason: 'not-found' }, 404); }
+    const scope = { root: deps.instanceRoot(), project: p.repoRoot, board: id, person };
+    const device = deps.designDevice(scope.root, scope.project);
+    try {
+      if (action === 'design-order-list') return jsonResponse({ ok: true, orders: await listDesignOrders(scope, device) });
+      if (action === 'design-order-start') {
+        if (typeof parsed.body.ask !== 'string' || !parsed.body.ask.trim()) return jsonResponse({ ok: false, reason: 'invalid-request' }, 400);
+        return jsonResponse({ ok: true, order: await startDesignOrder(scope, device, parsed.body.ask) });
+      }
+      if (typeof parsed.body.orderId !== 'string') return jsonResponse({ ok: false, reason: 'invalid-request' }, 400);
+      return jsonResponse({ ok: true, order: await retryDesignOrder(scope, device, parsed.body.orderId) });
+    } catch (error) {
+      return jsonResponse({ ok: false, reason: error instanceof SubmitRefused ? error.message : 'Order status is not known.' }, error instanceof SubmitRefused ? 409 : 503);
+    }
+  }
   if (action === 'one-line-start' || action === 'one-line-state' || action === 'one-line-pick') {
     const notFound = () => jsonResponse({ ok: false, reason: 'not-found' }, 404);
     const person = deps.person;
@@ -362,6 +414,19 @@ async function runBoardAction(req: Request, id: string, deps: DesignBoardsRouteD
   if (action === 'measure-windows-screen') return jsonResponse({ ok: true, windowsScreen: await deps.windowsSize() }, 200);
   if (action === 'three-screens') return threeScreens(parsed.body, id, deps);
   if (action === 'playtest') return playtest(req, id, deps);
+  if (action === 'undo') {
+    const p = project(deps);
+    if (p.reason) return jsonResponse({ ok: false, why: p.reason }, 409);
+    try {
+      const store = deps.store(p.repoRoot!);
+      const board = store.loadBoard(id);
+      if (!board) return jsonResponse({ ok: false, why: 'Board not found' }, 404);
+      if (typeof parsed.body.revision === 'string' && parsed.body.revision !== withRevision(board).revision) return jsonResponse({ ok: false, why: 'The board changed' }, 409);
+      const previous = store.applyFlowEvent({ type: 'design.board.flow.requested', mutation: { kind: 'undo', boardId: id } }).board;
+      if (JSON.stringify(previous) === JSON.stringify(board)) return jsonResponse({ ok: false, why: 'Nothing to undo' }, 422);
+      return jsonResponse({ ok: true, board: withRevision(previous) });
+    } catch { return jsonResponse({ ok: false, why: 'Could not undo' }, 422); }
+  }
   if (action === 'propose-edit') {
     const { frameId, say } = parsed.body;
     if (typeof frameId !== 'string' || typeof say !== 'string') return jsonResponse({ ok: false, why: 'Invalid request' }, 400);
@@ -585,6 +650,14 @@ function authenticatedMember(req: Request): string {
   return memberId;
 }
 
+/** What is locked, without reading the system's files. known = false: nobody is signed in to the space, so nobody can say. */
+function spaceLock(req: Request): { systemId: string | null; known: boolean; missing: boolean } {
+  const spaceId = new URL(req.url).searchParams.get('space');
+  if (!spaceId || !(req.headers.get('cookie') ?? '').includes('__Host-elanous_member_session=')) return { systemId: null, known: false, missing: false };
+  const systemId = resolveSpaceSystemDefault(spaceId, authenticatedMember(req));
+  return { systemId, known: true, missing: systemId !== null && ![defaultDesignSystemsDir(), libraryDir()].some(root => listDesignSystems(root).some(system => system.id === systemId)) };
+}
+
 function spaceTokens(req: Request): { systemId: string | null; tokens: Record<string, string> | null } {
   const spaceId = new URL(req.url).searchParams.get('space');
   if (!spaceId) return { systemId: null, tokens: null };
@@ -603,6 +676,14 @@ function spaceTokens(req: Request): { systemId: string | null; tokens: Record<st
 async function createBoard(req: Request, deps: DesignBoardsRouteDeps): Promise<Response> {
   const parsed = await readJson(req);
   if (!parsed.ok || !isObj(parsed.body)) return jsonResponse({ ok: false, reason: 'invalid-json' }, 400);
+  if (parsed.body.action === 'unlock-space-system') {
+    const spaceId = new URL(req.url).searchParams.get('space');
+    if (!spaceId) return jsonResponse({ ok: false, reason: 'Choose a space' }, 400);
+    try {
+      unlockSpaceSystem(spaceId, authenticatedMember(req));
+      return jsonResponse({ ok: true }, 200);
+    } catch { return jsonResponse({ ok: false, reason: 'Space design system access refused' }, 403); }
+  }
   if (parsed.body.action === 'save-palette' || parsed.body.action === 'load-palettes') {
     const kind = parsed.body.scope;
     let scope: PaletteScope;

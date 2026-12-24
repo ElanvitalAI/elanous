@@ -6,6 +6,7 @@ import { videoJob } from '../compute-grant/client.js';
 import { video } from './commands/video.js';
 import type { StudioContext } from './registry.js';
 import { createSeatVideoRunner } from './runner-video.js';
+import { createStudioServer } from './server.js';
 
 test('video validates workspace and duration before using the second file and translating the cap', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mcp-video-'));
@@ -34,5 +35,12 @@ test('video validates workspace and duration before using the second file and tr
     expect(requests).toHaveLength(0);
     expect(await video.run(ctx, { image_path })).toEqual({ code: 'seat-cap-reached', message: '이 좌석의 영상 1건을 이미 썼어요.' });
     expect(requests).toMatchObject([{ job: videoJob, input: { seconds: 10 } }]);
+    const serve = createStudioServer(new Map([['video', video]]), { ...ctx, locale: 'en' });
+    const reply = await serve({ jsonrpc: '2.0', id: 2, method: 'tools/call',
+      params: { name: 'video', arguments: { image_path } } });
+    expect(reply?.result).toMatchObject({
+      content: [{ type: 'text', text: 'You have already used the one video for this seat.' }],
+      structuredContent: { code: 'seat-cap-reached' },
+    });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

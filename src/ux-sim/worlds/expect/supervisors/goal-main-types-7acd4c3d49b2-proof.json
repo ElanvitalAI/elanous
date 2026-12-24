@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-7ACD4C3D49B2-PROOF": {
+      "expect": "green",
+      "reason": "The reported test typechecks and the reader retains the last override.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

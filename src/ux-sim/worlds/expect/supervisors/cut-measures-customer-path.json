@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CUT-MEASURES-CUSTOMER-PATH": {
+      "expect": "green",
+      "reason": "The real release graph delegates advisory host selection to pregate itself.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

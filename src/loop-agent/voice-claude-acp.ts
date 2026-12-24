@@ -34,6 +34,7 @@ export interface ClaudeAcpVoiceTurnOpts {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly site?: string;
+  readonly noTools?: boolean;
 }
 
 const VOICE_TEXT_ONLY_PREAMBLE = [
@@ -134,13 +135,13 @@ export async function runClaudeAcpVoiceTurn(
     const result = await runTurn({
       spec,
       cwd,
-      prompt: formatVoiceAcpPrompt(messages),
+      prompt: (opts.noTools ? 'Do not use any tools, read files, search, or browse. Answer only from the text below.\n\n' : '') + formatVoiceAcpPrompt(messages),
       model: opts.model,
       ...(typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
         ? { timeoutMs: opts.timeoutMs }
         : {}),
       permission: (req) => {
-        const decision = authoringPermission(req);
+        const decision = opts.noTools ? { decision: 'deny' as const, reason: 'this turn has no tools' } : authoringPermission(req);
         if (decision.decision === 'deny') denied += 1;
         return decision;
       },

@@ -118,7 +118,8 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       const rl = await import('./role-llm.js');
       const { DEFAULT_LLM } = await import('../kit/resource-facts/defaults.js');
       const vpick = rl.agentVoiceSteps(id, c?.voice.model ?? null, rl.loopVoicePolicy());
-      const vchain = rl.voiceRouteChain(null, vpick.steps, DEFAULT_LLM.routes);
+      const vnamed = rl.voiceRouteChain(null, vpick.steps, DEFAULT_LLM.routes);
+      const vchain = rl.loopVoicePolicy().declaredChainOnly?.includes(id.toLowerCase()) ? rl.subscriptionSteps(vnamed, DEFAULT_LLM.routes) : vnamed;
       const lastVoice = mem.cases(200).filter(r => r.kind === 'voice').pop() as { extra?: { model?: unknown } } | undefined;
       const voiceLine = `voice ${vpick.override ? `agent.yaml ${vpick.override}` : 'policy'}${vpick.grade ? ` · grade ${vpick.grade}` : ''} · chain ${vchain.map(v => `${v.id}(${v.model})`).join(' → ') || 'role default'} · last used ${typeof lastVoice?.extra?.model === 'string' ? lastVoice.extra.model : '—'}`;
       print({ ...k, voice: { override: vpick.override, grade: vpick.grade, chain: vchain.map(v => v.id), lastUsed: typeof lastVoice?.extra?.model === 'string' ? lastVoice.extra.model : null }, recent }, o.json, [`${stageLabel(id, c?.name ?? v3?.name ?? id)} (${id}) · level ${lvl.level} (by ${lvl.by} ${lvl.at}) · last tick ${k.lastTickAt ?? '—'} · ticks ${s.ticks} · body ${hasBody(id) ? 'yes' : v3 ? `v3 ${v3.body} · L0 ${stageLabel(v3.supervisor)}` : BESPOKE_AGENTS[id] ? `bespoke (${BESPOKE_AGENTS[id]})` : 'none'}`,
@@ -477,7 +478,7 @@ export function registerAgentCommands(loop: Command): void {
         const { runScalePass } = await import('./v3/scale-outside.js');
         const { liveScaleDispatch, scaleLine } = await import('./v3/scale-dispatch.js');
         const root = liveStateRoot();
-        const r = await runScalePass(agentHome(root, agent), async () => { const d = await liveScaleDispatch(agent, root); return { leased: d.leased, line: scaleLine(d.status) ?? 'scale status unknown' }; });
+        const r = await runScalePass(agentHome(root, agent), async () => { const d = await liveScaleDispatch(agent, root); return { leased: d.leased, line: scaleLine(d.status) }; });
         console.log(JSON.stringify(r));
         if ('error' in r && r.error) process.exitCode = 1;
       } catch (e) { console.error(`loop scale-pass: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; } finally { await releaseBrains(); }

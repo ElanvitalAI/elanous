@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-PR-BIRTH-PREGATE-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-pr-birth-pregate-proof.ts

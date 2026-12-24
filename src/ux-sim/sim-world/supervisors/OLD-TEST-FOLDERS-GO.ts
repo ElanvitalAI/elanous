@@ -51,9 +51,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       chmodSync(join(tmp, 'elanous-test-old/node_modules/p'), 0o555);
 
       // C1 the list deletes nothing, and says the same as the pass that does
-      const dry = runTestFolders({ apply: false, policy }, deps('TMPDIR=/tmp/elanous-test-held\0')), names = () => readdirSync(tmp).sort();
+      const dry = runTestFolders({ apply: false, policy, stateRoot: join(base, 'isolated') }, deps('TMPDIR=/tmp/elanous-test-held\0')), names = () => readdirSync(tmp).sort();
       const all = names(), before = existsSync(join(tmp, 'elanous-test-old/state/a.json'));
-      const run = runTestFolders({ apply: true, policy }, deps('TMPDIR=/tmp/elanous-test-held\0'));
+      const run = runTestFolders({ apply: true, policy, stateRoot: join(base, 'isolated') }, deps('TMPDIR=/tmp/elanous-test-held\0'));
       ctx.recorder.event('tests.pass', { removed: run.removed, seen: run.seen, kept: run.kept, left: names() });
       assert.deepEqual([before, dry.folders, all.length], [true, run.folders, 9]);
       // C2 the old ones went, a simulation run kept its receipt, and each folder that could be work is still there with its reason
@@ -63,8 +63,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // E1 the link was removed, not what it points at
       assert.equal(readFileSync(join(outside, 'thesis.md'), 'utf8'), 'mine');
       // E2 a second pass finds nothing left to do; when processes cannot be read, nothing goes
-      assert.equal(runTestFolders({ apply: true, policy }, deps('elanous-test-held')).removed, 0);
-      const blind = runTestFolders({ apply: true, policy }, { ...deps(), inUse: () => { throw Error('no /proc'); } });
+      assert.equal(runTestFolders({ apply: true, policy, stateRoot: join(base, 'isolated') }, deps('elanous-test-held')).removed, 0);
+      const blind = runTestFolders({ apply: true, policy, stateRoot: join(base, 'isolated') }, { ...deps(), inUse: () => { throw Error('no /proc'); } });
       assert.deepEqual([blind.removed, /no \/proc/u.test(blind.refused ?? ''), names().includes('elanous-test-held')], [0, true, true]);
 
       // E3 root's processes show their files to root only. Asked as root, one of them works in the folder: it stays. Root not allowed, or a
@@ -72,7 +72,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       lay(tmp, { 'elanous-test-free': { hours: 5, files: { 'a.txt': 'a' } } });
       const secret = 'sim-value-nobody-may-see', env = `/home/u\nbun\0SIM_API_TOKEN=${secret}\0`; // an environment is read to compare names, never to keep
       const ours = { status: 0, stdout: `${env}\nUNREAD /proc/1\n` };
-      const pass = (root: ReturnType<ReadProcesses>) => runTestFolders({ apply: true, policy }, { ...deps(), inUse: () => processText(asRoot => asRoot ? root : ours) });
+      const pass = (root: ReturnType<ReadProcesses>) => runTestFolders({ apply: true, policy, stateRoot: join(base, 'isolated') }, { ...deps(), inUse: () => processText(asRoot => asRoot ? root : ours) });
       const refused = [pass({ status: 1, stdout: env }), pass({ status: 0, stdout: `${env}\nUNREAD /proc/41\n` })], shut = refused.map(r => [r.removed, r.refused]);
       const open = pass({ status: 0, stdout: `${env}\n/tmp/elanous-test-held\n` });
       ctx.recorder.event('tests.processes', { shut, removed: open.folders, kept: open.kept });
@@ -87,7 +87,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       lay(tmp, { 'elanous-test-listed': quiet, 'elanous-test-again': quiet });
       const listed = (minutes: number) => {
         const now = NOW + minutes * HOUR / 60, list = openDeletionList(join(base, 'listed.json'), new Date(now), 60);
-        const r = runTestFolders({ apply: true, policy, list }, { ...deps('elanous-test-held'), now: () => now }); list.save(); return r;
+        const r = runTestFolders({ apply: true, policy, list, stateRoot: join(base, 'isolated') }, { ...deps('elanous-test-held'), now: () => now }); list.save(); return r;
       };
       const first = listed(0), stood = [first.removed, first.kept['not listed before'], names().includes('elanous-test-listed')];
       renameSync(dirOf('elanous-test-again'), join(base, 'moved')); lay(tmp, { 'elanous-test-again': quiet, 'elanous-test-later': quiet });
@@ -96,7 +96,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual([stood, early, second], [[0, 2, true], 0, [dirOf('elanous-test-listed')]]);
       assert.ok(names().includes('elanous-test-again') && names().includes('elanous-test-later'));
 
-      // C3 the tick: shipped off · one named server only · every two hours · then every cloud server that stays, never a spot, a local machine or HQ
+      // Body runs use the same pass, with the run name protecting every candidate in it.
+      const stateRoot = join(base, 'instance'), runs = join(stateRoot, 'elans/runs');
+      const ended = join(runs, 'run-ended/bodies/body-a'), live = join(runs, 'run-live/bodies/body-b');
+      const sim = 'simkit/simkit-20261223010203-77';
+      lay(ended, { [`tmp/${sim}`]: { hours: 9, files: { 'simkit-receipt.json': '{}', 'universe/data': 'x' } },
+        'tmp/elanous-test-github': { hours: 9, files: { '.git/HEAD': 'ref', '.git/config': 'url = https://github.com/a/b' } },
+        'tmp/other-name': { hours: 9, files: { 'data': 'x' } }, artifacts: { hours: 9, files: { 'result': 'x' } } });
+      lay(live, { 'tmp/elanous-test-live': { hours: 9, files: { 'data': 'x' } } });
+      const bodyPolicy = { ...policy, roots: [] };
+      const bodyPass = (inUse: () => string) => runTestFolders({ apply: true, policy: bodyPolicy, stateRoot }, { ...deps(), inUse });
+      const noRead = bodyPass(() => { throw Error('unreadable'); });
+      assert.equal(noRead.removed, 0);
+      const cleaned = bodyPass(() => `run-live`);
+      assert.equal(cleaned.removed, 1);
+      assert.deepEqual(readdirSync(join(ended, 'tmp', sim)), ['simkit-receipt.json']);
+      for (const path of [join(ended, 'tmp/elanous-test-github'), join(ended, 'tmp/other-name/data'), join(ended, 'artifacts/result'), join(live, 'tmp/elanous-test-live/data')]) assert.ok(existsSync(path));
+      ctx.recorder.event('tests.body-tmp', { removed: cleaned.removed, kept: cleaned.kept, refused: !!noRead.refused });
+
+      // C3 the tick: shipped off · one named server only · every two hours · then every local or fixed host, never a spot or HQ
       const ledger = join(base, 'events.jsonl');
       const meta: Record<string, Record<string, unknown>> = { 'sim-a': { paid: true, paidApproved: true, tags: ['role:gate', 'cloud:aws'] }, 'sim-b': { paid: true, paidApproved: true, tags: ['role:gate', 'cloud:aws'] },
         'sim-local': { tags: ['role:gate'] }, 'sim-spot': { paid: true, paidApproved: true, preemptible: true, tags: ['role:gate', 'cloud:aws', 'market:spot'] } };
@@ -114,7 +132,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const asked = [await tick(null, 0), await tick('sim-a', 5), await tick('sim-a', 65), await tick('sim-a', 125), await tick('*', 130), await tick('*', 250, '')];
       const tests = JSON.parse(readFileSync(file, 'utf8')).tests;
       ctx.recorder.event('tests.tick', { asked, tests });
-      assert.deepEqual(asked, [[], ['sim-a'], [], ['sim-a'], ['sim-b'], ['sim-a', 'sim-b']]);
+      assert.deepEqual(asked, [[], ['sim-a'], [], ['sim-a'], ['sim-b', 'sim-local'], ['sim-a', 'sim-b', 'sim-local']]);
       // a server whose install does not know the word yet says so in the record, and the tick goes on
       assert.match(tests['sim-b'].error, /exit 1/u);
       return { ok: true };

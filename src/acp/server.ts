@@ -26,10 +26,13 @@
 //
 // Related: src/acp/client.ts (elanous-as-client path — pre-MT5 work).
 
+import halfAnswerPolicy from '../../graphs/policies/chat-half-answer.yaml';
 import { ACP_LOGIN_METHOD_ID, acpAuthMethods } from './auth-methods.js';
+import { turnFailureError } from './turn-failure.js';
 // The v1 entry with the unstable set — what SDK 1.5's default entry carried (no schema narrowing).
 import * as acp from '@agentclientprotocol/sdk/unstable';
 import { ndJsonStream, RequestError } from '@agentclientprotocol/sdk';
+import { OutputBacklog } from '../web-terminal/output-backlog.js';
 import type {
   InitializeRequest, InitializeResponse,
   AuthenticateRequest, AuthenticateResponse,
@@ -44,8 +47,12 @@ import type {
   SessionNotification,
 } from '@agentclientprotocol/sdk/unstable';
 import { randomBytes } from 'node:crypto';
+import { write as writeHalfAnswer, clear as clearHalfAnswer, recover as recoverHalfAnswer, keepStopped, answerSaved } from './half-answer.js';
+
+const halfAnswerIntervalMs = Number(halfAnswerPolicy.interval_ms);
 import type { NormalizedAttachment } from './content-blocks.js';
 import { debug, redactSecretText } from '../debug/log.js';
+import acpPolicy from '../../graphs/policies/acp-pool.yaml';
 import {
   globalDualRoleManager,
   type DualRoleManager,
@@ -103,12 +110,15 @@ import { rgJsonMatchesAsync } from '../tool-runtime/ripgrep-core.js';
 import { adoptSession, appendMessage, loadSession } from '../session/index.js';
 // ⛔ 툴 추적은 «떼어낸» 모듈이 갖는다 — 시험이 「모양」이 아니라 「동작」을 물게 하려고(리뷰 must-fix).
 import { persistAcpToolTrace } from './tool-trace.js';
+import { toolFailure } from './tool-outcome.js';
 import { readOriginSessionMeta } from './origin-session-meta.js';
 import type { CodexPlugin } from './codex-plugins.js';
 import { flattenMcpServersToCodexConfig } from './codex-approval-adapter.js';
 import { runAcpTurn } from './turn-runner.js';
 import type { AcpPermissionApprovalRequest } from './client.js';
-import { createAcpSessionApprovalPolicy, type AcpToolApprovalResult } from './tool-approval.js';
+import { automationMayUse } from './automation-tools.js';
+import { readInputSourceMeta } from './input-source-meta.js';
+import { acpApprovalTitle, createAcpSessionApprovalPolicy, type AcpToolApprovalResult } from './tool-approval.js';
 import { projectPwaToolResult, type ToolResultMeta } from '../nexus/api/tool-result-projection.js';
 import type { LlmBrand } from '../llm-vision-capability.js';
 import {
@@ -229,9 +239,51 @@ export interface AcpServerSession {
   cwd: string;
   createdAt: number;
   aborted: boolean;
+  /** CHAT-ONE-ANSWER-AT-A-TIME — the turn that runs now, and the messages that wait for it (other windows, a phone). */
+  running?: AcpRunningTurn;
+  waiting?: AcpWaitingPrompt[];
   /** End the approval questions that still wait when the person presses Stop. */
   stopQuestions?: Set<() => void>;
+  /** Current ordinary ACP answer, only while its prompt is running. */
+  activeAnswer?: () => string;
+  saveActiveHalfAnswer?: () => void;
   codexArgs: readonly string[];
+}
+
+/** `stopped` stays true for this turn even when the next turn of the session has begun. */
+interface AcpRunningTurn { stopped: boolean; ended: Promise<void> }
+interface AcpWaitingPrompt { owner: object; start: (run: boolean) => void }
+
+/** One turn per session. Resolves with the end of this turn, or null when its sender stopped the message while it waited. */
+async function takeAcpTurn(s: AcpServerSession, owner: object): Promise<{ turn: AcpRunningTurn; end: () => void } | null> {
+  if (s.running) {
+    const run = await new Promise<boolean>((start) => { (s.waiting ??= []).push({ owner, start }); });
+    if (!run) return null;
+  }
+  let ended!: () => void;
+  const turn: AcpRunningTurn = { stopped: false, ended: new Promise((resolve) => { ended = resolve; }) };
+  s.running = turn;
+  return { turn, end: () => {
+    ended();
+    if (s.running === turn) startNextAcpTurn(s);
+  } };
+}
+
+function startNextAcpTurn(s: AcpServerSession): void {
+  delete s.running;
+  s.waiting?.shift()?.start(true);
+}
+
+/** Stop the running turn. The next message starts when the turn has ended, or after the grace. */
+function stopAcpTurn(s: AcpServerSession): void {
+  s.aborted = true;
+  for (const end of s.stopQuestions ?? []) end();
+  const turn = s.running;
+  if (!turn || turn.stopped) return;
+  turn.stopped = true;
+  const timer = setTimeout(() => { if (s.running === turn) startNextAcpTurn(s); }, acpPolicy.stopped_turn_grace_ms);
+  (timer as unknown as { unref?: () => void }).unref?.();
+  void turn.ended.then(() => clearTimeout(timer));
 }
 
 export interface AcpServerOptions {
@@ -474,7 +526,7 @@ export interface AcpServerHandle {
    *  browser). Wire: `agent_thought_chunk` + `elanous/term/terminalOutput`
    *  envelope (sibling to `pushUiEnvelope`). Caps-gated by
    *  `ElanousTermClientCapabilities.terminalOutput`. */
-  terminalOutput(sessionId: string, terminalId: string, data: string): Promise<boolean>;
+  terminalOutput(sessionId: string, terminalId: string, data: string, at?: number): Promise<boolean>;
   /** WT-S-1 — broadcast PTY exit. Same wire as `terminalOutput`. */
   terminalExit(sessionId: string, terminalId: string, code: number): Promise<boolean>;
   /** WT-M-1 — emit a `terminalInputActivity` envelope so peers attached
@@ -588,8 +640,10 @@ export function summarizeToolArgs(args: unknown, maxKeys = 6, maxChars = 200): R
 export function describeToolResult(result: unknown): { ok: boolean; error?: string; shape: string } {
   if (result && typeof result === 'object' && !Array.isArray(result)) {
     const err = (result as Record<string, unknown>).error;
-    if (typeof err === 'string' && err.length > 0) {
-      return { ok: false, error: redactSecretText(err.slice(0, 300)), shape: 'object' };
+    const said = typeof err === 'string' && err.length > 0;
+    // The log says what the page says: an answer that worked and carries a warning is not a failure.
+    if (toolFailure(result) !== null) {
+      return { ok: false, ...(said ? { error: redactSecretText(err.slice(0, 300)) } : {}), shape: 'object' };
     }
     return { ok: true, shape: `object(${Object.keys(result as object).length})` };
   }
@@ -887,6 +941,8 @@ export interface AcpTurnContext {
   }) => Promise<AcpApprovalDecision>;
   /** The session-scoped gate used by core-turn tool dispatchers. */
   approveTool?: (req: Parameters<AcpTurnContext['requestApproval']>[0]) => Promise<AcpToolApprovalResult>;
+  /** Interactive hosts ask for paid calls even with their own approvals; absent on scheduled turns. */
+  approvePaidTool?: (req: Parameters<AcpTurnContext['requestApproval']>[0]) => Promise<AcpToolApprovalResult>;
 }
 
 /** F1 — Phase 3 · resolved decision from `AcpTurnContext.requestApproval`.
@@ -1052,6 +1108,8 @@ interface AcpServerContext {
  *  caps captured at initialize time stay fresh). */
 interface SessionPeer {
   sessionUpdate: (u: unknown) => Promise<void>;
+  /** Resolves when this peer's network has taken nearly everything sent to it. */
+  caughtUp: () => Promise<void>;
   getUiCaps: () => ElanousUiClientCapabilities;
   /** WT-S-1 — same lazy pattern as `getUiCaps`. Returns the peer's
    *  negotiated `ElanousTermClientCapabilities`. */
@@ -1121,6 +1179,7 @@ function wireAcpConnection(
   audience: AcpAudience = 'unknown',
   localDesktop = false,
   webClient = false,
+  caughtUp: () => Promise<void> = () => Promise.resolve(),
 ): acp.AgentConnection {
   const { sessions, sessionPeers, awarePeers, plainEnvelopeLogged, dualRole, approvalPolicy, opts } = ctx;
   // 2026-05-13 (M2 of AskUserQuestion cross-surface) — bound connection
@@ -1146,6 +1205,7 @@ function wireAcpConnection(
       if (!boundConnection) return Promise.resolve();
       return boundConnection.sessionUpdate(u);
     },
+    caughtUp,
     getUiCaps: () => clientUiCaps,
     getTermCaps: () => clientTermCaps,
     getAskCaps: () => clientAskCaps,
@@ -1201,6 +1261,8 @@ function wireAcpConnection(
     opts2?: {
       uiGate?: keyof ElanousUiClientCapabilities;
       termGate?: keyof ElanousTermClientCapabilities;
+      /** How this update reaches one peer; default: as it is, at once. */
+      via?: (peer: SessionPeer) => Promise<unknown>;
     },
   ): Promise<{ delivered: number }> => {
     const peers = sessionPeers.get(sessionId);
@@ -1242,7 +1304,7 @@ function wireAcpConnection(
         seenPeerIds.add(p.peerId);
       }
       delivered += 1;
-      tasks.push(p.sessionUpdate({ sessionId, update }));
+      tasks.push(opts2?.via ? opts2.via(p) : p.sessionUpdate({ sessionId, update }));
     }
     {
       debug.log('acp.broadcast', 'fanout', () => ({
@@ -1276,6 +1338,30 @@ function wireAcpConnection(
       { uiGate: method },
     );
     return delivered > 0;
+  };
+
+  /** Each viewer waits for itself: a phone that went to sleep must not hold back the desktop on the same session. */
+  const backlogs = new WeakMap<SessionPeer, Map<string, OutputBacklog>>();
+  const backlogOf = (peer: SessionPeer, sessionId: string, terminalId: string): OutputBacklog => {
+    let own = backlogs.get(peer);
+    if (!own) backlogs.set(peer, own = new Map());
+    const key = `${sessionId}\n${terminalId}`;
+    let backlog = own.get(key);
+    if (!backlog) {
+      own.set(key, backlog = new OutputBacklog(
+        async (data, count) => {
+          await peer.sessionUpdate({ sessionId, update: { sessionUpdate: 'agent_thought_chunk',
+            content: { type: 'text', text: formatElanousTermEnvelope({ method: 'terminalOutput', payload: { terminalId, data, ...count } }) } } });
+          await peer.caughtUp();
+        },
+        async () => {
+          const { paintPreviewTerminalNow } = await import('../web-terminal/preview-tap-registry.js');
+          return () => paintPreviewTerminalNow(sessionId, terminalId);
+        },
+        (droppedChars) => { debug.log('webterm.tap', 'caught-up', { terminalId, droppedChars }); },
+      ));
+    }
+    return backlog;
   };
 
   /** WT-S-1 — sibling helper to `pushUiEnvelope`. Wraps a
@@ -1336,11 +1422,23 @@ function wireAcpConnection(
     async updateStatusPill(sessionId, payload) {
       return pushUiEnvelope(sessionId, 'updateStatusPill', payload);
     },
-    async terminalOutput(sessionId, terminalId, data) {
-      return pushTermEnvelope(sessionId, 'terminalOutput', { terminalId, data });
+    async terminalOutput(sessionId, terminalId, data, at) {
+      if (!sessions.has(sessionId)) return false;
+      const { delivered } = await broadcast(
+        sessionId, { sessionUpdate: 'agent_thought_chunk' },
+        { termGate: 'terminalOutput', via: (peer) => backlogOf(peer, sessionId, terminalId).push(data, at) },
+      );
+      return delivered > 0;
     },
     async terminalExit(sessionId, terminalId, code) {
-      return pushTermEnvelope(sessionId, 'terminalExit', { terminalId, code });
+      if (!sessions.has(sessionId)) return false;
+      const update = { sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: formatElanousTermEnvelope({ method: 'terminalExit', payload: { terminalId, code } }) } };
+      // A viewer that fell behind hears of the end after the last output. Nobody waits for that viewer.
+      const { delivered } = await broadcast(sessionId, update, { termGate: 'terminalExit', via: async (peer) => {
+        void backlogOf(peer, sessionId, terminalId).settled().then(() => peer.sessionUpdate({ sessionId, update })).catch(() => { /* the viewer is gone */ });
+      } });
+      return delivered > 0;
     },
     async terminalInputActivity(sessionId, terminalId, peerId, bytes) {
       return pushTermEnvelope(sessionId, 'terminalInputActivity', {
@@ -1599,6 +1697,15 @@ function wireAcpConnection(
           debug.log('acp.session', 'tool-cwd', { sessionId, cwd: sessionCwd, source: 'session' });
         }
         registerPeer(sessionId);
+        // CHAT-RECONNECTS-ITSELF — a page that comes back while an answer is written gets what it missed of it.
+        const activeAnswer = sessions.get(sessionId)?.activeAnswer;
+        if (activeAnswer) {
+          await peer.sessionUpdate({ sessionId, update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '' },
+            _meta: { elanousTurn: { phase: 'begin', text: activeAnswer() } },
+          } });
+        }
         return {};
       }
       if (!opts.hasSession || !opts.hasSession(sessionId)) {
@@ -1607,6 +1714,8 @@ function wireAcpConnection(
       if (!cwd) {
         throw RequestError.invalidParams(undefined, 'cwd required: pass session/load cwd or start with --tool-cwd');
       }
+      const recovered = recoverHalfAnswer(sessionId);
+      if (recovered.kind === 'error') throw new RequestError(-32603, recovered.message);
       acpServerLoadSession(sessions, dualRole, sessionId, cwd);
       if (opts.requireSessionToolCwd) {
         debug.log('acp.session', 'tool-cwd', { sessionId, cwd, source: sessionCwd ? 'session' : 'boot' });
@@ -1617,6 +1726,23 @@ function wireAcpConnection(
     },
 
     async prompt(req: PromptRequest): Promise<PromptResponse> {
+      const known = sessions.get(req.sessionId);
+      if (!known) throw new Error(`unknown session: ${req.sessionId}`);
+      const waited = known.running !== undefined;
+      const tell = (phase: 'waiting' | 'started'): Promise<unknown> => peer.sessionUpdate({
+        sessionId: req.sessionId,
+        update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '' }, _meta: { elanousTurn: { phase } } },
+      }).catch(() => undefined);
+      const place = takeAcpTurn(known, connection);
+      if (waited) await tell('waiting');
+      const taken = await place;
+      if (waited && taken) await tell('started');
+      debug.log('acp.session', 'turn-order', { sessionId: req.sessionId, waited, ran: taken !== null });
+      if (!taken) return { stopReason: 'cancelled' };
+      try { return await this.runPrompt(req, taken.turn); } finally { taken.end(); }
+    },
+
+    async runPrompt(req: PromptRequest, turn: AcpRunningTurn): Promise<PromptResponse> {
       const s = acpServerBeginPrompt(sessions, dualRole, req.sessionId);
 
       const userText = extractText(req.prompt);
@@ -1663,6 +1789,8 @@ function wireAcpConnection(
         if (originRaw) {
           userUpdate._meta = { elanous: { origin: originRaw } };
         }
+        // Nobody typed this one: a window that is open shows the line, or the answer would stand there without its question.
+        if (readInputSourceMeta(req._meta)?.kind === 'scheduled') userUpdate._meta = { ...userUpdate._meta, elanousAutomation: true };
         await broadcast(req.sessionId, userUpdate);
       }
       // BACKLOG #2.5 — every sessionUpdate emitted from a turn fans
@@ -1676,6 +1804,16 @@ function wireAcpConnection(
       // conversation aggregator turn-end push). chatId 미명시 (=
       // conversationAggregator 없음) 시 무용 메모리.
       let aggregatorAgentText = '';
+      let snapshotText = '';
+      const halfTurnId = randomBytes(16).toString('hex');
+      const halfStartedAt = new Date().toISOString();
+      const halfTools = new Map<string, { id: string; name: string; state: string }>();
+      const saveHalf = () => {
+        if (turn.stopped || s.activeAnswer !== currentAnswer) return;
+        try { writeHalfAnswer(req.sessionId, halfTurnId, { startedAt: halfStartedAt, text: snapshotText, tools: [...halfTools.values()] }); }
+        catch (err) { debug.log('acp.session', 'half-answer-write-failed', { sessionId: req.sessionId, error: redactSecretText(String(err)) }, { level: 'error' }); }
+      };
+      const currentAnswer = () => aggregatorAgentText;
       const turnStartedAt = Date.now();
       // ⭐ ACP 턴 계측 — "무슨 툴을 골랐나" 가 이 라인(agent → L2 → L3)의 핵심 질문이다.
       //   턴 종료 시 한 줄로 답할 수 있게 이름을 누적한다(순서 보존·상한으로 폭주 방지).
@@ -1704,8 +1842,26 @@ function wireAcpConnection(
           c5dProducer = makeAcpChunkProducer(req.sessionId, { excludeKeys: [selfKey] });
         }
       } catch { /* fail-soft */ }
+      // A stopped turn whose tool went on does not write into the answer that came after it.
+      const passed = (): boolean => turn.stopped && s.running !== turn;
+      const endAnswer = async (stopReason: string): Promise<void> => {
+        if (s.activeAnswer === currentAnswer) delete s.activeAnswer;
+        if (passed()) return; // the answer after it has begun: this end is not that one's
+        await broadcast(req.sessionId, {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: '' },
+          _meta: { elanousTurn: { phase: 'end', text: aggregatorAgentText, stopReason } },
+        });
+      };
+      /** Send to the windows of this chat, unless a later answer has begun: a late tool card would land in that one. */
+      const show = async (...sent: Parameters<typeof broadcast>): Promise<void> => {
+        if (passed()) debug.log('acp.session', 'late-update-dropped', { sessionId: req.sessionId, update: (sent[1] as { sessionUpdate?: unknown }).sessionUpdate });
+        else await broadcast(...sent);
+      };
       const push = async (chunk: string): Promise<void> => {
+        if (turn.stopped) return; // a person stopped this answer: nothing more is written to it
         aggregatorAgentText += chunk;
+        snapshotText += chunk;
         try { c5dProducer?.delta(chunk); } catch { /* fail-soft */ }
         await broadcast(req.sessionId, {
           sessionUpdate: 'agent_message_chunk',
@@ -1724,6 +1880,7 @@ function wireAcpConnection(
       // would interleave the per-model audio; the chat REST single-LLM
       // path keeps the legacy single-stream TTS contract.
       const pushWithMeta: AcpTurnContext['pushWithMeta'] = async (chunk, _meta) => {
+        if (passed()) return;
         const update: Record<string, unknown> = {
           sessionUpdate: 'agent_message_chunk',
           content: { type: 'text', text: chunk },
@@ -1733,6 +1890,7 @@ function wireAcpConnection(
         if (elanousMeta && typeof elanousMeta === 'object' && !Array.isArray(elanousMeta)
           && (elanousMeta as Record<string, unknown>).textOperation === 'replace') {
           aggregatorAgentText = chunk;
+          if (!turn.stopped) snapshotText = chunk;
           try { c5dProducer?.replaceText(chunk); } catch { /* fail-soft */ }
         }
         await broadcast(
@@ -1769,8 +1927,8 @@ function wireAcpConnection(
           sessionId: req.sessionId, tool: call.name, id: call.id,
           args: summarizeToolArgs(call.args),
         });
-        try { c5dProducer?.tool(call.id, call.name, 'call'); } catch { /* fail-soft */ }
-        await broadcast(req.sessionId, {
+        try { if (!passed()) c5dProducer?.tool(call.id, call.name, 'call'); } catch { /* fail-soft */ }
+        await show(req.sessionId, {
           sessionUpdate: 'tool_call',
           toolCallId: call.id,
           title: call.name,
@@ -1779,6 +1937,10 @@ function wireAcpConnection(
         });
       };
       const pushToolResult: AcpTurnContext['pushToolResult'] = async (call) => {
+        if (!turn.stopped) {
+          halfTools.set(call.id, { id: call.id, name: call.name, state: 'completed' });
+          saveHalf();
+        }
         // ⭐ 결과도 남긴다 — 호출만 보이면 "nest-cap 으로 거부됐다"·"툴이 error 를 돌려줬다" 같은
         //   **거부/실패가 성공처럼 보인다**(SelfImplement 는 throw 대신 {error} 를 돌려주는 경로가 있다).
         debug.log('acp.tool', 'result', {
@@ -1794,12 +1956,13 @@ function wireAcpConnection(
         //  ⛔ 능력을 만든 PR(#10683)이 이 «호출자»를 안 고쳤다 — 이 저장소의 상시 결함 모양이다:
         //    ***받을 자리는 생겼는데 주는 자리가 안 바뀐다.***
         //  ⭐ 상한·누락 사유는 `projectPwaToolResult` 가 판정한다(규약을 두 벌로 두지 않는다).
+        const ok = toolFailure(call.result) === null;
         try {
           const projected = projectPwaToolResult({
-            id: call.id, name: call.name, ok: true,
+            id: call.id, name: call.name, ok,
             ...(call.result !== undefined ? { result: call.result } : {}),
           });
-          c5dProducer?.tool(call.id, call.name, 'result', true, projected.result);
+          if (!passed()) c5dProducer?.tool(call.id, call.name, 'result', ok, projected.result);
         } catch { /* fail-soft */ }
         // ⛔⭐ 살아 있는 경로가 «여기»로 확인됐다(2026-08-21):
         //   core-turn-bridge:259 → turnCtx.pushToolResult → 이 함수.
@@ -1828,11 +1991,11 @@ function wireAcpConnection(
         persistAcpToolTrace(req.sessionId, call, toolCallArgs.get(call.id));
         // ⛔ 끝난 호출의 인자를 붙잡아 두지 않는다 — 긴 턴에서 이 맵만 자란다(리뷰 should-fix).
         toolCallArgs.delete(call.id);
-        await broadcast(req.sessionId, {
+        await show(req.sessionId, {
           sessionUpdate: 'tool_call_update',
           toolCallId: call.id,
           title: call.name,
-          status: 'completed',
+          status: ok ? 'completed' : 'failed',
           rawOutput: call.result as never,
         });
       };
@@ -1842,7 +2005,7 @@ function wireAcpConnection(
       ) => {
         const out: Record<string, unknown> = { ...update };
         if (_meta) out._meta = _meta;
-        await broadcast(
+        await show(
           req.sessionId,
           out as Parameters<typeof broadcast>[1],
         );
@@ -1851,20 +2014,17 @@ function wireAcpConnection(
         const timeoutMs = approvalReq.timeoutMs
           ?? (await import('../user-config.js')).getUserConfig().acp.toolApproval?.timeoutMs
           ?? DEFAULT_APPROVAL_TIMEOUT_MS;
-        const optionBase = `${approvalReq.toolCallId}-`;
-        const options = [
-          { optionId: `${optionBase}allow-once`, name: 'Allow once', kind: 'allow_once' as const },
-          { optionId: `${optionBase}allow-always`, name: 'Allow always', kind: 'allow_always' as const },
-          { optionId: `${optionBase}reject-once`, name: 'Reject', kind: 'reject_once' as const },
-        ];
+        const { toolPermissionOptions } = await import('./approval-options.js');
+        const options = toolPermissionOptions(approvalReq.toolCallId, approvalReq.toolName, String(approvalReq.toolArgs?.locale ?? 'en'));
         const permissionPromise = connection.requestPermission({
           sessionId: req.sessionId,
           toolCall: {
             toolCallId: approvalReq.toolCallId,
-            title: approvalReq.toolName,
+            title: acpApprovalTitle(approvalReq.toolName, approvalReq.toolArgs),
             ...(approvalReq.toolArgs !== undefined ? { rawInput: approvalReq.toolArgs } : {}),
           },
           options,
+          _meta: { elanousApprovalTimeoutMs: timeoutMs },
         });
         // A late rejection after the timeout won the race must not go unhandled.
         permissionPromise.catch(() => undefined);
@@ -1877,14 +2037,14 @@ function wireAcpConnection(
         const stopped = new Promise<'cancelled'>((resolve) => { endQuestion = () => resolve('cancelled'); });
         (s.stopQuestions ??= new Set()).add(endQuestion);
         try {
-          const result = s.aborted ? 'cancelled' : await Promise.race([
+          const result = turn.stopped ? 'cancelled' : await Promise.race([
             permissionPromise.then((resp) => resp),
             timeoutPromise,
             stopped,
           ]);
           if (result === 'timeout' || result === 'cancelled') return result;
           const outcome = result.outcome;
-          if (outcome.outcome === 'cancelled') return 'cancelled';
+          if (outcome.outcome === 'cancelled') return result._meta?.reason === 'timeout' ? 'timeout' : 'cancelled';
           const selected = options.find((o) => o.optionId === outcome.optionId);
           switch (selected?.kind) {
             case 'allow_once': return 'allow-once';
@@ -1916,7 +2076,7 @@ function wireAcpConnection(
         // BACKLOG #2.5 — broadcast with per-peer caps gate so peers
         // that didn't advertise `elanous.ui.usage` simply get skipped.
         // Replaces the single-conn `if (!clientUiCaps.usage) return`.
-        await broadcast(
+        await show(
           req.sessionId,
           {
             sessionUpdate: 'agent_thought_chunk',
@@ -2061,6 +2221,8 @@ function wireAcpConnection(
       }
 
       const rejectedThisTurn = new Set<string>();
+      const resolveApproval = (approvalReq: Parameters<AcpTurnContext['requestApproval']>[0]) =>
+        approvalPolicy.resolve(req.sessionId, approvalReq, requestApproval, rejectedThisTurn);
       const turnCtx: AcpTurnContext = {
         sessionId: req.sessionId,
         cwd: s.cwd,
@@ -2070,7 +2232,7 @@ function wireAcpConnection(
         promptMeta: (req as PromptRequest & { _meta?: Record<string, unknown> })._meta,
         audience,
         webClient,
-        isAborted: () => s.aborted,
+        isAborted: () => turn.stopped,
         push,
         pushWithMeta,
         pushToolCall,
@@ -2078,10 +2240,14 @@ function wireAcpConnection(
         pushSessionUpdate,
         pushUsage,
         requestApproval,
-        ...(opts.toolApproval !== 'off'
-          ? { approveTool: (approvalReq: Parameters<AcpTurnContext['requestApproval']>[0]) =>
-              approvalPolicy.resolve(req.sessionId, approvalReq, requestApproval, rejectedThisTurn) }
-          : {}),
+        ...(readInputSourceMeta(req._meta)?.kind === 'scheduled'
+          // CHAT-SCHEDULE-OWN-CLOCK — nobody is there: only what the list allows, whatever was allowed in this conversation before.
+          ? { approveTool: async (approvalReq: Parameters<AcpTurnContext['requestApproval']>[0]): Promise<AcpToolApprovalResult> =>
+              automationMayUse(approvalReq.toolName, req._meta?.elanousAutomationOrgan === true) ? { allowed: true } : { allowed: false, reason: 'away' } }
+          : {
+              approvePaidTool: resolveApproval,
+              ...(opts.toolApproval !== 'off' ? { approveTool: resolveApproval } : {}),
+            }),
       };
 
       // RC — intercept hook runs first. Lets the host treat the
@@ -2092,7 +2258,7 @@ function wireAcpConnection(
         try {
           const result = await opts.onPromptReceived(turnCtx);
           if (result === 'consume') {
-            return { stopReason: s.aborted ? 'cancelled' : 'end_turn' };
+            return { stopReason: turn.stopped ? 'cancelled' : 'end_turn' };
           }
         } catch { /* host error must not abort session */ }
       }
@@ -2106,7 +2272,17 @@ function wireAcpConnection(
         broadcast: async (sid, update) => { await broadcast(sid, update); },
       });
       await missionEmitter.start();
+      s.activeAnswer = currentAnswer;
+      s.saveActiveHalfAnswer = saveHalf;
+      saveHalf();
+      await broadcast(req.sessionId, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '' },
+        _meta: { elanousTurn: { phase: 'begin' } },
+      });
 
+      const halfTimer = setInterval(saveHalf, halfAnswerIntervalMs);
+      halfTimer.unref?.();
       try {
         if (opts.runCodexTurn || s.codexArgs.length > 0) {
           await (opts.runCodexTurn ?? runAcpTurn)({
@@ -2118,7 +2294,7 @@ function wireAcpConnection(
             ...(turnCtx.approveTool ? {
               // PCH-2b — codex asks this turn's ACP client instead of auto-approving.
               permissionApprover: async (approvalReq: AcpPermissionApprovalRequest) => {
-                if (s.aborted) return false;
+                if (turn.stopped) return false;
                 const decision = await turnCtx.approveTool!({
                   toolCallId: `codex-${randomBytes(6).toString('hex')}`,
                   // «codex exec» · «codex network» · «codex mcp» — allow-always is per kind.
@@ -2126,7 +2302,7 @@ function wireAcpConnection(
                   ...(approvalReq.rawInput && typeof approvalReq.rawInput === 'object' && !Array.isArray(approvalReq.rawInput)
                     ? { toolArgs: approvalReq.rawInput as Record<string, unknown> } : {}),
                 });
-                return decision.allowed && !s.aborted;
+                return decision.allowed && !turn.stopped;
               },
             } : {}),
             streamer: { edit: (text) => { void push(text); } },
@@ -2135,7 +2311,7 @@ function wireAcpConnection(
           await opts.runTurn(turnCtx);
         } else {
           // Echo stub — demonstrates round-trip. Real engine lands in MT5b.
-          if (!s.aborted) {
+          if (!turn.stopped) {
             await push(`elanous-acp echo: ${userText}`);
           }
         }
@@ -2146,7 +2322,7 @@ function wireAcpConnection(
           try { await opts.pwaTtsBridge.flush(req.sessionId); }
           catch { /* swallow — telemetric */ }
         }
-        await missionEmitter.end(s.aborted ? 'error' : 'done');
+        await missionEmitter.end(turn.stopped ? 'error' : 'done');
         // C5d — ACP 청크 producer 턴 마감(라이브핸들 finalize·청크 parity 기록). fail-soft.
         if (c5dProducer) { try { await c5dProducer.final(aggregatorAgentText); } catch { /* fail-soft */ } }
         // W8-A 후속 #1 — NEXUS-wide conversation aggregator push (elanous-
@@ -2154,7 +2330,7 @@ function wireAcpConnection(
         // (= req.sessionId). agent-cli `historyMode='rebuild'` 호출 시 본
         // elanous-builtin turn 도 prefix 에 포함 → 진정한 양방향. error
         // status / aborted 시 push skip (partial agent text 가치 낮음).
-        if (!s.aborted) {
+        if (!turn.stopped) {
           try {
             persistCompletedTuiAcpTurn(req.sessionId, turnCtx.promptMeta, userText, aggregatorAgentText);
           } catch (err) {
@@ -2164,7 +2340,7 @@ function wireAcpConnection(
             }, { level: 'error' });
           }
         }
-        if (opts.conversationAggregator && !s.aborted) {
+        if (opts.conversationAggregator && !turn.stopped) {
           try {
             if (userText.length > 0) {
               opts.conversationAggregator.append(req.sessionId, {
@@ -2186,15 +2362,26 @@ function wireAcpConnection(
         }
         debug.log('acp.session', 'prompt-end', {
           sessionId: req.sessionId,
-          stopReason: s.aborted ? 'cancelled' : 'end_turn',
+          stopReason: turn.stopped ? 'cancelled' : 'end_turn',
           durationMs: Date.now() - turnStartedAt,
           agentChars: aggregatorAgentText.length,
           toolCalls: turnToolCount,
           tools: turnTools.slice(0, 40),
           performer: resolveAcpServerTurnPerformer(),
         });
-        return { stopReason: s.aborted ? 'cancelled' : 'end_turn' };
+        if (aggregatorAgentText) {
+          try {
+            const saved = turn.stopped ? null : loadSession(req.sessionId);
+            if (turn.stopped) {
+              const kept = keepStopped(req.sessionId, halfStartedAt);
+              if (kept.kind === 'error') debug.log('acp.session', 'half-answer-keep-failed', { sessionId: req.sessionId, error: kept.message }, { level: 'error' });
+            } else if (answerSaved(req.sessionId, halfStartedAt, !turn.stopped) || saved?.messages.some(m => m.role === 'assistant' && m.content === aggregatorAgentText)) clearHalfAnswer(req.sessionId);
+          } catch { /* retain snapshot unless persistence is confirmed */ }
+        }
+        await endAnswer(turn.stopped ? 'cancelled' : 'end_turn');
+        return { stopReason: turn.stopped ? 'cancelled' : 'end_turn' };
       } catch (err) {
+        await endAnswer('error');
         // ⚠️ 실패도 반드시 남긴다 — 종전엔 던지고 끝이라 "무출력으로 죽은" 턴의 사유가
         //   호출측에도 로그에도 없었다(이 트랙을 시작하게 만든 증상 그 자체).
         debug.log('acp.session', 'prompt-failed', {
@@ -2207,15 +2394,21 @@ function wireAcpConnection(
           error: redactSecretText(err instanceof Error ? err.message : String(err)),
         }, { level: 'error' });
         try { await missionEmitter.end('error'); } catch { /* telemetric */ }
-        throw err;
+        throw turnFailureError(err);
+      } finally {
+        clearInterval(halfTimer);
+        if (s.saveActiveHalfAnswer === saveHalf) delete s.saveActiveHalfAnswer;
       }
     },
 
     async cancel(req: CancelNotification): Promise<void> {
       const s = sessions.get(req.sessionId);
       if (!s) return;
-      s.aborted = true;
-      for (const end of s.stopQuestions ?? []) end();
+      // The window that waits stops its own message, not the answer another window is reading.
+      const mine = s.waiting?.findIndex((entry) => entry.owner === connection) ?? -1;
+      if (mine >= 0) { s.waiting!.splice(mine, 1)[0]!.start(false); return; }
+      s.saveActiveHalfAnswer?.();
+      stopAcpTurn(s);
     },
 
     /** WT-A-1 — extension methods. Routes `terminal/spawn` ·
@@ -2286,6 +2479,9 @@ function wireAcpConnection(
            *  ANSI) 동봉 opt-in. 끊김-중 출력이 로컬 scrollback 에 없어도 현재
            *  화면 상태는 복원되게. 기존 클라이언트는 미전송 → 응답 무변화. */
           replay?: unknown;
+          /** TERMINAL-KEEPS-ITS-SCREEN — how far the page has read which shell (null = nothing yet). Pages that send it get
+           *  the output they missed, or the screen with its count. */
+          readUpTo?: unknown;
         };
         if (typeof p.sessionId !== 'string') {
           throw new Error('terminal/spawn: sessionId required');
@@ -2296,8 +2492,8 @@ function wireAcpConnection(
         const cols = typeof p.cols === 'number' && p.cols > 0 ? p.cols : 80;
         const rows = typeof p.rows === 'number' && p.rows > 0 ? p.rows : 24;
 
-        const { lookupPreviewTerminal, findPreviewTerminalsById,
-          registerPreviewTerminalForWebTap, unregisterPreviewTerminalForWebTap } =
+        const { lookupPreviewTerminal, findPreviewTerminalsById, attachPreviewTerminal,
+          registerPreviewTerminalForWebTap, unregisterPreviewTerminalForWebTap, shellOfPreviewTerminal } =
           await import('../web-terminal/preview-tap-registry.js');
 
         // Resolve the spawn dependencies before checking the registry. From the
@@ -2323,6 +2519,14 @@ function wireAcpConnection(
             debug.log('webterm.acp', 'spawn.adopt', {
               terminalId: tid, fromSessions: adopted.sessionIds, toSession: p.sessionId,
             });
+          }
+          if (p.readUpTo !== undefined) {
+            const read = p.readUpTo as { shell?: unknown; at?: unknown } | null;
+            const seen = await attachPreviewTerminal(existing, typeof read?.shell === 'string' && typeof read.at === 'number' ? { shell: read.shell, at: read.at } : null);
+            debug.log('webterm.acp', 'spawn.attach', () => ({
+              sessionId: p.sessionId, terminalId: tid, goesOn: seen.missed !== undefined, missedChars: seen.missed?.length ?? 0, snapshotBytes: seen.snapshot?.length ?? 0,
+            }));
+            return { sessionId: p.sessionId, terminalId: tid, status: 'attached', fixedRows: process.platform === 'win32', ...seen };
           }
           // P4 — replay opt-in: xterm-headless 가 상주 보유한 현재 화면을
           // render()(뷰포트·SGR 보존)로 동봉. 스냅샷 실패는 attach 를 막지
@@ -2364,10 +2568,10 @@ function wireAcpConnection(
           // shell exit without ever reading its prompt (black web terminal).
           useRegistry: true,
           ...(typeof p.shell === 'string' && p.shell.length > 0 ? { shell: p.shell } : {}),
-          onExit: () => {
+          onExit: (code) => {
             if (tid.startsWith('split-')) void import('../desktop-overview/pane-world-actor.js').then(m => m.offDesktopPaneQuietly(tid, pt)).catch(() => { /* best-effort */ });
             void import('../web-terminal/preview-tap-registry.js')
-              .then(({ unregisterPreviewTerminalForWebTap }) => unregisterPreviewTerminalForWebTap(pt))
+              .then(({ endPreviewTerminalForWebTap }) => endPreviewTerminalForWebTap(pt, code))
               .catch(() => { /* best-effort */ });
           },
         });
@@ -2385,7 +2589,8 @@ function wireAcpConnection(
         registerPreviewTerminalForWebTap(pt, p.sessionId, tid, handle);
 
         debug.log('webterm.acp', 'spawn.ok', () => ({ sessionId: p.sessionId, terminalId: tid, cwd, cols, rows }));
-        return { sessionId: p.sessionId, terminalId: tid, status: 'spawned' };
+        const own = p.readUpTo === undefined ? {} : { fixedRows: process.platform === 'win32', ...shellOfPreviewTerminal(pt) };
+        return { sessionId: p.sessionId, terminalId: tid, status: 'spawned', ...own };
       }
       if (method === 'terminal/input') {
         const p = params as {
@@ -3018,6 +3223,7 @@ function wireAcpConnection(
             app: typeof p.app === 'string' ? p.app : '',
             say: typeof p.say === 'string' ? p.say : '',
             rows: p.rows,
+            ...(typeof p.run === 'string' ? { run: p.run } : {}),
           }, (line) => {
             void broadcast(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: line } });
           });
@@ -3718,7 +3924,7 @@ export async function runAcpServer(opts: AcpServerOptions = {}): Promise<void> {
   opts.onAbortHandle?.((sessionId) => {
     const s = sessions.get(sessionId);
     if (!s) return false;
-    s.aborted = true;
+    stopAcpTurn(s);
     return true;
   });
   const sessionPeers = new Map<string, Set<SessionPeer>>();
@@ -3735,7 +3941,10 @@ export async function runAcpServer(opts: AcpServerOptions = {}): Promise<void> {
     nextSessionToken: mintAcpSessionToken,
     agentName: opts.agentName ?? 'elanous-agent',
     agentVersion: opts.agentVersion ?? readPkgVersion(),
-    screenEntry: createScreenEntryService(opts.screenEntryDeps),
+    screenEntry: createScreenEntryService({
+      stopApp: async () => (await import('../tool-runtime/desktop-browser-runtimes.js')).callDesktopScreenStop(),
+      ...opts.screenEntryDeps,
+    }),
     opts,
   };
   // ACP streaming Phase E — register module-level broadcaster so
@@ -3900,7 +4109,7 @@ export async function runAcpServer(opts: AcpServerOptions = {}): Promise<void> {
     const liveConnections = new Set<acp.AgentConnection>();
     const onConnection: AcpConnectionHandler = async (connection) => {
       const stream = streamFromTransportConnection(connection);
-      const agentConn = wireAcpConnection(stream, ctx, connection.audience, connection.localDesktop ?? false, connection.webClient ?? false);
+      const agentConn = wireAcpConnection(stream, ctx, connection.audience, connection.localDesktop ?? false, connection.webClient ?? false, connection.caughtUp);
       liveConnections.add(agentConn);
       try {
         await agentConn.closed;

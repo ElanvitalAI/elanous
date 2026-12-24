@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-LAUNCH-GIT-OUTPUT-LIMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 REPAIR-LAUNCH-GIT-OUTPUT-LIMIT",
+      "reason": "Real sendRepairBundle transfers a bundle with 2MB synthetic output and a repository producing over 1MB, and safely identifies an overflowing fetch."
+    }
+  }
+}

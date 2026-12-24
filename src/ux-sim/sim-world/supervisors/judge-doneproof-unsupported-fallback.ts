@@ -118,8 +118,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const missing = requests.filter(r => r.body.startsWith('Evidence command missing for FALLBACK-REASON-E4.'));
         const bare = missing.filter(r => !r.body.includes('허용 밖'));
         const reasoned = missing.filter(r => r.body.includes('doneProof «eln sim elan brd --brain live» 허용 밖'));
-        if (bare.length !== 2 || reasoned.length !== 2 || JSON.stringify(reasoned.map(r => r.to).sort()) !== '["BRD","TC"]')
-          return fail(`butler returns: bare ${bare.length} · with reasons ${reasoned.length} (want 2 · 2 — once each to BRD and the owner) ${JSON.stringify(missing)}`);
+        if (bare.length !== 3 || reasoned.length !== 3 || JSON.stringify(reasoned.map(r => r.to).sort()) !== '["BRD","DSP","TC"]')
+          return fail(`butler returns: bare ${bare.length} · with reasons ${reasoned.length} (want 3 · 3 — once each to BRD, DSP and the owner) ${JSON.stringify(missing)}`);
         ctx.recorder.event('butler-reason-request', { bare: bare.length, reasoned: reasoned.length });
 
         ctx.recorder.event('doneproof-fallback', { cellNew: r1.command, fallback: receipt.command, refusedNone: true });

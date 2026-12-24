@@ -27,6 +27,7 @@ import { OVER_BUDGET, stepBudget, type StepBudget } from '../loops/step-budget.j
 import { busyHosts, hygiene, type Bodies } from './heal-body.js';
 
 import { repairSanity, type RepairPorts } from './heal-sanity.js';
+import { startedHere } from '../version/node-script.js';
 
 type Policy = { idle_min: number; watch_min: number; pinned_hours: number; pinned_cpu: number; interval_min: number; disk_passes: number; pane_timeout_ms: number; budget_ms: number; mirror_seed_timeout_ms: number; max_age_min: number; roles: Record<string, string[]> };
 function policy(): Policy {
@@ -93,7 +94,7 @@ export function hostLedgerSanity(s: Omit<Sources, 'policy'> & {
       for (const d of s.census?.drift ?? []) {
         if (d.host !== host || d.kind !== 'retired-still-running' || !measured(d.provider)) continue;
         if (hits.length && !hits.some(i => i.provider === d.provider && i.state.toLowerCase() === 'running')) continue;
-        const spot = tags.includes('billing:spot') && !tags.some(t => t === 'billing:owned' || t === 'billing:ondemand') && hit?.provider === d.provider && hit.id;
+        const spot = tags.includes('billing:spot') && !tags.some(t => t === 'billing:owned' || t === 'billing:ondemand') && hit?.provider === d.provider && (hit.provider === 'gcp' ? hit.name ?? hit.id : hit.id); // what a launch answers: aws an id, gcp a name
         out.push({ kind: d.kind, host, detail: d.provider, ...(spot ? { action: 'retire', instance: spot } : {}) });
       }
       continue;
@@ -156,13 +157,19 @@ type Options = {
 /** One item that could not be worked: what, why, how many runs in a row, and its repair goal. */
 type FailedItem = { why: string; runs: number; cell?: string };
 
+type FleetRow = { host: string; provider: string; market?: string; instanceId: string | null; state: string };
+/** Why this server must not be retired · null = the fleet list knows this very server and no longer uses it. */
+export function notToRetire(workers: readonly FleetRow[], live: readonly string[], host: string, provider: string, instance: string): string | null {
+  const own = workers.filter(w => w.host === host), w = own[0];
+  if (own.length !== 1 || !w || w.market !== 'spot' || w.provider !== provider) return 'unknown: the fleet list has no single spot row for it';
+  if (w.instanceId !== instance) return 'unknown: another server answers to this name';
+  return live.includes(w.state) ? `unknown: the fleet list still uses it (${w.state})` : null;
+}
 async function retireSpot(host: string, provider: string, instance: string) {
   const spot = await import('../res-graphs/spot-workers.js');
   const d = spot.liveDeps();
-  const workers = spot.loadFleet(d.root).workers.filter(w => w.host === host);
-  const w = workers[0];
-  if (workers.length !== 1 || w?.market !== 'spot' || w.provider !== provider || w.instanceId !== instance)
-    throw Error('Spot fleet identity mismatch');
+  const no = notToRetire(spot.loadFleet(d.root).workers, spot.LIVE_SPOT, host, provider, instance);
+  if (no) throw Error(no);
   const result = await spot.nodeRetire(d, host);
   if (result.outcome !== 'ok' || !Array.isArray(result.done) || !result.done.includes(host)) throw Error('Retirement unconfirmed');
 }
@@ -403,7 +410,7 @@ export async function sanityTick(o: Options = {}) {
   } finally { lock?.release(); }
 }
 
-if (import.meta.main) {
+if (startedHere(import.meta)) {
   const r = await sanityTick({ apply: true, scheduled: true });
   console.log(JSON.stringify({ outcome: r.outcome, ...(r.errors.length ? { why: r.errors.join(' · ').slice(0, 300) } : {}), findings: r.findings.length, unknown: r.unknown, errors: r.errors }));
   process.exit(); // the report is written · an answer past the budget no longer holds the node

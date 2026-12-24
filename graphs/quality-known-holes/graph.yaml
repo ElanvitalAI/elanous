@@ -1,0 +1,23 @@
+graph_id: quality-known-holes
+version: 1
+supervisors:
+  - { ref: 'loop:ux-super-agent@1', role: primary, scope: run, authority: [repair] }
+loop:
+  owner: OP
+  title: Daily known dependency vulnerabilities
+  description: Compare the Bun lock file with OSV and create a task card for each newly observed advisory.
+  trigger:
+    cron: '0 9 * * *'
+    time_zone: UTC
+    events: [manual]
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/quality/known-holes/latest.json'
+entry_node: run
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: run, kind: judge, recipe: 'cmd:run', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { ok: done, fail: failed, error: failed } }

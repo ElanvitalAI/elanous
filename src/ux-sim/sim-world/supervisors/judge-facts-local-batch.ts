@@ -22,12 +22,21 @@ const OWN = 'src/kit/pr-facts/local-batch.ts'; // a contract scene counts only f
 const SCENE = 'JUDGE-FACTS-LOCAL-BATCH-PROOF';
 const T0 = Date.parse('2026-12-22T02:10:00.000Z');
 const proof = { kind: 'sim', ref: `supervisors/${SCENE}`, status: 'exists' } as const;
-const contract: GoalContract = {
-  contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
-  core: [{ id: 'C1', claim: 'A merged PR without a ledger row is read from git and signed', security4: 'none', proof }],
-  edges: [{ id: 'E1', case: 'Unconfirmed head', expect: 'pinned', proof }],
-  universe: [{ id: 'U1', universe: 'test', event: 'merged PRs with no landed row', proof }],
+const cases: Record<number, readonly [string, string]> = {
+  47001: ['Cached metadata confirms the first pull ref', 'First merged pull is read from the mirror'],
+  47002: ['Cached metadata confirms the second pull ref', 'Second merged pull is read from the mirror'],
+  47003: ['Cached metadata confirms the third pull ref', 'Third merged pull is read from the mirror'],
+  47004: ['The land ledger supplies the head', 'A landed row is read alongside cached metadata'],
+  47005: ['Stale metadata names an older head', 'GitHub refreshes the merged head before signing'],
+  47006: ['GitHub does not know the pull request', 'An unknown pull remains waiting for facts'],
+  47007: ['GitHub head differs from the pull ref', 'A mismatched head remains waiting for facts'],
 };
+const contract = (pr: number): GoalContract => ({
+  contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
+  core: [{ id: 'C1', claim: 'A merged PR is read from git and signed only with confirmed facts', security4: 'none', proof }],
+  edges: [{ id: 'E1', case: cases[pr]![0], expect: 'pinned', proof }],
+  universe: [{ id: 'U1', universe: 'test', event: cases[pr]![1], proof }],
+});
 const row = (engine: 'legacy' | 'graph', seed: number) => ({ world: 'supervisors', scenario: SCENE, engine, seed, expected: 'green', actual: 'pass', verdict: 'pass', diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 });
 
 /** 출처: 12-22 02:04Z tick — 784 merged PRs without a `landed` row were never read; their 637 cells waited forever.
@@ -53,7 +62,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const mirror = (batch: number[]) => judgeMirror(origin, batch, origin);
 
     const cell = (pr: number): CellIn => ({ id: `C-${pr}`, title: `C-${pr}`, status: 'yellow', owner: 'SIM-H-01', evidence: `#${pr} merged`,
-      doneCriterion: 'the scene passes on the landed head', contract, updatedAt: new Date(T0).toISOString(), updatedBy: 'SIM-H-01' });
+      doneCriterion: 'the scene passes on the landed head', contract: contract(pr), updatedAt: new Date(T0).toISOString(), updatedBy: 'SIM-H-01' });
     const cells = new Map(prs.map(pr => [`C-${pr}`, cell(pr)]));
     const metaFile = join(home, 'pr-meta.json');
     const meta = (pr: number, head: string) => ({ head, files: [OWN], title: `C-${pr} work`, body: `칸: C-${pr}`, headRef: `b${pr}` });

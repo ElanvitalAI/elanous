@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-LOOP-WINDOWS-FOLDED-2612222357": {
+      "expect": "green",
+      "greenSince": "2026-12-24 HEAL-FIX-LOOP-WINDOWS-FOLDED-2612222357",
+      "reason": "A terminal runner's surviving group is bounded by its own launch timeout; unrelated work and the failure signal remain visible."
+    }
+  }
+}

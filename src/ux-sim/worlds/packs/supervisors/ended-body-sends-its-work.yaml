@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ENDED-BODY-SENDS-ITS-WORK
+    module: src/ux-sim/sim-world/supervisors/ended-body-sends-its-work.ts

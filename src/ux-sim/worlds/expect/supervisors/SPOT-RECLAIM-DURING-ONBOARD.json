@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-RECLAIM-DURING-ONBOARD": {
+      "expect": "green",
+      "greenSince": "2026-12-22 SPOT-RECLAIM-DURING-ONBOARD",
+      "reason": "AWS spot instances reclaimed during join or onboard record preemptions and terminationCode without setting failureAt; the onboard event identifies reclaim, while real failures and unread cloud probes remain failed."
+    }
+  }
+}

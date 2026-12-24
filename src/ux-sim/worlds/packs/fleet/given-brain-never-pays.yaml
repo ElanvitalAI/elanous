@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SUBSCRIPTION-BODY-NEVER-PAYS-ANY-DOOR
+    module: src/ux-sim/sim-world/fleet/given-brain-never-pays.ts

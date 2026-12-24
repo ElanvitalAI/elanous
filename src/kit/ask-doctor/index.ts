@@ -22,7 +22,9 @@ export interface AskPolicy {
 }
 /** `claim` = the kind of block the body names. A refused permission and a person's decision are never answered by a brain. */
 export interface Question { readonly goal: string; readonly stage: string; readonly tail: string; readonly tried?: string; readonly claim?: string }
-export interface AskRow { readonly at: string; readonly goal: string; readonly host: string; readonly stage: string; readonly case: string | null; readonly way: AskWay | null; readonly source: 'case' | 'brain' | 'person' }
+export interface AskRow { readonly at: string; readonly goal: string; readonly host: string; readonly stage: string; readonly case: string | null; readonly way: AskWay | null; readonly source: 'case' | 'brain' | 'person';
+  /** The step that was given, as it left HQ: without it nobody can judge the answer. What the body wrote is not kept. Absent in rows before 12-24. */
+  readonly said?: string | null }
 export type Says = { readonly way: AskWay | null; readonly next: string | null; readonly source: AskRow['source'] };
 export type AskAnswer = { readonly ok: true; readonly says: Says; readonly row: AskRow } | { readonly ok: false; readonly code: string; readonly status: number };
 
@@ -95,7 +97,7 @@ export interface AskFacts {
 export async function answerQuestion(q: Question, f: AskFacts, p: AskPolicy): Promise<AskAnswer> {
   const run = f.runs.find(r => r.goal === q.goal && r.host === f.host);
   if (!run) return { ok: false, code: 'goal-not-running-there', status: 403 };
-  const answer = (says: Says, id: string | null): AskAnswer => ({ ok: true, says, row: { at: f.now.toISOString(), goal: q.goal, host: f.host, stage: q.stage.slice(0, 60), case: id, way: says.way, source: says.source } });
+  const answer = (says: Says, id: string | null): AskAnswer => ({ ok: true, says, row: { at: f.now.toISOString(), goal: q.goal, host: f.host, stage: q.stage.slice(0, 60), case: id, way: says.way, source: says.source, said: says.next } });
   const person = () => answer({ way: null, next: null, source: 'person' }, null);
   if (f.rows.filter(r => r.goal === q.goal).length >= p.asksMax) return person();
   const alone = run.alsoOnPr.length ? ' Another body works on the same pull request: fetch its head again before you commit.' : '';

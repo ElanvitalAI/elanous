@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CEO-SUMMARY-SENT-BY-BULLETIN
+    module: src/ux-sim/sim-world/supervisors/ceo-summary-sent-by-bulletin.ts

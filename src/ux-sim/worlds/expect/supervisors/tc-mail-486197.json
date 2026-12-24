@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-486197": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-486197",
+      "reason": "CLEAR proof is registered and E4 reopens after a scene appears or the head changes."
+    }
+  }
+}

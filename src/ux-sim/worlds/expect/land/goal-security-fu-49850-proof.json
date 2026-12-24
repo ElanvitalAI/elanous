@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49850-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The selected account is validated without exposing the synthetic credential; unpinned login remains available."
+    }
+  }
+}

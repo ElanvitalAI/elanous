@@ -15,7 +15,6 @@ const LIVE = {
   ELANOUS_LLM_MODEL: 'hq:synthetic',
   ELANOUS_LLM_PROVIDER: 'hq-relay',
   ELANOUS_BRAIN_RELAY_URL: 'https://synthetic.invalid/relay',
-  ELANOUS_STATE_DIR_SOURCE: 'derived',
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -36,8 +35,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (stamp === configDir) return { ok: false, diff: `fixture is not a symlink alias: ${stamp}` };
       if (realpathSync(stamp) !== realpathSync(configDir)) return { ok: false, diff: 'alias does not resolve to the stamp' };
 
-      const kept = capsuleProvenance({ stage: 'implement', env: { ...LIVE, ELANOUS_STATE_DIR: stamp }, configDir, stateDir: stamp });
-      if (!kept) return { ok: false, diff: `symlink root dropped the live brain (fake): stamp=${stamp} config=${configDir}` };
+      const kept = capsuleProvenance({ stage: 'implement', env: { ...LIVE, ELANOUS_STATE_DIR: stamp, ELANOUS_STATE_DIR_SOURCE: 'explicit' }, configDir, stateDir: stamp });
+      if (!kept) return { ok: false, diff: `symlink root dropped the live brain: expected provenance, observed undefined (stamp=${stamp}, config=${configDir})` };
+
+      const { ELANOUS_HARNESS_ENTRANCE: _entrance, ...withoutEntrance } = LIVE;
+      const rejected = capsuleProvenance({ stage: 'implement', env: { ...withoutEntrance, ELANOUS_STATE_DIR: stamp, ELANOUS_STATE_DIR_SOURCE: 'explicit' }, configDir, stateDir: stamp });
+      if (rejected !== undefined) return { ok: false, diff: `missing fleet-child entrance was accepted: expected undefined, observed ${JSON.stringify(rejected)}` };
 
       const stringOnly = stamp === configDir;
       if (stringOnly) return { ok: false, diff: 'repair-off string compare would also pass — scene cannot show RED' };

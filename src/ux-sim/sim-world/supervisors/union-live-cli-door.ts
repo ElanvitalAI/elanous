@@ -56,7 +56,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = modes.map(mode => 
       assert.deepEqual(Object.keys(filterCaptainRoom(room, facts, { hosts: [world.hosts[1]] }).slots), [world.hosts[1]]);
     } else if (mode === 'RECEIPTS') {
       await acceptance[0]!.run(ctx);
-      await cli(liveUnionImplementation, join(root, 'PROOF'))(['receipts']);
+      await cli(liveUnionImplementation)(['receipts']);
       assert.equal(output[0][0].members.length, 5);
       for (const member of output[0][0].members) { assert.equal(member.gbHours, 1); assert.equal(member.ladderLevel, 0); }
     } else if (mode === 'RETURNED-SCOPE') {

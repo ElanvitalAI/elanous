@@ -8,22 +8,32 @@
 //          no goal, so its writer sees that and asks again · an unreadable file is renamed `.bad` and named in the event.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { liveRepairRowFor, type Row } from './external-goal.js';
+import { liveRepairRowFor, takeRepair, type RepairWrite, type Row } from './external-goal.js';
+import { UNNAMED } from './failure-causes.js';
+import type { AskTerms } from './ask-terms.js';
+import { measuredElsewhere } from './measures.js';
 import { retryableRepair } from '../../land-graph/train/main-red-state.js';
+import { contractFromDocument, contractDocumentBlock } from '../goal-contract/index.js';
 
-export type GoalWrite = { readonly at: string; readonly id: string } & (
+export type GoalWrite = RepairWrite | { readonly at: string; readonly id: string } & (
   | { readonly op: 'launch'; readonly row: Row; readonly pr?: number; readonly head?: string; readonly retry: boolean; readonly retryMax?: number; readonly keepHosts: boolean }
   /** DSP: this goal waited longest behind a hold on the server's side, so it is placed first (seat-wait.ts) */
   | { readonly op: 'first' }
   /** RUN-DOCTOR's way on for a card the conductor gave up (doctor-triage.ts): one more try with what the last body said, or closed as done */
-  | { readonly op: 'triage'; readonly batch: string; readonly way: string; readonly cause: string; readonly note: string; readonly by: string }
+  | { readonly op: 'triage'; readonly batch: string; readonly way: string; readonly cause: string; readonly unknown?: true; readonly note: string; readonly by: string }
   /** close a goal of `why` that has not been placed yet */
   | { readonly op: 'retire'; readonly why: string; readonly summary: string });
 
 const LAST_TRY = '\n\n## The last try failed\n';
 /** One write into the ledger's goals. Throws when another live repair owns the PR; writing the same thing twice changes nothing. */
-export function applyGoalWrite(goals: Record<string, Row>, w: GoalWrite): void {
+export function applyGoalWrite(goals: Record<string, Row>, w: GoalWrite, chunks?: Parameters<typeof measuredElsewhere>[0]['chunks']): void {
   const prior = goals[w.id];
+  if (w.op === 'repair') {
+    if (prior && prior.at === w.at && prior.repairHead === w.head) return;   // this very write, read once more after a round died
+    const took = takeRepair(goals, w);
+    if (took.at === 'busy') throw Error(took.why);
+    return;
+  }
   if (w.op === 'retire') {
     if (prior?.status === 'verified' && prior.why === w.why) Object.assign(prior, { status: 'done', summary: w.summary });
     return;
@@ -34,10 +44,24 @@ export function applyGoalWrite(goals: Record<string, Row>, w: GoalWrite): void {
   }
   if (w.op === 'triage') {
     const waiting = prior?.status === 'autopsy' && prior.wait?.code === 'cause-unnamed';
-    if (!prior || (prior.status !== 'carded' && !waiting) || (prior.batch ?? '') !== w.batch) return; // moved on
-    if (waiting && (!w.cause.trim() || ['unnamed', 'unclassified'].includes(w.cause.trim().toLowerCase()) ||
+    const held = prior?.status === 'verified' && prior.wait?.code === 'again-cause'; // it started too often: a named cause lets it go
+    if (!prior || (prior.status !== 'carded' && !waiting && !held) || (prior.batch ?? '') !== w.batch ||
+      (!held && prior.triageAnsweredBatch === w.batch) || (!waiting && prior.unnamedRetry?.batch === w.batch)) return; // moved on
+    if (w.unknown && (!waiting || w.cause !== '' || w.way !== 'again' || !prior.host || !prior.batch || !prior.goal)) return;
+    if (waiting && ((!w.unknown && (!w.cause.trim() || ['unnamed', 'unclassified'].includes(w.cause.trim().toLowerCase()))) ||
       !['again', 'prerequisite', 'split', 'partial', 'criteria', 'done'].includes(w.way) ||
       !Number.isFinite(Date.parse(w.at)) || !Number.isFinite(Date.parse(prior.wait!.since)) || Date.parse(w.at) < Date.parse(prior.wait!.since))) return;
+    if (waiting) prior.triageAnsweredBatch = w.batch;
+    if (waiting && w.unknown) {
+      if (prior.unnamedRetry) return;
+      prior.unnamedRetry = { batch: prior.batch!, host: prior.host! };
+      prior.triedHosts = [...new Set([...prior.triedHosts, prior.host!])];
+      delete prior.wait;
+      prior.status = 'verified'; prior.progressAt = w.at; prior.why = 'doctor answered unknown: retry on another server';
+      return;
+    }
+    if (held && (!w.cause.trim() || w.cause === UNNAMED)) return;
+    if (held) delete prior.wait;
     if (waiting) { delete prior.wait; prior.cls = w.cause; }
     const ended = w.way === 'done';
     if (!ended && prior.goal) prior.goal = `${prior.goal.split(LAST_TRY)[0]}${LAST_TRY}${w.note}`;
@@ -52,6 +76,9 @@ export function applyGoalWrite(goals: Record<string, Row>, w: GoalWrite): void {
     if (live && !w.head && live.id === w.id) return;
     if (live) throw Error('Active repair ' + live.id);
   } else if (prior && !(w.retry && retryableRepair(prior.status) && !prior.pr)) return;
+  // Somebody else took the cell while this goal waited in the line: its asker reads who, under the number it was given.
+  const terms = (w.row as { terms?: AskTerms }).terms, twice = prior ? null : measuredElsewhere({ goals, chunks }, terms?.measures);
+  if (twice) { goals[w.id] = { ...w.row, status: 'failed', why: twice }; return; }
   // A capsule that already failed is placed again once per spent attempt (placement.retry_max).
   const spent = (prior?.attempts ?? 0) + (prior && ['failed', 'carded'].includes(prior.status) ? 1 : 0);
   if (w.retryMax !== undefined && prior && !prior.pr && spent > w.retryMax) throw Error('Repair attempts spent (' + spent + ')');
@@ -59,7 +86,13 @@ export function applyGoalWrite(goals: Record<string, Row>, w: GoalWrite): void {
   // FU-RECOVERY pinned preservation: a re-placed goal keeps its pinned target files — the DSP supply-refill
   // writes `files` on the first placement and a retry rewrite must not drop them.
   const pinned = !('files' in w.row && w.row.files) && prior && 'files' in prior && prior.files ? { files: prior.files } : {};
-  goals[w.id] = { ...launched, ...pinned, ...w.row, attempts: spent, triedHosts: w.keepHosts ? prior?.triedHosts ?? [] : [],
+  // Only a repair of main keeps its first contract; any other goal may be asked again with a corrected one.
+  const holder = prior?.kind === 'main-red' ? prior : undefined;
+  const embedded = holder?.goal ? contractFromDocument(holder.goal) : null;
+  const kept = holder?.contract ?? (embedded && 'value' in embedded ? embedded.value : undefined);
+  const oldBlock = holder?.goal?.match(/^## CONTRACT\s*\n\s*```ya?ml[^\n]*\n[\s\S]*?^```[ \t]*\r?$/mu)?.[0];
+  const goal = kept && w.row.goal ? w.row.goal.replace(/^## CONTRACT\s*\n\s*```ya?ml[^\n]*\n[\s\S]*?^```[ \t]*\r?$/mu, () => oldBlock ?? contractDocumentBlock(kept)) : w.row.goal;
+  goals[w.id] = { ...launched, ...pinned, ...w.row, ...(kept ? { contract: kept, goal } : {}), attempts: spent, triedHosts: w.keepHosts ? [...new Set([...(prior?.triedHosts ?? []), ...(prior?.host ? [prior.host] : [])])] : [],
     previousRepairs: prior ? [...(prior.previousRepairs ?? []),
       { at: prior.at, status: prior.status, why: prior.why, pr: prior.pr, summary: prior.summary, cls: prior.cls, host: prior.host }] : [] };
 }
@@ -75,7 +108,7 @@ const nameOf = (id: string): string => {
 const stampOf = (file: string): string => file.slice(file.lastIndexOf('~'));
 const read = (file: string): GoalWrite => {
   const w = JSON.parse(readFileSync(file, 'utf8')) as GoalWrite;
-  if (!w || typeof w.id !== 'string' || !Number.isFinite(Date.parse(w.at)) || !(w.op === 'launch' ? w.row?.id === w.id : w.op === 'retire' || w.op === 'triage' || w.op === 'first')) throw Error('not a goal write');
+  if (!w || typeof w.id !== 'string' || !Number.isFinite(Date.parse(w.at)) || !(w.op === 'launch' || w.op === 'repair' ? w.row?.id === w.id : w.op === 'retire' || w.op === 'triage' || w.op === 'first')) throw Error('not a goal write');
   return w;
 };
 const files = (dir: string): string[] => existsSync(queueDir(dir)) ? readdirSync(queueDir(dir)).filter(f => f.endsWith('.json')).map(f => join(queueDir(dir), f)) : [];
@@ -118,19 +151,22 @@ export function goalQueueState(dir: string, now: number): { waiting: number; old
 
 /** Under the conductor's lock: the oldest `max` goals go into `goals`, each with its newest write. The caller saves the ledger, then calls
  *  `settle`, which removes the files that were read; a run that dies in between applies the same writes again. */
-export function takeGoalQueue(dir: string, goals: Record<string, Row>, max: number):
+export function takeGoalQueue(dir: string, goals: Record<string, Row>, max: number, chunks?: Parameters<typeof applyGoalWrite>[2]):
   { taken: string[]; refused: { id: string; why: string }[]; bad: string[]; settle(): void } {
   const bad: string[] = [], due = new Map<string, { at: string; w: GoalWrite; files: string[] }>();
   for (const file of files(dir).sort((a, b) => stampOf(a).localeCompare(stampOf(b)))) {
     try {
       const w = read(file), had = due.get(w.id);
-      due.set(w.id, { at: had && had.at < w.at ? had.at : w.at, w, files: [...had?.files ?? [], file] });
+      // An old batch's late answer must not replace the current batch's answer in the same drain.
+      const current = goals[w.id]?.batch ?? '';
+      const chosen = had && w.op === 'triage' && had.w.op === 'triage' && w.batch !== current && had.w.batch === current ? had.w : w;
+      due.set(w.id, { at: had && had.at < w.at ? had.at : w.at, w: chosen, files: [...had?.files ?? [], file] });
     } catch { try { renameSync(file, file + '.bad'); bad.push(file); } catch { /* another process took it */ } }
   }
   const batch = [...due.values()].sort((a, b) => a.at.localeCompare(b.at) || a.w.id.localeCompare(b.w.id)).slice(0, max);
   const taken: string[] = [], refused: { id: string; why: string }[] = [];
   for (const { w } of batch) {
-    try { applyGoalWrite(goals, w); taken.push(w.id); } catch (error) { refused.push({ id: w.id, why: String(error).slice(0, 160) }); }
+    try { applyGoalWrite(goals, w, chunks); taken.push(w.id); } catch (error) { refused.push({ id: w.id, why: String(error).slice(0, 160) }); }
   }
   const settle = (): void => { for (const file of batch.flatMap(b => b.files)) rmSync(file, { force: true }); };
   return { taken, refused, bad, settle };

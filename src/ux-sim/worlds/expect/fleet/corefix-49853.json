@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/COREFIX-49853": {
+      "expect": "green",
+      "reason": "Batch parameters survive absent goal fields and determine the real subagent spawn isolation; goal values retain precedence.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

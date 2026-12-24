@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49786-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Partial evidence only: synthetic credential replay and unrelated recipe regression; the scored finding is unavailable and C1 remains open."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-5AC9D3BDEC1936518831-PROOF": {
+      "expect": "green",
+      "reason": "The focused spot-implement-role test runs on the tested checkout and all six checks must pass; the recorder captures the revision and output. Main landing must be verified separately.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

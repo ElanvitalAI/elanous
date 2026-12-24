@@ -3,15 +3,41 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { measureOnHost, measureProposals, sceneRunner, type Proposal } from './measure.js';
+import { measureOnHost, measureProposals, measuringCheckout, sceneRunner, type Proposal } from './measure.js';
 import type { execOnHost } from '../host-exec/index.js';
 import { readUndoStore } from './store.js';
 import { runTestCli } from '../../../test/helpers/cli.js';
 import type { spawnElanousSync } from '../../instance/spawn-elanous.js';
+import { recheckPiece } from '../grid/green-measure.js';
 
 /** The child that starts a scene, answered here; what the real command prints is read in the test with runTestCli. */
 const answers = (stdout: string) => (() => ({ stdout, stderr: '', status: 0, signal: null })) as unknown as typeof spawnElanousSync;
 const receipt = (verdict: string, summaryPath: string, firstDiff: string | null = null) => JSON.stringify({ schema: 'simkit-receipt@1', verdict, runs: [{ seed: 1, runId: 'r1', status: verdict === 'green' ? 'pass' : 'fail', firstDiff, summaryPath }] });
+
+test('non-storing measurements distinguish failed runs and red baselines from green trials', () => {
+  const root = mkdtempSync(join(tmpdir(), 'undo-status-'));
+  const repo = join(root, 'repo'); mkdirSync(join(repo, 'src'), { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@invalid', ...args], { encoding: 'utf8' }).trim();
+  try {
+    git('init', '-q'); writeFileSync(join(repo, 'src/a.ts'), 'export const n = 1;\n'); git('add', '.'); git('commit', '-qm', 'base');
+    const patch = 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-export const n = 1;\n+export const n = 2;\n';
+    const rows: Proposal[] = [{ cell: 'A', row: 'C1', text: 'row', scene: 'demo/a', parts: [{ text: 'part', patch }] }];
+    const measure = (baseline: 'green' | 'red', trial: 'green' | 'red' | 'error') => measureProposals({ repo, stateRoot: join(root, 'state'), rows, commit: git('rev-parse', 'HEAD'), noStore: true }, {
+      hashes: () => ({ sceneFiles: { scene: 's' }, productFiles: { 'src/a.ts': 'p' } }),
+      run: (_checkout, _scene, seeds) => ({ status: seeds.length === 5 ? baseline : trial, firstRedLine: 'killed or red', runId: 'run', numbers: {} }),
+    })[0]!;
+    expect(measure('green', 'error').record.without).toBe('not measured');
+    expect(measure('red', 'red').record.without).toBe('not measured');
+    expect(measure('green', 'green').record.without).toBe('green');
+    expect(measure('green', 'red').record.without).toBe('red');
+    const badHash = measureProposals({ repo, stateRoot: join(root, 'state'), rows, commit: git('rev-parse', 'HEAD'), noStore: true }, {
+      hashes: () => { throw new Error('hash unavailable'); },
+      run: () => ({ status: 'green', firstRedLine: '', runId: 'run', numbers: {} }),
+    })[0]!;
+    expect(badHash.record.without).toBe('not measured');
+    expect(badHash.reason).toContain('hash unavailable');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test('shares baseline and identical undo runs, refuses bad patches and restores worktree', () => {
   const root = mkdtempSync(join(tmpdir(), 'undo-measure-test-'));
@@ -30,11 +56,14 @@ test('shares baseline and identical undo runs, refuses bad patches and restores 
     const calls: string[] = [];
     const result = measureProposals({ repo, stateRoot, rows, commit, evidenceOf: () => '#101 landed' }, {
       hashes: () => ({ sceneFiles: { 'scene': 's' }, productFiles: { 'src/a.ts': 'p' } }),
-      run: (checkout, _scene, seeds) => { const product = readFileSync(join(checkout, 'src/a.ts'), 'utf8'); calls.push(`${seeds.join(',')}:${product.trim()}`); return { status: product.includes('= 1') ? 'green' : 'red', firstRedLine: 'expected one', runId: `run-${calls.length}`, numbers: { count: product.includes('= 1') ? 1 : 2 } }; },
+      run: (checkout, _scene, seeds) => { const product = readFileSync(join(checkout, 'src/a.ts'), 'utf8'); calls.push(`${seeds.join(',')}:${product.trim()}`); return { status: product.includes('= 1') ? 'green' : 'red', firstRedLine: `expected one\n\n+ value: 2\n- value: 1\n${'x'.repeat(700)}`, runId: `run-${calls.length}`, numbers: { count: product.includes('= 1') ? 1 : 2 } }; },
     });
     expect(calls).toEqual(['1,2,3,4,5:export const n = 1;', '1:export const n = 2;']);
     expect(result.map(r => r.record.without)).toEqual(['red', 'green', 'green', 'green', 'red']);
     expect(result[0]!.record.number).toEqual({ withFix: 1, withoutFix: 2 });
+    expect(result[0]!.record.firstRedLine).toStartWith('expected one ⏎ + value: 2 ⏎ - value: 1 ⏎ ');
+    expect(result[0]!.record.firstRedLine).toHaveLength(600);
+    expect(result[0]!.record.firstRedLine).toEndWith('…');
     expect(result[1]!.reason).toContain('test'); expect(result[2]!.reason).toContain('throw'); expect(result[3]!.reason).toBeTruthy();
     expect(readUndoStore(stateRoot).records).toHaveLength(5);
     expect(git('status', '--porcelain')).toBe('');
@@ -84,7 +113,7 @@ test('product lines of desktop and graph files can be taken out, scene worlds ca
     const parts = files.map(f => ({ text: f, patch: `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -1 +1 @@\n-a: 1\n+a: 2\n` }));
     const out = measureProposals({ repo, stateRoot: join(root, 'state'), rows: [{ cell: 'A', row: 'C1', text: 'row', scene: 'demo/a', parts }], commit: git('rev-parse', 'HEAD'), noStore: true },
       { hashes: () => ({ sceneFiles: {}, productFiles: {} }), run: (_c, _s, seeds) => ({ status: seeds.length === 5 ? 'green' : 'red', firstRedLine: 'broken', runId: 'r', numbers: {} }) });
-    expect(out.map(r => r.record.without)).toEqual(['red', 'red', 'green']);
+    expect(out.map(r => r.record.without)).toEqual(['red', 'red', 'not measured']);
     expect(out[2]!.reason).toContain('patch touches scene');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -106,8 +135,42 @@ test('remote records are checked against local main and git hashes before writin
     const bad = [{ ...remote[0]!, record: { ...remote[0]!.record, productFiles: { 'src/a.ts': 'forged' } } }];
     expect(() => measureOnHost({ repo, stateRoot, rows, host: 'worker', evidenceOf: () => '#101 landed' }, transport(bad))).toThrow('hash mismatch');
     expect(readUndoStore(stateRoot).records).toHaveLength(0);
+    const commit = git('rev-parse', 'HEAD');
+    expect(measuringCheckout(repo, root, [], commit)).toBe(repo);
+    expect(() => measuringCheckout(repo, root, [], '0'.repeat(40))).toThrow();
+    expect(measureOnHost({ repo, stateRoot, rows, host: 'worker', evidenceOf: () => '', commit, noStore: true }, transport(remote))[0]!.record.without).toBe('red');
+    expect(readUndoStore(stateRoot).records).toHaveLength(0);
+    const sample = { repo, stateRoot, commit, captainHost: 'captain', checkHost: 'check', proposals: rows, results: remote, whole: ['C'] };
+    expect(recheckPiece(sample, transport(remote), 1).ok).toBe(true);
+    expect(recheckPiece({ ...sample, results: [{ ...remote[0]!, record: { ...remote[0]!.record, commit: 'a'.repeat(40) } }] }, transport(remote), 1).ok).toBe(true); expect(recheckPiece({ ...sample, results: [{ ...remote[0]!, record: { ...remote[0]!.record, sceneFiles: { forged: 'x' } } }] }, transport(remote), 1).ok).toBe(false);
+    expect(recheckPiece({ ...sample, checkHost: 'captain' }, transport(remote), 1).ok).toBe(false);
+    expect(recheckPiece(sample, transport([{ ...remote[0]!, record: { ...remote[0]!.record, without: 'green' } }]), 1).ok).toBe(false);
+    expect(readUndoStore(stateRoot).records).toHaveLength(0);
+    expect(() => measureOnHost({ repo, stateRoot, rows, host: 'worker', evidenceOf: () => '', commit }, transport(remote))).toThrow('no store');
     expect(measureOnHost({ repo, stateRoot, rows, host: 'worker', evidenceOf: () => '#101 landed' }, transport(remote))[0]!.record.without).toBe('red');
     expect(readUndoStore(stateRoot).records).toHaveLength(1);
+    const failed = [{ ...remote[0]!, reason: 'run failed: killed', record: { ...remote[0]!.record, without: 'not measured', firstRedLine: '' } }];
+    expect(measureOnHost({ repo, stateRoot, rows, host: 'worker', evidenceOf: () => '#101 landed' }, transport(failed))[0]!.record.without).toBe('not measured');
+    expect(readUndoStore(stateRoot).records).toHaveLength(1);
+    const recordBytes = readFileSync(join(stateRoot, 'undo-records/records.jsonl'));
+    const rowBytes = readFileSync(join(stateRoot, 'undo-records/rows.jsonl'));
+    const failedRun = () => ({ status: 'error' as const, firstRedLine: "Cannot find package 'fixture-missing'", runId: '', numbers: {} });
+    const missing = measureProposals({ repo, stateRoot, rows, noStore: true }, { run: failedRun });
+    expect(missing[0]!.record.without).toBe('not measured');
+    expect(missing[0]!.reason).toContain('fixture-missing');
+    const returned = measureOnHost({ repo, stateRoot, rows, host: 'worker', evidenceOf: () => '#101 landed' }, transport(missing));
+    expect(returned[0]!.record.without).toBe('not measured');
+    expect(returned[0]!.reason).toContain('fixture-missing');
+    expect(readUndoStore(stateRoot).records).toHaveLength(1);
+    const local = measureProposals({ repo, stateRoot, rows, evidenceOf: () => '#101 landed' }, { run: failedRun });
+    expect(local[0]!.record.without).toBe('not measured');
+    expect(readUndoStore(stateRoot).records).toHaveLength(1);
+    expect(readFileSync(join(stateRoot, 'undo-records/records.jsonl'))).toEqual(recordBytes);
+    expect(readFileSync(join(stateRoot, 'undo-records/rows.jsonl'))).toEqual(rowBytes);
+    // The same when the files could not be hashed either: the two reasons stand in one line.
+    const twice = measureProposals({ repo, stateRoot, rows, evidenceOf: () => '#101 landed' }, { run: failedRun, hashes: () => { throw new Error('no object'); } });
+    expect(twice[0]!.reason).toContain('hash failed'); expect(twice[0]!.record.without).toBe('not measured');
+    expect(readFileSync(join(stateRoot, 'undo-records/records.jsonl'))).toEqual(recordBytes);
     put('src/a.ts', 'export const n = 9;\n'); git('add', '.'); git('commit', '-qm', 'not on main');
     const offMain = [{ ...remote[0]!, record: { ...remote[0]!.record, commit: git('rev-parse', 'HEAD') } }];
     expect(() => measureOnHost({ repo, stateRoot, rows, host: 'worker', evidenceOf: () => '#101 landed' }, transport(offMain))).toThrow();

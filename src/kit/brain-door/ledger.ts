@@ -18,11 +18,11 @@ export interface BrainCell {
   lastOkAt: string | null;
   /** the vendor account that gave the last success */
   lastOkLogin: string | null;
-  failures: { at: string; class: string; error: string | null; resetAt: string | null; route: string | null; consumer: string | null; login: string | null }[];
+  failures: { at: string; class: string; error: string | null; resetAt: string | null; route: string | null; consumer: string | null; login: string | null; looksLike?: string }[];
   /** when a turn here was last refused for its login · kept until a turn is answered (a later timeout says nothing about the login) */
   loginRefusedAt?: string | null;
   /** finished work — the measured success rate of this brain */
-  runs?: { at: string; work: string; ok: boolean; body: string }[];
+  runs?: { at: string; work: string; ok: boolean; body: string; /** the brain gave no answer */ fault?: true }[];
 }
 /** The pool name of a window that closes every model of the account (a model's own window closes only that model). */
 export const ALL_MODELS = 'all models';
@@ -52,27 +52,34 @@ export function foldBrainFacts(facts: readonly BrainFact[], into: Map<string, Br
     if (!c) { c = { host: f.host, provider: f.provider, account, signin: null, login: null, lastOkAt: null, lastOkLogin: null, failures: [] }; into.set(k, c); }
     // A result belongs to the account that was signed in when it happened, not to whoever is signed in when it is read.
     const login = f.login ?? c.login ?? (account === 'default' ? into.get(cellKey(f.host, f.provider, '*'))?.login ?? null : null);
-    if (f.fact === 'work') { if (f.work) (c.runs ??= []).push({ at: f.at, work: f.work, ok: f.done === true, body: bodyOfRoute(f.route) }); continue; }
+    if (f.fact === 'work') { if (f.work) (c.runs ??= []).push({ at: f.at, work: f.work, ok: f.done === true, body: bodyOfRoute(f.route), ...(f.fault === true ? { fault: true as const } : {}) }); continue; }
     if (f.fact === 'signin') { c.signin = { signedIn: f.signedIn === true, at: f.at }; c.login = f.signedIn === true ? f.login ?? c.login : f.login === UNREAD_LOGIN ? UNREAD_LOGIN : null; }
     else if (f.fact === 'ok') { c.lastOkAt = f.at; c.lastOkLogin = login; c.loginRefusedAt = null; }
     else {
       if (LOGIN_FAULTS.has(f.class ?? '')) c.loginRefusedAt = f.at;
-      c.failures.push({ at: f.at, class: f.class ?? 'unknown', error: f.error ?? null, resetAt: f.resetAt ?? null, route: f.route ?? null, consumer: f.consumer ?? null, login });
+      c.failures.push({ at: f.at, class: f.class ?? 'unknown', error: f.error ?? null, resetAt: f.resetAt ?? null, route: f.route ?? null, consumer: f.consumer ?? null, login, ...(f.looksLike ? { looksLike: f.looksLike } : {}) });
       if (c.failures.length > KEEP_FAILURES) c.failures.splice(0, c.failures.length - KEEP_FAILURES);
     }
   }
   return into;
 }
 
+/** Pure: how many reports about this route since `sinceMs` sounded like a supply fault but held no answer of a call. */
+export const unreadFaults = (book: BrainBook, provider: string, route: string, sinceMs: number): number =>
+  // One report can be in the book twice: folded when it was written, and read back from the file.
+  new Set([...book.values()].filter(c => c.provider === provider).flatMap(c => c.failures).filter(f => f.looksLike && f.route === route && Date.parse(f.at) >= sinceMs).map(f => `${f.at} ${f.consumer}`)).size;
+
 /** Which kind of body a work fact is about: a mission writes its route as `mission:<agent>`, a capsule as the catalog's route. */
 export const bodyOfRoute = (route: string | undefined): string => route?.startsWith('mission:') ? 'mission' : 'capsule';
 
-/** Pure: how many of a provider's latest runs in this body, newest first, ended without a result. One result makes it 0. */
-export function runsWithoutResult(book: BrainBook, work: string, provider: string, body: string, sinceMs: number): number {
-  const runs = [...book.values()].filter(c => c.provider === provider).flatMap(c => c.runs ?? [])
+/** Pure: how often this brain itself gave no answer since its last result in this body, on `host` and on how many servers. One result makes it 0:
+ *  one on the server for `here`, one anywhere for `servers`. A run that ended because of its goal or its server neither counts nor clears. */
+export function brainFaults(book: BrainBook, work: string, provider: string, body: string, sinceMs: number, host: string): { here: number; servers: number } {
+  const runs = [...book.values()].filter(c => c.provider === provider).flatMap(c => (c.runs ?? []).map(r => ({ ...r, host: c.host })))
     .filter(r => r.work === work && r.body === body && Date.parse(r.at) >= sinceMs).reverse().sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  const last = runs.findIndex(r => r.ok);
-  return last < 0 ? runs.length : last;
+  const lost = (rows: typeof runs) => { const last = rows.findIndex(r => r.ok); return (last < 0 ? rows : rows.slice(0, last)).filter(r => r.fault); };
+  // The process that reports a run holds its row twice: once at once, once from the file.
+  return { here: new Set(lost(runs.filter(r => r.host === host)).map(r => r.at)).size, servers: new Set(lost(runs).map(r => r.host)).size };
 }
 
 /** Pure: per provider, how much finished work of a kind succeeded since `sinceMs`. */

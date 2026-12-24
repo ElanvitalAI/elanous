@@ -5,6 +5,7 @@
 // nothing downstream (verify · autopsy · the view) can tell which body made an artifact except by the receipt's `body` field.
 import type { InProcessHandler, InProcessHandlerContext, InProcessHandlerRegistry } from '../graph-runner/in-process-registry.js';
 import type { WorkerEvent } from '../worker/contract.js';
+import { readMadePage } from '../kit/made-check/index.js';
 import {
   COPILOT_GOAL_GRAPH_PATH, assignParts, checkOwner, clarifyPrompt, parseCheck, diffSnapshots, ignoredPath, mimeOf, parseClarified, parsePlan, planPrompt, planProblems,
   type Assignment, type Clarified, type CopilotPolicy, type FolderSnapshot, type OutcomeRow, type WorldFacts,
@@ -39,7 +40,11 @@ export interface PartRunResult {
   readonly session: string | null;
 }
 
-export interface HumanCard { readonly title: string; readonly questions: readonly string[]; readonly why: string }
+export interface HumanCard {
+  readonly title: string; readonly questions: readonly string[]; readonly why: string;
+  /** The AI asks the person about the work itself («영업시간은요?»). Absent: the run is stuck on its own matters (no body left, checks red). */
+  readonly aboutTheWork?: boolean;
+}
 
 export interface CopilotPorts {
   readonly policy: CopilotPolicy;
@@ -70,6 +75,8 @@ export interface CopilotGoalInput {
   readonly goal: string; readonly workdir: string; readonly mode: string; readonly panes?: readonly CopilotBodyId[];
   /** A preset's own done-when (the Practice tracks · src/copilot/practice.ts): clarify takes it as is, the brain only plans. */
   readonly preset?: { readonly doneWhen: readonly CopilotCheck[]; readonly deliverable: string };
+  /** The project it runs for (the chat's project): kept in the run's own ledger. */
+  readonly project?: string;
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -98,6 +105,8 @@ export interface CopilotState {
   turns: number;
   humanAsks: number;
   asks: string[];
+  /** `asks` are the workers' own questions, not «no body can take it». */
+  asksWork: boolean;
   route: string;
   cls: string;
   cardOpen: string | null;
@@ -108,7 +117,7 @@ export interface CopilotState {
 export function newCopilotState(): CopilotState {
   return { input: null, world: null, clarified: null, answers: {}, parts: [], waves: [], replans: 0, planRejected: [], round: 0, bonusRounds: 0,
     assignments: new Map(), receipts: new Map(), sessions: new Map(), tries: new Map(), exhausted: {}, toRun: new Set(), lastResults: [], failing: [],
-    turns: 0, humanAsks: 0, asks: [], route: '', cls: '', cardOpen: null, available: null };
+    turns: 0, humanAsks: 0, asks: [], asksWork: false, route: '', cls: '', cardOpen: null, available: null };
 }
 
 function inputOf(ctx: InProcessHandlerContext): CopilotGoalInput {
@@ -117,7 +126,7 @@ function inputOf(ctx: InProcessHandlerContext): CopilotGoalInput {
   if (!g || typeof g.goal !== 'string' || !g.goal.trim() || typeof g.workdir !== 'string') throw new Error('copilot-goal: input.copilot {goal, workdir, mode} is required');
   const mode = typeof g.mode === 'string' ? g.mode : 'auto';
   const panes = Array.isArray(g.panes) ? (g.panes.filter((x) => (COPILOT_BODIES as readonly unknown[]).includes(x)) as CopilotBodyId[]) : null;
-  const base = { goal: g.goal.trim(), workdir: g.workdir, mode, ...(panes ? { panes } : {}) };
+  const base = { goal: g.goal.trim(), workdir: g.workdir, mode, ...(panes ? { panes } : {}), ...(typeof g.project === 'string' && g.project ? { project: g.project } : {}) };
   const p = isObj(g.preset) ? g.preset : null;
   if (!p) return base;
   const checks = (Array.isArray(p.doneWhen) ? p.doneWhen : []).map((c, i) => parseCheck(c, i));
@@ -126,7 +135,7 @@ function inputOf(ctx: InProcessHandlerContext): CopilotGoalInput {
 }
 
 /** Runs one check against the folder (the judge reads the artifact text — the body's words are never an input). */
-export async function runCheck(check: CopilotCheck, workdir: string, ports: CopilotPorts): Promise<CopilotCheckResult> {
+export async function runCheck(check: CopilotCheck, workdir: string, ports: CopilotPorts, goal = ''): Promise<CopilotCheckResult> {
   const p = ports.policy;
   try {
     if (check.kind === 'file') {
@@ -138,6 +147,12 @@ export async function runCheck(check: CopilotCheck, workdir: string, ports: Copi
         if (!text.toLowerCase().includes(check.contains.toLowerCase())) return { check: check.id, ok: false, detail: `${check.path} does not contain «${check.contains}»` };
       }
       if (snap.bytes === 0) return { check: check.id, ok: false, detail: `${check.path} is empty` };
+      if (/홈페이지|(?:home|landing)\s*page/i.test(goal) && /\.html?$/i.test(check.path)) {
+        const text = ports.readText(workdir, check.path, p.verify.judgeMaxBytes);
+        if (text === null) return { check: check.id, ok: false, detail: `${check.path} could not be read` };
+        const page = readMadePage(text);
+        if (page.state !== 'filled') return { check: check.id, ok: false, detail: `${check.path} has no verified page content` };
+      }
       return { check: check.id, ok: true, detail: `${check.path} ${snap.bytes} B` };
     }
     if (check.kind === 'command') {
@@ -203,7 +218,7 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
       let present: readonly CopilotBodyId[] | null = null;
       if (!st.input.panes && ports.present) { try { present = await ports.present(); } catch { present = null; } }
       st.available = st.input.panes ? [...st.input.panes] : present ? [...present] : null;
-      log.emit({ type: 'goal', goal: st.input.goal, workdir: st.input.workdir, git: st.world.git, mode: st.input.mode, bodies: [...modeBodies()] });
+      log.emit({ type: 'goal', goal: st.input.goal, workdir: st.input.workdir, git: st.world.git, mode: st.input.mode, bodies: [...modeBodies()], ...(st.input.project ? { project: st.input.project } : {}) });
       return { ok: true, outcome: 'ok', result: { files: st.world.files.length, git: st.world.git }, evidence: { handler: 'copilot-intake' } };
     } catch (e) {
       return { ok: false, outcome: 'fail', error: errText(e), evidence: { handler: 'copilot-intake' } };
@@ -243,7 +258,7 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
     const why = 'the folder does not answer these';
     let raised = false;
     const onRaised = (id: string | null): void => { if (!raised) { raised = true; log.emit({ type: 'needs-you', card: id, questions, why }); } };
-    try { r = await ports.askHuman({ title: `Before I start: ${st.input!.goal}`.slice(0, 200), questions, why }, onRaised); }
+    try { r = await ports.askHuman({ title: `Before I start: ${st.input!.goal}`.slice(0, 200), questions, why, aboutTheWork: true }, onRaised); }
     catch (e) { log.emit({ type: 'needs-you', card: null, questions, why: `card could not be raised: ${errText(e)}` }); return { ok: false, outcome: 'fail', error: errText(e) }; }
     onRaised(r.card);
     if (!r.answered) { st.cardOpen = r.card; return { ok: true, outcome: 'silent', result: { card: r.card }, evidence: { handler: 'copilot-ask' } }; }
@@ -290,6 +305,7 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
     const { assigned, unassigned } = assignParts(parts, modeBodies(), supply, policy, outcomes, st.exhausted);
     for (const a of assigned) st.assignments.set(a.part, a);
     if (unassigned.length) {
+      st.asksWork = false;
       st.asks = unassigned.map((u) => `No body can take ${u.part} now (${u.reason}). Which body should, or should it wait?`);
       st.failing = unassigned.map((u) => u.part);
       return { ok: true, outcome: 'none', result: { unassigned }, evidence: { handler: 'copilot-assign' } };
@@ -339,7 +355,7 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
     // the part's own cheap checks right away (file · command) — the judge waits for verify
     const own = st.clarified!.doneWhen.filter((x) => checkOwner(x, st.parts) === part.id && x.kind !== 'judge');
     const checks: CopilotCheckResult[] = [];
-    for (const c of own) checks.push(await runCheck(c, workdir, ports));
+    for (const c of own) checks.push(await runCheck(c, workdir, ports, st.input!.goal));
     const receipt: CopilotReceipt = {
       part: part.id, body: a.body, via: r.via, attempt, ended: asks.length && r.ended === 'ok' ? 'asks' : r.ended,
       artifacts, diff, checks, turns: r.turns, summary: r.text.split('\n').filter((l) => l.trim()).at(-1)?.slice(0, 300) ?? '', asks,
@@ -369,7 +385,7 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
 
   const verify: InProcessHandler = async () => {
     const results: CopilotCheckResult[] = [];
-    for (const c of st.clarified!.doneWhen) results.push(await runCheck(c, st.input!.workdir, ports));
+    for (const c of st.clarified!.doneWhen) results.push(await runCheck(c, st.input!.workdir, ports, st.input!.goal));
     st.lastResults = results;
     const pass = results.every((r) => r.ok);
     log.emit({ type: 'verify', round: st.round, pass, results });
@@ -399,6 +415,7 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
       : { kind: 'run-died', id: `${log.runId}-r${st.round}`, ref: st.failing.join(','),
         cls: ended.includes('timeout') ? 'copilot-body-timeout' : ended.includes('error') ? 'copilot-body-error' : 'copilot-done-when-red', text: red.join(' · ') };
     st.asks = asks;
+    st.asksWork = asks.length > 0;
     return { ok: true, outcome: 'ok', result: { ask: `copilot part failure (${st.failing.join(', ')})`, death }, evidence: { handler: 'copilot-failure' } };
   };
 
@@ -430,7 +447,7 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
     let r: { answered: boolean; card: string | null; answers: Readonly<Record<string, string>> };
     let raised = false;
     const onRaised = (id: string | null): void => { if (!raised) { raised = true; log.emit({ type: 'needs-you', card: id, questions, why }); } };
-    try { r = await ports.askHuman({ title: `Stuck: ${st.input!.goal}`.slice(0, 200), questions, why }, onRaised); }
+    try { r = await ports.askHuman({ title: `Stuck: ${st.input!.goal}`.slice(0, 200), questions, why, ...(st.asksWork && st.asks.length ? { aboutTheWork: true } : {}) }, onRaised); }
     catch (e) { log.emit({ type: 'needs-you', card: null, questions, why: `${why} · card could not be raised: ${errText(e)}` }); return { ok: false, outcome: 'fail', error: errText(e) }; }
     onRaised(r.card);
     if (!r.answered) { st.cardOpen = r.card; return { ok: true, outcome: 'silent', result: { card: r.card }, evidence: { handler: 'copilot-card' } }; }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50067-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LAND-REPAIR-50067-REST-REMAINING",
+      "reason": "A synthetic changed duplicate is detected and a distinct registration clears it."
+    }
+  }
+}

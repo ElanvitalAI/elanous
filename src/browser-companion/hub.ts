@@ -32,6 +32,7 @@ import { credentialHostFor, credentialIds, fillSavedSignIn, savedSignInWhat, Sit
 import { verifyCompanionMemberAccount } from './member-account.js';
 import { rotatePassword, settlePasswordRotation } from './password-rotation.js';
 import { liveSiteVault } from './site-vault.js';
+import { pendingPrompt, type PendingRotation } from './rotation-prompt.js';
 import {
   checkPairingCode,
   deniedCdp,
@@ -63,7 +64,7 @@ import { getElanousConfigDir } from '../elanous-config-dir.js';
 
 export { companionDir, readHubDiscovery } from './discovery.js';
 
-export type CompanionErrorCode = 'not-paired' | 'not-shared' | 'refused' | 'timeout' | 'bad-request' | 'extension-error' | 'not-found' | 'no-credential' | 'consent-denied' | 'consent-required';
+export type CompanionErrorCode = 'not-paired' | 'not-shared' | 'refused' | 'timeout' | 'bad-request' | 'extension-error' | 'not-found' | 'no-credential' | 'consent-denied' | 'consent-timeout' | 'consent-required';
 
 export class CompanionError extends Error {
   constructor(readonly code: CompanionErrorCode, message: string) { super(message); this.name = 'CompanionError'; }
@@ -74,7 +75,7 @@ export type CompanionAction = (typeof COMPANION_ACTIONS)[number];
 
 const STATUS: Record<CompanionErrorCode, number> = {
   'not-paired': 409, 'not-shared': 403, refused: 403, timeout: 504, 'bad-request': 400, 'extension-error': 502, 'not-found': 404,
-  'no-credential': 404, 'consent-denied': 403, 'consent-required': 409,
+  'no-credential': 404, 'consent-denied': 403, 'consent-timeout': 403, 'consent-required': 409,
 };
 
 
@@ -123,6 +124,8 @@ export class CompanionHub {
   private worldBridge: WorldBridge | null = null;
   private readonly vault: SiteVault;
   private readonly siteConsent: SiteConsent;
+  private readonly rotationShown = new Set<string>();
+  private rotationQueue: Promise<void> = Promise.resolve();
   private readonly pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
   constructor(private readonly opts: HubOptions = {}) {
@@ -285,7 +288,15 @@ export class CompanionHub {
       return;
     }
     if (!ws.data.authed || this.ext !== ws) return;
-    if (msg.type === 'shared') { this.shared = msg.tabs.filter((t) => t && typeof t.id === 'number'); this.log(`[companion] shared tabs=${this.shared.length}`); return; }
+    if (msg.type === 'shared') {
+      this.shared = msg.tabs.filter((t) => t && typeof t.id === 'number');
+      this.log(`[companion] shared tabs=${this.shared.length}`);
+      for (const tab of this.shared) {
+        const target = credentialHostFor(tab.url, this.policy.credentials);
+        if ('host' in target) void this.promptRotations({ kind: 'visit', site: target.host });
+      }
+      return;
+    }
     if (msg.type === 'stopped') {
       this.revokeDrive();
       this.log('[companion] the person pressed Stop');
@@ -322,6 +333,7 @@ export class CompanionHub {
     this.accountPairingReceipt = receipt;
     this.send(ws, { type: 'welcome', token, browser: ws.data.browser });
     this.log(`[companion] extension connected browser=${ws.data.browser}`);
+    void this.promptRotations({ kind: 'app-start' });
   }
 
   private requestAccountPairing(ws: Socket, connection: Extract<ExtMessage, { type: 'account-pairing' }>): void {
@@ -534,6 +546,36 @@ export class CompanionHub {
     throw new CompanionError('bad-request', `unknown action ${String(action)}`);
   }
 
+  /** Questions are serialized because the panel can display only one at a time. */
+  private promptRotations(event: { kind: 'app-start' } | { kind: 'visit' | 'fill-failed'; site: string }, fallback?: PendingRotation): Promise<void> {
+    const run = async () => {
+      try {
+        const pending = this.vault.listPendingRotations ? await this.vault.listPendingRotations()
+          : fallback && (await this.vault.has(fallback.site)).pendingRotation ? [fallback] : [];
+        const selected = pendingPrompt(pending, event, this.rotationShown);
+        for (const host of selected?.sites ?? []) {
+          if (!this.ext) break;
+          this.rotationShown.add(host);
+          const result = await settlePasswordRotation(host, this.vault, async () => {
+            const reply = await this.request({ type: 'request', op: 'rotation-consent', host,
+              waitMs: this.policy.credentials.consentWaitMs,
+              question: { message: `Did ${host} accept the new password?`,
+                detail: 'Your saved sign-in still has the old password. Elanous keeps both passwords whatever you answer.',
+                buttons: { once: 'Yes, use the new password', always: 'Not sure yet', deny: 'No, keep the old password' } } });
+            return reply.answer === 'once' ? 'accepted' : reply.answer === 'deny' ? 'rejected' : 'unknown';
+          });
+          this.log(`[companion] password rotation confirmation outcome=${result.rotation}`);
+        }
+      } catch {
+        // Vault and browser exceptions may contain values; do not log them or settle on failure.
+        this.log('[companion] password rotation confirmation unavailable');
+      }
+    };
+    const queued = this.rotationQueue.then(run, run);
+    this.rotationQueue = queued;
+    return queued;
+  }
+
   /* ── saved sign-ins (ELANOUS-BROWSER-EXT-ACCOUNT) ── */
 
   /** «Sign in here»: vault → this process → the shared tab's fields. Only names come back; a refusal says who acts next. */
@@ -545,6 +587,13 @@ export class CompanionHub {
     let present: Awaited<ReturnType<SiteVault['has']>>;
     try { present = await this.vault.has(host); } catch {
       throw new CompanionError('no-credential', 'the secret vault could not be read — hand this step to the person: ask them to sign in in the shared tab themselves');
+    }
+    if (present.pendingRotation) {
+      await this.rotationQueue;
+      try { present = await this.vault.has(host); } catch {
+        throw new CompanionError('no-credential', 'The vault could not be checked. No sign-in was filled.');
+      }
+      if (args.rotate === true && !present.pendingRotation) return { filled: [], host, submitted: false, rotation: 'settled' };
     }
     if (args.rotate === true && present.pendingRotation) {
       const result = await settlePasswordRotation(host, this.vault, async () => {
@@ -559,7 +608,15 @@ export class CompanionHub {
       this.log(`[companion] password rotation settled host=${host} outcome=${result.rotation}`);
       return result;
     }
+    if (present.pendingRotation) {
+      await this.promptRotations({ kind: 'fill-failed', site: host }, { site: host, since: '' });
+      try { present = await this.vault.has(host); } catch {
+        throw new CompanionError('no-credential', 'The vault could not be checked. No sign-in was filled.');
+      }
+      if (present.pendingRotation) throw new CompanionError('consent-required', 'The password change is unconfirmed. No sign-in was filled; confirm the change with the person first.');
+    }
     if (args.rotate === true) {
+      this.rotationShown.delete(host);
       const result = await rotatePassword(this.cdpFor(tab.id, { generation: this.driveGeneration, url: tab.url }), host, this.vault, async () => {
         if (!tab.navigationId) return false;
         const reply = await this.request({ type: 'request', op: 'consent', tabId: tab.id, host,
@@ -568,7 +625,10 @@ export class CompanionHub {
             detail: 'Elanous fills the current and new passwords and keeps both. Your saved sign-in changes only after you confirm that the site accepted the new one.',
             buttons: { once: 'Allow once', always: 'Allow this change', deny: "Don't allow" } } });
         return reply.answer === 'once' || reply.answer === 'always';
-      }, args.submit === true);
+      }, args.submit === true).catch((err: unknown) => {
+        void this.promptRotations({ kind: 'fill-failed', site: host }, { site: host, since: '' });
+        throw err;
+      });
       this.log(`[companion] password rotation pending host=${host} revision=${result.revision} submitted=${result.submitted}`);
       return result;
     }
@@ -606,7 +666,7 @@ export class CompanionHub {
     const reply = await this.request({ type: 'request', op: 'consent', tabId: tab.id, host, expectedUrl: tab.url, navigationId: tab.navigationId, question: signInQuestion(host, savedSignInWhat(fields)), waitMs: this.policy.credentials.consentWaitMs });
     const raw = reply.answer;
     // No answer in time (or anything unexpected) = not allowed this time, nothing stored.
-    if (raw !== 'once' && raw !== 'always' && raw !== 'deny') { this.log(`[companion] sign-in question unanswered host=${host}`); return false; }
+    if (raw !== 'once' && raw !== 'always' && raw !== 'deny') { this.log(`[companion] sign-in question unanswered host=${host}`); throw new CompanionError('consent-timeout', `nobody answered in time: the saved sign-in for ${host}. Nothing was filled; the person can sign in in the shared tab themselves`); }
     const answer: ConsentAnswer = raw;
     this.siteConsent.record(host, answer);
     this.log(`[companion] sign-in consent host=${host} answer=${answer}`);
@@ -722,7 +782,7 @@ export class CompanionHub {
 function toCompanionError(err: unknown): CompanionError {
   if (err instanceof CompanionError) return err;
   if (err instanceof BrowserActionError) {
-    const map: Partial<Record<BrowserActionError['code'], CompanionErrorCode>> = { 'not-found': 'not-found', refused: 'refused', timeout: 'timeout', 'bad-request': 'bad-request', 'no-credential': 'no-credential', 'consent-denied': 'consent-denied' };
+    const map: Partial<Record<BrowserActionError['code'], CompanionErrorCode>> = { 'not-found': 'not-found', refused: 'refused', timeout: 'timeout', 'bad-request': 'bad-request', 'no-credential': 'no-credential', 'consent-denied': 'consent-denied', 'consent-timeout': 'consent-timeout' };
     return new CompanionError(map[err.code] ?? 'extension-error', err.message);
   }
   return new CompanionError('extension-error', err instanceof Error ? err.message : String(err));

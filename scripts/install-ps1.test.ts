@@ -3,7 +3,7 @@ import { catalogCommands } from './lib/install-test-catalog.js';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { resolveGateScope } from '../src/self-implement/gate-scope.js';
 
@@ -19,7 +19,9 @@ const successfulExitStatus = 0;
 const fixtures: string[] = [];
 
 function findPowerShell(): string | undefined {
-  const candidates = process.platform === 'win32' ? ['powershell.exe', 'pwsh.exe'] : ['pwsh', 'powershell'];
+  const candidates = process.env.ELANOUS_TEST_POWERSHELL
+    ? [process.env.ELANOUS_TEST_POWERSHELL]
+    : process.platform === 'win32' ? ['powershell.exe', 'pwsh.exe'] : ['pwsh', 'powershell'];
   for (const candidate of candidates) {
     const located = spawnSync(process.platform === 'win32' ? 'where.exe' : 'which', [candidate], { encoding: 'utf8' });
     const path = located.status === 0 ? located.stdout.split(/\r?\n/).find(Boolean) : undefined;
@@ -59,7 +61,7 @@ function run(args: string[], options: { home?: string; cwd?: string; path?: stri
   const result = spawnSync(shell!, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, ...scriptArgs], {
     cwd: options.cwd ?? repoRoot,
     encoding: 'utf8',
-    env: { ...process.env, HOME: home, USERPROFILE: home, ELANOUS_INSTALL_PREFIX: prefix, ELANOUS_POWERSHELL_PROFILE: profile, ELANOUS_INSTALL_BUN_SCRIPT: '', ELANOUS_INSTALL_NO_USER_PATH: '1', ELANOUS_INSTALL_LANG: 'en', ...(options.path ? { PATH: options.path } : {}), ...options.env },
+    env: { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: join(home, '.cache'), ELANOUS_INSTALL_PREFIX: prefix, ELANOUS_POWERSHELL_PROFILE: profile, ELANOUS_INSTALL_BUN_SCRIPT: '', ELANOUS_INSTALL_NO_USER_PATH: '1', ELANOUS_INSTALL_LANG: 'en', ...(options.path ? { PATH: options.path } : {}), ...options.env },
   });
   return { home, prefix, profile, result };
 }
@@ -197,22 +199,43 @@ describe('scripts/install.ps1', () => {
     expect(source).toContain("Write-Output 'Installed dependencies from the bundled cache'");
   });
 
-  nonWindowsExecutionTest('PowerShell simulation: bundled cache next to -Source runs offline first, falls back on miss, and restores registry and cache env', () => {
-    const home = fixture();
+  executionTest('PowerShell simulation: bundled cache next to -Source runs offline first, falls back on miss, and restores registry and cache env', () => {
+    const root = fixture();
+    const home = join(root, '한글 이름');
+    mkdirSync(home, { recursive: true });
     const source = standalonePackage(home);
     const cacheStaging = join(home, 'cache-staging');
     mkdirSync(cacheStaging, { recursive: true });
     writeFileSync(join(cacheStaging, 'cached-marker.txt'), 'ok');
+    writeFileSync(join(cacheStaging, 'elanous-package.sha256'), createHash('sha256').update(readFileSync(source)).digest('hex'));
     const depsCache = join(home, 'elanous-deps-cache.tgz');
-    const packedCache = spawnSync('tar', ['-czf', depsCache, '-C', cacheStaging, 'cached-marker.txt'], { encoding: 'utf8' });
+    const packedCache = spawnSync('tar', ['-czf', depsCache, '-C', cacheStaging, 'cached-marker.txt', 'elanous-package.sha256'], { encoding: 'utf8' });
     expect(packedCache.status, packedCache.stderr).toBe(0);
 
-    const binDir = join(home, 'bin');
+    const binDir = join(root, 'bin');
     mkdirSync(binDir, { recursive: true });
     const traceLog = join(home, 'bun-calls.log');
     const bunPath = join(binDir, 'bun');
     const requestedVersion = readFileSync(join(repoRoot, '.bun-version'), 'utf8').trim();
-    writeFileSync(bunPath, `#!/bin/sh
+    if (process.platform === 'win32') {
+      copyFileSync(process.execPath, join(binDir, 'bun-real.exe'));
+      writeFileSync(join(binDir, 'bun.cmd'), '@echo off\r\n"%~dp0bun-real.exe" "%~dp0fake-bun.js" %*\r\nexit /b %errorlevel%\r\n');
+      writeFileSync(join(binDir, 'fake-bun.js'), `
+const { appendFileSync, mkdirSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log(${JSON.stringify(requestedVersion)}); process.exit(0); }
+if (args[0] === 'add') {
+  appendFileSync(process.env.ELANOUS_TEST_TRACE, 'ARGS=' + args.join(' ') + '|CACHE=' + (process.env.BUN_INSTALL_CACHE_DIR || '') + '|REG=' + (process.env.BUN_CONFIG_REGISTRY || '') + '\\n');
+  if (args.includes('--offline') && process.env.ELANOUS_TEST_FAIL_OFFLINE === '1') process.exit(1);
+  if (!args.includes('--offline') && process.env.ELANOUS_TEST_NO_NETWORK === '1') process.exit(7);
+  mkdirSync('node_modules/elanous', { recursive: true });
+  const archive = args.find(arg => arg.endsWith('.tgz'));
+  process.exit(spawnSync('tar', ['-xzf', archive, '-C', 'node_modules/elanous', '--strip-components=1']).status ?? 1);
+}
+`);
+    } else {
+      writeFileSync(bunPath, `#!/bin/sh
 if [ "$1" = "--version" ]; then printf '%s\\n' '${requestedVersion}'; exit 0; fi
 if [ "$1" = "add" ]; then
   printf 'ARGS=%s|CACHE=%s|REG=%s\\n' "$*" "$BUN_INSTALL_CACHE_DIR" "$BUN_CONFIG_REGISTRY" >> '${traceLog.replaceAll("'", "'\\''")}'
@@ -220,6 +243,7 @@ if [ "$1" = "add" ]; then
     *" --offline "*)
       if [ "$ELANOUS_TEST_FAIL_OFFLINE" = "1" ]; then exit 1; fi
       ;;
+    *) if [ "$ELANOUS_TEST_NO_NETWORK" = "1" ]; then exit 7; fi ;;
   esac
   for argument in "$@"; do case "$argument" in *.tgz) archive="$argument" ;; esac; done
   mkdir -p node_modules/elanous
@@ -228,25 +252,75 @@ if [ "$1" = "add" ]; then
 fi
 exit 0
 `);
-    chmodSync(bunPath, 0o755);
+      chmodSync(bunPath, 0o755);
+    }
 
     const wrapper = join(home, 'run-bundled-cache.ps1');
     const quote = (value: string) => "'" + value.replace(/'/g, "''") + "'";
-    writeFileSync(wrapper, [
+    writeFileSync(wrapper, '\ufeff' + [
+      'if ($env:ELANOUS_TEST_CODEPAGE) { [Console]::OutputEncoding = [Text.Encoding]::GetEncoding([int]$env:ELANOUS_TEST_CODEPAGE) }',
       '& ' + quote(installer) + ' -Source ' + quote(source) + ' -Prefix ' + quote(join(home, 'prefix')) + ' -NoModifyPath',
       'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
       'Write-Output "AFTER_CACHE=$env:BUN_INSTALL_CACHE_DIR"',
       'Write-Output "AFTER_REG=$env:BUN_CONFIG_REGISTRY"',
     ].join('\n'));
 
+    // what the person's own shell names as its bun cache: an update without a bundled cache keeps using it
+    const ownCache = join(home, 'own-bun-cache');
+    const sceneEnv = { ...process.env, BUN_INSTALL_CACHE_DIR: ownCache, ELANOUS_TEST_TRACE: traceLog, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: join(home, '.cache'), PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
+      ELANOUS_POWERSHELL_PROFILE: join(home, 'profile.ps1'), ELANOUS_INSTALL_NO_USER_PATH: '1', ELANOUS_INSTALL_LANG: 'en' };
+    const runRegistryScene = () => {
+      writeFileSync(traceLog, '');
+      const result = spawnSync(shell!, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapper], { cwd: repoRoot, encoding: 'utf8', env: sceneEnv });
+      expect(result.status, result.stderr).toBe(0);
+      const calls = readFileSync(traceLog, 'utf8').trim().split('\n');
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).not.toContain('--offline');
+      expect(result.stdout).toContain('registry road');
+      return calls[0]!.split('|CACHE=')[1]!.split('|')[0]!;
+    };
+    // no network: the packages already on this computer still install it; without them the registry's own failure is what is reported
+    const runNoNetworkScene = (cache: string) => {
+      writeFileSync(traceLog, '');
+      const go = (extra: Record<string, string>) => spawnSync(shell!, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapper], { cwd: repoRoot, encoding: 'utf8', env: { ...sceneEnv, ELANOUS_TEST_NO_NETWORK: '1', ...extra } });
+      const here = go({});
+      expect(here.status, here.stderr).toBe(0);
+      const calls = readFileSync(traceLog, 'utf8').trim().split('\n');
+      expect(calls.map(call => call.includes('--offline'))).toEqual([false, true]);
+      expect(calls[1]).toContain(cache);
+      // the last line a person reads says what to do, in their language
+      for (const [lang, words] of [['en', 'Connect to the internet, then try again.'], ['ko', '인터넷에 연결한 뒤 다시 눌러 주세요.']] as const) {
+        const none = go({ ELANOUS_TEST_FAIL_OFFLINE: '1', ELANOUS_INSTALL_LANG: lang, ELANOUS_TEST_CODEPAGE: '28591' }); // a console that is not UTF-8
+        expect(none.status).toBe(7);
+        expect(none.stdout.trim().split(/\r?\n/u).at(-1)).toContain(words);
+        expect(none.stderr.trim().split(/\r?\n/u).at(-1)).toContain(words); // what `eln update` shows
+      }
+    };
+    rmSync(depsCache);
+    expect(runRegistryScene()).toBe(ownCache);
+    runNoNetworkScene(ownCache);
+    writeFileSync(join(cacheStaging, 'elanous-package.sha256'), '0'.repeat(64));
+    expect(spawnSync('tar', ['-czf', depsCache, '-C', cacheStaging, 'cached-marker.txt', 'elanous-package.sha256']).status).toBe(0);
+    expect(runRegistryScene()).toContain('bun-cache');
+    // a cache published before the fingerprint existed
+    expect(spawnSync('tar', ['-czf', depsCache, '-C', cacheStaging, 'cached-marker.txt']).status).toBe(0);
+    runNoNetworkScene('bun-cache');
+    writeFileSync(depsCache, 'not a tar archive');
+    expect(runRegistryScene()).toBe(ownCache);
+    writeFileSync(join(cacheStaging, 'elanous-package.sha256'), createHash('sha256').update(readFileSync(source)).digest('hex'));
+    expect(spawnSync('tar', ['-czf', depsCache, '-C', cacheStaging, 'cached-marker.txt', 'elanous-package.sha256']).status).toBe(0);
+    writeFileSync(traceLog, '');
+
     const hit = spawnSync(shell!, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapper], {
       cwd: repoRoot,
       encoding: 'utf8',
       env: {
         ...process.env,
+        ELANOUS_TEST_TRACE: traceLog,
         HOME: home,
         USERPROFILE: home,
-        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        XDG_CACHE_HOME: join(home, '.cache'),
+        PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
         ELANOUS_POWERSHELL_PROFILE: join(home, 'profile.ps1'),
         ELANOUS_INSTALL_NO_USER_PATH: '1',
         ELANOUS_INSTALL_LANG: 'en',
@@ -271,9 +345,11 @@ exit 0
       encoding: 'utf8',
       env: {
         ...process.env,
+        ELANOUS_TEST_TRACE: traceLog,
         HOME: home,
         USERPROFILE: home,
-        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        XDG_CACHE_HOME: join(home, '.cache'),
+        PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
         ELANOUS_POWERSHELL_PROFILE: join(home, 'profile.ps1'),
         ELANOUS_INSTALL_NO_USER_PATH: '1',
         ELANOUS_INSTALL_LANG: 'en',
@@ -291,7 +367,7 @@ exit 0
     expect(fallbackCalls[0]).toContain('REG=https://registry.npmjs.org/');
     expect(fallbackCalls[1]).not.toContain('--offline');
     expect(fallbackCalls[1]).toContain('REG=https://mirror.example.test/');
-  });
+  }, 120_000);
 
   // Bare English Windows Server 2025 (2026-09-25): PowerShell 5.1 reads a BOM-less script in the ANSI code page — the
   // UTF-8 bytes of a non-ASCII sign include 0x94, a cp1252 closing quote, and the whole script failed to parse.

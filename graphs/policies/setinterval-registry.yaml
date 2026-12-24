@@ -3,6 +3,22 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/acp/server.ts
+    count: 1
+    status: registered
+    reason: CHAT-KEEPS-HALF-ANSWER — one unref timer per active ACP turn checkpoints the partial answer at chat-half-answer.yaml interval_ms; cleared in finally when the turn ends or fails.
+  - file: src/ux-sim/sim-world/supervisors/COREFIX-48468.ts
+    count: 1
+    status: registered
+    reason: COREFIX-48468 — sample the concurrent queue environment every 1 ms while the simulation scene runs; cleared in the scene's finally.
+  - file: src/kit/grid/green-chunk.ts
+    count: 1
+    status: registered
+    reason: GRID-GREEN-MEASURE — while one measuring process runs, the captain beats and checks its lease every 2 s and stops the process when the lease ended; cleared when the process closes or fails.
+  - file: src/ux-sim/sim-world/fleet/GRID-GREEN-CAPTAIN.ts
+    count: 1
+    status: registered
+    reason: GRID-GREEN-MEASURE — the scene looks at the captain's beat and receipts every 50 ms while one measurement is slow; cleared in the scene when that captain ends.
   - file: src/nexus/loop-stall.ts
     count: 1
     status: registered
@@ -59,6 +75,10 @@ entries:
     count: 2
     status: registered
     reason: MAIN-STATUS-PER-HEAD-STALE-2 — poll origin/main during train serve and abort superseded checks. Both use main-red.yaml poll_sec and stop on shutdown or check completion.
+  - file: src/land-graph/train/worker-stall.ts
+    count: 1
+    status: registered
+    reason: WORKER-SAYS-WHAT-HELD-IT — a timer that comes a minute late shows that the landing worker stood still; unref and clear when train serve ends.
   - file: src/llm/brain-relay/serve.ts
     count: 1
     status: registered

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-50109-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic renewal receipts through the real CLI check secret canary, failed receipt and metadata-only reads; inventory checks an unrelated path. The original scored finding was unavailable, so this is partial review evidence.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

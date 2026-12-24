@@ -58,6 +58,18 @@ kinds:
     when: 'a step failed and the cause must be classified before any retry'
     avoid: 'blind retries'
     example: '{ node_id: autopsy, kind: subgraph, recipe: none, call: autopsy@1, max_visits: 1 }'
+  - kind: spot-ready@1
+    source: unit
+    group: unit
+    when: 'the graph takes a machine into service: a new spot, a fixed server that comes back, a pod, the free place of a handover (ready · limited · later · lost)'
+    avoid: 'a check that only looks whether files are there, or ending a machine because our own measurement was late'
+    example: '{ node_id: serve, kind: subgraph, recipe: none, call: spot-ready@1, max_visits: 1 }'
+  - kind: handover@1
+    source: unit
+    group: unit
+    when: 'the graph starts bodies: when one is cut in the middle, its work goes on in the next one (moved · waits · fresh · person)'
+    avoid: 'a second way to save and go on, or a start before the old body is over'
+    example: '{ node_id: handover, kind: subgraph, recipe: none, call: handover@1, max_visits: 3 }'
   - kind: recover@1
     source: unit
     group: unit

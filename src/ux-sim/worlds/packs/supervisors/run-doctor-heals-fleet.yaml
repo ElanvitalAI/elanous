@@ -11,3 +11,5 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/run-doctor-heals-fleet.ts
   - id: RUN-DOCTOR-SLOW-HANDS-DO-NOT-HIDE-THE-FLEET
     module: src/ux-sim/sim-world/supervisors/run-doctor-heals-fleet.ts
+  - id: RUN-DOCTOR-SEES-AN-ANSWER-NOT-TAKEN
+    module: src/ux-sim/sim-world/supervisors/run-doctor-heals-fleet.ts

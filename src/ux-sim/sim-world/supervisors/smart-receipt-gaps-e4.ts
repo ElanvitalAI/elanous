@@ -5,8 +5,9 @@ import { spawnSync } from 'node:child_process';
 import { assessSimEvidence, gitSceneSourceAt, loadSimEvidencePolicy, simSceneIndex, type SimSummaryIn } from '../../../kit/requirement-judge/sim-evidence.js';
 import { SceneHeadUnavailable } from '../../../kit/requirement-judge/sim-evidence-scenes.js';
 import { runTick, type ButlerPorts } from '../../../judge-butler/body.js';
+import { collectPrFacts } from '../../../judge-butler/collector.js';
 import { fileMemory } from '../../../judge-butler/memory.js';
-import type { CellIn, PrFacts } from '../../../judge-butler/done-when.js';
+import type { CellIn } from '../../../judge-butler/done-when.js';
 import type { SimWorldScenario } from '../types.js';
 
 const scene = 'JUDGE-EVIDENCE-CMD-MISSING-GATE';
@@ -33,6 +34,9 @@ const scenario: SimWorldScenario = {
       writeFileSync(join(repo, runnablePath), 'export const value = 1;\n');
       git('add', '.'); git('commit', '-qm', 'base');
       const missingHead = git('rev-parse', 'HEAD');
+      writeFileSync(join(repo, 'second'), 'second');
+      git('add', '.'); git('commit', '-qm', 'second missing head');
+      const otherMissingHead = git('rev-parse', 'HEAD');
       mkdirSync(dirname(join(repo, modulePath)), { recursive: true });
       writeFileSync(join(repo, modulePath), 'export const value = 1;\n');
       git('add', '.'); git('commit', '-qm', 'supply');
@@ -43,6 +47,73 @@ const scenario: SimWorldScenario = {
         summary: { scenarios: policy.engines.map(engine => ({ world: 'judge', scenario: scene, engine, seed: i + 1, expected: 'green', actual: 'pass', verdict: 'pass', diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 })) },
       })) as SimSummaryIn[];
       const read = gitSceneSourceAt(repo);
+      const cell: CellIn & { status: string; evidence: string } = { id: 'MIXED-INFRA', title: 'MIXED-INFRA',
+        doneCriterion: `${scene} SMART-RECEIPT-GAPS-E4 sim green`, status: 'yellow', owner: 'TC', evidence: '#42529 merged',
+        updatedAt: '2026-12-04T00:00:00.000Z', updatedBy: 'TC' };
+      const facts = collectPrFacts([42529], {
+        merged: new Map([[42529, missingHead]]), landedHead: () => missingHead,
+        prMeta: () => ({ head: missingHead, files: ['base'], title: 'fixture', body: `칸: ${cell.id}`, headRef: 'fixture' }),
+        receipt: (_pr, head) => ({ head, dir: '/r', focusedFiles: 1, focused: { pass: 3, fail: 0 }, grade: 'L2', focusedExit: 0 }),
+        security: () => [], cells: [cell],
+      });
+      assert.equal(facts.get(42529)?.landedHead, missingHead, `collector head: expected ${missingHead}, observed ${facts.get(42529)?.landedHead}`);
+      const calls: string[] = [];
+      const infraSummaries = [{ runId: `42529-${missingHead.slice(0, 12)}-s1-SMART-RECEIPT-GAPS-E4`, summary: { scenarios: [
+        { world: 'supervisors', scenario: 'SMART-RECEIPT-GAPS-E4', engine: 'legacy', seed: 1, expected: 'green', actual: 'infra-error', verdict: 'infra-error', diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 },
+      ] } }] as SimSummaryIn[];
+      const ports = { memory: fileMemory(join(ctx.universeRoot, 'butler-memory')), merged: new Set([42529]),
+        sign: () => { throw new Error('must not sign'); }, readCell: () => ({ ...cell }), freshFacts: () => facts,
+        simSourceAt: read, stageInputs: () => ({ evidenceBacklog: 0, cacheHitRatio: null, availableBodies: 1, busyBodies: 0, costLastHour: null }),
+        simSummaries: () => infraSummaries, runSimScene: (world: string, name: string) => { calls.push(`${world}/${name}`); return { rc: 0, out: 'ok' }; },
+        expireHolds: () => [], answerHand: () => null, escalateHand: () => null, post: () => null } as unknown as ButlerPorts;
+      // C1/E1/U1: the exported tick consumes facts collected from two merged PRs, not a shadow assessment.
+      const tickCase = async (label: string, mixedScenes: boolean, failPr?: number) => {
+        const c = { ...cell, id: 'MIXED-INFRA', title: 'MIXED-INFRA', doneCriterion: `${scene}${mixedScenes ? ' SMART-RECEIPT-GAPS-E4' : ''} sim green`, evidence: '#42529 merged #42530 merged' };
+        const heads = new Map([[42529, missingHead], [42530, otherMissingHead]]);
+        const collected = collectPrFacts(heads.keys(), {
+          merged: heads, landedHead: pr => heads.get(pr) ?? null,
+          prMeta: pr => ({ head: heads.get(pr) ?? null, files: ['base'], title: 'fixture', body: '칸: MIXED-INFRA', headRef: 'fixture' }),
+          receipt: (_pr, head) => ({ head, dir: '/r', focusedFiles: 1, focused: { pass: 3, fail: 0 }, grade: 'L2', focusedExit: 0 }),
+          security: () => [], cells: [c],
+        });
+        const observed: string[] = []; const readsAt: number[] = [];
+        const p = { ...ports, memory: fileMemory(join(ctx.universeRoot, `memory-${label}`)), merged: new Set(heads.keys()),
+          readCell: () => ({ ...c }), freshFacts: () => collected, simSummaries: () => [],
+          simSourceAt: (head: string, path: string, pr: number) => { readsAt.push(pr); if (pr === failPr) throw new SceneHeadUnavailable(head, pr, 'read failed'); return read(head, path, pr); },
+          runSimScene: (world: string, name: string, pr: number, head: string) => { observed.push(`${world}/${name} #${pr}@${head}`); return { rc: 0, out: 'ok' }; },
+        } as ButlerPorts;
+        const view = { now: new Date(Date.UTC(2026, 11, 4)), version: '0.4.6', build: 'e'.repeat(40), cells: [c], prFacts: collected, holds: [], blocks: [], hands: [] };
+        const invoke = () => runTick(view, p, { signOnly: c.id });
+        return { invoke, observed, readsAt, collected };
+      };
+      const check = (ok: boolean, what: string, expected: unknown, observed: unknown) => {
+        if (!ok) throw new Error(`${what}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
+      };
+      const missing = await tickCase('missing', false);
+      for (let n = 0; n < 2; n++) {
+        const result = await missing.invoke();
+        const why = [...result.notSigned, ...result.signRefused].map(x => x.why).join(' ');
+        check(why.includes(scene) && /supply.*scene.*PR/i.test(why), 'missing scene supply answer', `supply ${scene} in a PR`, why);
+        check(!/unreadable|fetch the PR head/i.test(why), 'missing scene wrong advice', 'neither unreadable nor fetch the PR head', why);
+        check(missing.observed.length === 0, 'missing scene reruns', [], missing.observed);
+        check(result.signed.length === 0, 'missing scene signed', [], result.signed);
+      }
+      check(missing.readsAt.includes(42529) && missing.readsAt.includes(42530), 'tick used both collected heads', [42529, 42530], missing.readsAt);
+      for (const failedPr of [42529, 42530]) {
+        const broken = await tickCase(`unreadable-${failedPr}`, false, failedPr);
+        const result = await broken.invoke();
+        const why = [...result.notSigned, ...result.signRefused].map(x => x.why).join(' ');
+        const productText = new SceneHeadUnavailable(broken.collected.get(failedPr)!.landedHead!, failedPr, 'read failed').message;
+        check(why.includes('not measured') && why.includes(productText), 'unreadable head answer', `not measured · ${productText}`, why);
+        check(!/supply.*scene.*PR/i.test(why), 'unreadable head supply advice', 'no supply advice', why);
+        check(broken.observed.length === 0, 'unreadable head reruns', [], broken.observed);
+        if (failedPr === 42530) check(broken.readsAt.indexOf(42529) < broken.readsAt.indexOf(42530), 'earlier head read first', [42529, 42530], broken.readsAt);
+      }
+      const both = await tickCase('mixed', true);
+      const mixedTick = await both.invoke();
+      const mixedWhy = [...mixedTick.notSigned, ...mixedTick.signRefused].map(x => x.why).join(' ');
+      check(mixedWhy.includes(scene) && /supply.*scene.*PR/i.test(mixedWhy), 'mixed missing scene answer', `supply ${scene} in a PR`, mixedWhy);
+      check(both.observed.length === 1 && both.observed[0].startsWith('supervisors/SMART-RECEIPT-GAPS-E4 #'), 'mixed runnable scene execution', 'one supervisors/SMART-RECEIPT-GAPS-E4 run', both.observed);
       const input = { cellId: 'EXAMPLE', criterion: '', e4Line: null, prs: [{ pr: 7, head: missingHead, scenes: [scene], files: ['base'] }], requiredScenes: [`judge/${scene}`] };
       const assess = () => assessSimEvidence(input, { summaries: summaries(7, missingHead), index: simSceneIndex(), policy, sourceAt: read });
       for (let i = 0; i < 2; i++) {
@@ -87,22 +158,6 @@ const scenario: SimWorldScenario = {
       assert.ok(sameHead.need === 'missing' && sameHead.infra);
       assert.match(sameHead.why, /not measured/);
       assert.equal(sameHead.supplyScenes, undefined);
-      const cell: CellIn & { status: string; evidence: string } = { id: 'MIXED-INFRA', title: 'MIXED-INFRA',
-        doneCriterion: `${scene} SMART-RECEIPT-GAPS-E4 sim green`, status: 'yellow', owner: 'TC', evidence: '#42529 merged',
-        updatedAt: '2026-12-04T00:00:00.000Z', updatedBy: 'TC' };
-      const fact = { pr: 42529, merged: true, landedHead: missingHead, files: ['base'], securityFindings: [],
-        receipt: { head: missingHead, dir: '/r', focusedFiles: 1, focused: { pass: 3, fail: 0 }, grade: 'L2', focusedExit: 0 },
-        binding: { declared: [cell.id], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] } } as PrFacts;
-      const facts = new Map([[42529, fact]]);
-      const calls: string[] = [];
-      const infraSummaries = [{ runId: `42529-${missingHead.slice(0, 12)}-s1-SMART-RECEIPT-GAPS-E4`, summary: { scenarios: [
-        { world: 'supervisors', scenario: 'SMART-RECEIPT-GAPS-E4', engine: 'legacy', seed: 1, expected: 'green', actual: 'infra-error', verdict: 'infra-error', diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 },
-      ] } }] as SimSummaryIn[];
-      const ports = { memory: fileMemory(join(ctx.universeRoot, 'butler-memory')), merged: new Set([42529]),
-        sign: () => { throw new Error('must not sign'); }, readCell: () => ({ ...cell }), freshFacts: () => facts,
-        simSourceAt: read, stageInputs: () => ({ evidenceBacklog: 0, cacheHitRatio: null, availableBodies: 1, busyBodies: 0, costLastHour: null }),
-        simSummaries: () => infraSummaries, runSimScene: (world: string, name: string) => { calls.push(`${world}/${name}`); return { rc: 0, out: 'ok' }; },
-        expireHolds: () => [], answerHand: () => null, escalateHand: () => null, post: () => null } as unknown as ButlerPorts;
       const tick = await runTick({ now: new Date(Date.UTC(2026, 11, 4)), version: '0.4.6', build: 'e'.repeat(40),
         cells: [cell], prFacts: facts, holds: [], blocks: [], hands: [] }, ports, { signOnly: cell.id });
       assert.deepEqual(calls, ['supervisors/SMART-RECEIPT-GAPS-E4']);
@@ -110,7 +165,8 @@ const scenario: SimWorldScenario = {
       ctx.recorder.event('scene-supply.checked', { repeated: 2, supply: supplied.need, failedRead: failed.need, laterRead: laterFailed.need, mixed: mixed.need, sameHead: sameHead.need, retried: calls });
       return { ok: true };
     } catch (e) {
-      return { ok: false, diff: e instanceof Error ? e.stack ?? e.message : String(e) };
+      if (e instanceof assert.AssertionError) return { ok: false, diff: `Scene assertion failed: expected ${JSON.stringify(e.expected)}, observed ${JSON.stringify(e.actual)}.\n${e.stack ?? ''}` };
+      return { ok: false, diff: e instanceof Error ? `${e.message.split('\n')[0]}\n${e.stack ?? ''}` : `Scene failed: expected success, observed ${String(e)}.` };
     }
   },
 };

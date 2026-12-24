@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-486988": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The TC mail is filed once; WATCH wakes landing repair, the real repair lane and train reduce the fake repository's open PR count, and remeasurement closes the episode while an unrepaired control remains active."
+    }
+  }
+}

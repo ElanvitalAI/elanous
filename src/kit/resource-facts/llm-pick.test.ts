@@ -64,11 +64,11 @@ describe('pickLlm — the shells hold no value; the ledgers move the answer', ()
     expect(none.verdict).toBe('refused');
     expect(none.why).toContain('msb1');
     const full = (a: string) => [sig(`/h/.codex-${a}`, 100, 1)];
-    const capped = input({ host: 'msb1', order: [codexStep], overlay: 'providers:\n  openai-codex:\n    accounts:\n      default: { credits: false }\n', signals: { team: full('team'), third: full('third'), default: full('default') } });
+    const capped = input({ host: 'msb1', order: [codexStep], overlay: 'providers:\n  openai-codex:\n    accounts:\n      default: { credits: false }\n', signals: { team: full('team'), third: full('third'), fourth: full('fourth'), default: full('default') } });
     const closed = pickLlm({ ...capped, remoteHome: (_p, a) => remoteMirrorHomeIfPresent(a, probe, NOW.getTime()) });
     expect(closed.verdict).toBe('refused');
     expect(closed.why).toContain('msb1');
-    expect(closed.candidates.map(c => c.account)).toEqual(['team', 'third', 'default']);
+    expect(closed.candidates.map(c => c.account)).toEqual(['team', 'third', 'fourth', 'default']);
   });
   test('baseline: the pack order (team first) · the declared home · subscription with usage unknown', () => {
     const r = pickLlm(input());
@@ -100,11 +100,11 @@ describe('pickLlm — the shells hold no value; the ledgers move the answer', ()
   });
   test('credits: a full window with credits allowed → credits · no subscription and no credits anywhere → refused with every reason', () => {
     const full = (h: string) => [sig(h, 100, 1)];
-    const r = pickLlm(input({ signals: { team: full('/h/.codex-team'), third: full('/h/.codex-third'), default: full('/h/.codex-default') } }));
+    const r = pickLlm(input({ signals: { team: full('/h/.codex-team'), third: full('/h/.codex-third'), fourth: full('/h/.codex-fourth'), default: full('/h/.codex-default') } }));
     expect([r.verdict, r.account]).toEqual(['credits', 'default']);
-    const none = pickLlm(input({ overlay: 'providers:\n  openai-codex:\n    accounts:\n      default: { credits: false }\n', signals: { team: full('/h/.codex-team'), third: full('/h/.codex-third'), default: full('/h/.codex-default') } }));
+    const none = pickLlm(input({ overlay: 'providers:\n  openai-codex:\n    accounts:\n      default: { credits: false }\n', signals: { team: full('/h/.codex-team'), third: full('/h/.codex-third'), fourth: full('/h/.codex-fourth'), default: full('/h/.codex-default') } }));
     expect(none.verdict).toBe('refused');
-    expect(none.candidates.map(c => `${c.account} ${c.verdict}`)).toEqual(['team refused', 'third refused', 'default refused']);
+    expect(none.candidates.map(c => `${c.account} ${c.verdict}`)).toEqual(['team refused', 'third refused', 'fourth refused', 'default refused']);
   });
   test('a remote host gets the CLI-mirror home · no provider filter falls through to the next roles step', () => {
     expect(pickLlm(input({ host: 'remote-a' })).home).toBe('$HOME/.elanous/remote-parent-credentials/cli-mirror/codex-accounts/team');

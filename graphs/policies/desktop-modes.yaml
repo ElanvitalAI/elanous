@@ -5,6 +5,10 @@ modes:
   toggle_key: 'Ctrl+`'
   transition_ms: 200
   chat_height_ratio: 0.45
+  # CHAT-ANSWER-SHOWS-BESIDE-A-TERMINAL — on a low window that share leaves no room for the last answer: the chat then takes this many
+  # pixels, at most this share (the side panel under it keeps the rest).
+  chat_min_height_px: 440
+  chat_max_height_ratio: 0.7
   right_width_ratio: 0.36
   # DESKTOP-SIDE-HIDE — where each mode remembers which of its sides (left list · right side) the person hid (one entry per
   # mode). Read by apps/pwa/src/lib/desktop-sides.ts.

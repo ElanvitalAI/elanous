@@ -25,7 +25,7 @@ import accountPolicyDoc from '../../graphs/policies/fleet-pool/accounts.yaml';
 import cliPolicyDoc from '../../graphs/policies/fleet-pool/cli.yaml';
 import placementPolicyDoc from '../../graphs/policies/fleet-pool/placement.yaml';
 
-import { MEMORY_LEVELS, memoryLevel, parseSubagentMemoryPolicy, subagentMemory, type MemoryAdmission, type MemoryLevel, type RssSample, type SubagentMemoryPolicy } from './fleet-memory-admit.js';
+import { MEMORY_LEVELS, accountedFreeMemory, memoryLevel, parseSubagentMemoryPolicy, subagentMemory, type MemoryAdmission, type MemoryLevel, type RssSample, type SubagentMemoryPolicy } from './fleet-memory-admit.js';
 
 // ---------- policy ----------
 
@@ -369,18 +369,18 @@ export function shapeOf(env: PoolEnvelope, policy: FleetPoolPolicy): WorkShape {
 export interface HostLoad { readonly ramMb: number; readonly cpu: number; readonly byBody: Readonly<Record<string, number>> }
 
 /** Pure: RAM the pool may use on a host (min(total − reserve, free)) — null when the facts are absent. */
-export function hostUsableRam(f: BodyFact, policy: FleetPoolPolicy): number | null {
+export function hostUsableRam(f: BodyFact, policy: FleetPoolPolicy, heldMb = 0, baselineFreeMb?: number): number | null {
   if (f.ramTotalMb === undefined && f.ramFreeMb === undefined) return null;
   const total = f.ramTotalMb ?? Infinity;
-  const free = f.ramFreeMb ?? Infinity;
+  const free = accountedFreeMemory(f.ramFreeMb, heldMb, baselineFreeMb) ?? Infinity;
   return Math.max(0, Math.min(total - policy.osReserveMb, free));
 }
 
 /** Pure: free room of one body for one more task of its kind — RAM slots left (Infinity when unbounded), 0 = full. */
-export function bodyRoom(f: BodyFact, load: HostLoad, policy: FleetPoolPolicy): number {
+export function bodyRoom(f: BodyFact, load: HostLoad, policy: FleetPoolPolicy, baselineFreeMb?: number): number {
   if (f.kind !== 'hetero-cli' && f.freeSlots !== undefined) return Math.max(0, f.freeSlots);
   const cost = policy.bodies[f.kind];
-  const usable = hostUsableRam(f, policy);
+  const usable = hostUsableRam(f, policy, load.ramMb, baselineFreeMb);
   const ramLeft = usable === null ? Infinity : Math.floor((usable - load.ramMb) / cost.rssMb);
   const cores = f.cpus === undefined ? Infinity : Math.max(0, f.cpus - Math.max(0, f.load1 ?? 0));
   const cpuLeft = Math.floor((cores - load.cpu) / cost.cpu + 1e-9);
@@ -452,7 +452,7 @@ export function placeTask(input: {
       const candidates: { body: BodyFact; room: number; cli: HeteroCli; pace: number }[] = [];
       for (const body of input.bodies) {
         if (body.kind !== kind) continue;
-        const room = bodyRoom(body, input.loads.get(body.host) ?? empty, policy);
+        const room = bodyRoom(body, input.loads.get(body.host) ?? empty, policy, input.memoryBaseline?.get(body.host));
         const memory = env.isolationLevel !== undefined ? subagentMemory(body, env, input.loads.get(body.host)?.ramMb ?? 0, policy, input.now ?? Date.now(), input.memoryBaseline?.get(body.host)) : undefined;
         const hold = hostHold(body);
         const reason = body.universe !== env.universe ? 'different universe'
@@ -491,7 +491,7 @@ export function placeTask(input: {
     }
     const cands = input.bodies.flatMap((b) => {
       if (b.kind !== kind) return [];
-      const room = bodyRoom(b, input.loads.get(b.host) ?? empty, policy);
+      const room = bodyRoom(b, input.loads.get(b.host) ?? empty, policy, input.memoryBaseline?.get(b.host));
       const memory = b.kind === 'in-process' || env.isolationLevel !== undefined ? subagentMemory(b, env, input.loads.get(b.host)?.ramMb ?? 0, policy, input.now ?? Date.now(), input.memoryBaseline?.get(b.host)) : undefined;
       const hold = hostHold(b);
       const acct = b.payer ? account(b.payer) : null;
@@ -640,6 +640,7 @@ class PoolImpl implements FleetPool {
     const known = this.rows.get(env.taskId);
     if (known) {
       if (known.origins.has(origin)) return refuse(`task ${env.taskId} already launched`);
+      if (known.env.prompt !== env.prompt) return refuse(`task ${env.taskId} is held by other work`);
       // idempotent task id from another origin (a merged pool · two sessions asking the same thing) — one run, one note each
       known.origins.add(origin);
       if (known.delivered) this.notify(known, origin);

@@ -1,4 +1,5 @@
 import { conveneOrganTool, dispatchConveneOrgan } from './convene-organ.js';
+import { notificationQuietHours, notificationQuietHoursTool } from './notification-quiet-hours.js';
 import { creativeWidgetTool, startCreativeWidget } from '../../creative/widget-tool.js';
 import { appCardTool, dispatchAppCard } from '../../nexus/apps/app-card-tool.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
@@ -373,6 +374,7 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
   if (capped) debug.log('substrate.nest', 'surface-capped', nestInfo(), { level: 'warn' });
   const chatSpecs: LLMToolSpec[] = [
     creativeWidgetTool,
+    notificationQuietHoursTool,
     conveneOrganTool,
     appCardTool,
     buildInstalledPackQueryTool(),
@@ -415,6 +417,10 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
   ): Promise<unknown> => {
     const bypassRefusal = refuseBypassAfterAppBuildDecline(name, args, ctx);
     if (bypassRefusal) return bypassRefusal;
+    if (name === notificationQuietHoursTool.name) {
+      if (ctx.appDeploymentSession === 'member' || ctx.appDeploymentSession === 'anonymous' || ctx.requestOrigin === 'external-agent') return { output: 'Notification settings require an owner session.' };
+      return notificationQuietHours(args);
+    }
     if (name === conveneOrganTool.name) return dispatchConveneOrgan(args, ctx);
     if (pluginRouteNames.has(name)) return dispatchDaemonPluginRoute(name, args, ctx);
     if (name === 'KnowledgeQuery') return dispatchInstalledPackQuery(args);

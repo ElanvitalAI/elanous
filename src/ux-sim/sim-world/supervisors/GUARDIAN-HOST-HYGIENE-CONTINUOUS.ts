@@ -5,6 +5,10 @@ import { readResourceLedger } from '../../../resource-ledger/resource-ledger.js'
 import { foldWorld } from '../../../resource-ledger/world-registry.js';
 import type { SimWorldScenario } from '../types.js';
 
+/** Every folder here holds one commit, and origin has it. */
+const SAVED = 'a'.repeat(40);
+const gitSays = (args: readonly string[]) => args[0] === 'ls-remote' ? `${SAVED}\trefs/heads/main\n` : args[0] === 'remote' || args[0] === 'rev-parse' ? `${SAVED}\n` : '';
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GUARDIAN-HOST-HYGIENE-CONTINUOUS',
   title: 'Reclaim idle completed work and release a disk reservation in the same sweep',
@@ -24,7 +28,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let free = 16 * 1024;
     const deps: HandWtAgeDeps = {
       now: () => now, freeMb: () => free, busyPaths: () => [],
-      git: args => ({ status: 0, stdout: ['remote', 'rev-parse', 'ls-remote'].includes(args[0]!) ? 'saved\n' : '' }),
+      git: args => ({ status: 0, stdout: gitSays(args) }),
       removeDir: dir => { rmSync(dir, { recursive: true }); free += 15 * 1024; return true; },
     };
     const path = join(home, 'ledger.jsonl');

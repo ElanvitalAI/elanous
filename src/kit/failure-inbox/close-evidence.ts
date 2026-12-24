@@ -4,13 +4,14 @@ import { parse } from 'yaml';
 import type { Failure } from './index.js';
 import { policiesDir } from '../ops-values/reader.js';
 import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
+import { gitAt, type GitRun } from '../../git-fs/smart-run.js';
 import { readWorldView } from '../../resource-ledger/room-view.js';
 import { resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 import { ledgerReadState, loadFleetConductorPolicy, readLedger } from '../fleet-conductor/graph-nodes.js';
 import { coverLine } from './detail.js';
 import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
 
-export const cleanupEvidence = /^(pr-closed|superseded-by|merged-into|subject-gone|obsolete-backfill)(?:\s|$)/i;
+export const cleanupEvidence = /^(pr-closed|superseded-by|merged-into|subject-gone|test-gone|obsolete-backfill)(?:\s|$)/i;
 /** The test file a test failure names (`file > suite > case`) · null = not a test failure. */
 export const failingFile = (row: Pick<Failure, 'kind' | 'ref'>): string | null =>
   ['test', 'main-red'].includes(row.kind) ? /^(\S+\.test\.[cm]?[jt]sx?) > /.exec(row.ref ?? '')?.[1] ?? null : null;
@@ -33,7 +34,7 @@ export function closePolicy() {
   const n = (key: string) => { if (!Number.isFinite(p?.[key])) throw Error('Invalid failure close policy'); return Math.floor(Math.max(1, Math.min(Number.MAX_SAFE_INTEGER / 86_400_000, p[key]))); };
   return { ageMs: n('backfill_age_days') * 86_400_000, bulkMax: n('bulk_max') };
 }
-export type CloseDeps = { pr?: (n: number) => { number: number; state: string; mergedAt: string | null; body: string } };
+export type CloseDeps = { pr?: (n: number) => { number: number; state: string; mergedAt: string | null; body: string }; /** The repository main is read from (default: the one this command runs in) */ git?: GitRun };
 export function verifyCleanup(row: Failure, proof: string, rows: Failure[], root: string, now: number, deps: CloseDeps = {}): void {
   const deny = () => { throw Error('Unverified closure evidence: ' + proof); };
   const ledger = () => {
@@ -84,6 +85,18 @@ export function verifyCleanup(row: Failure, proof: string, rows: Failure[], root
     // A goal read from the board has no goalId on its record, only its name.
     if (readLedger({ dir: conductorDir(root) }).goals[kept!.goalId ?? 'FU-RECOVERY-' + kept!.id]?.status === 'placed') deny();
     if ([...coversOf(rows, kept!.id), row].map(coverLine).join('\n').length > loadFleetConductorPolicy().write.factsMaxChars) deny();
+    return;
+  }
+  // TEST-GONE: a failing test whose file main does not have can never be measured green. The named commit of main and main as it is now must both be without it.
+  const gone = /^test-gone ([0-9a-f]{40})$/.exec(proof);
+  if (gone) {
+    const file = failingFile(row), git = deps.git ?? gitAt(process.cwd());
+    if (!file) deny();
+    if (git(['merge-base', '--is-ancestor', gone[1]!, 'origin/main']).status !== 0) deny();
+    for (const at of [gone[1]!, 'origin/main']) {
+      const has = git(['ls-tree', '-r', '--name-only', at, '--', file!]);
+      if (has.status !== 0 || has.stdout.trim()) deny();
+    }
     return;
   }
   if (proof === 'subject-gone') {

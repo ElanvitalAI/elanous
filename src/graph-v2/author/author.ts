@@ -60,7 +60,11 @@ export async function authorGraph(input: AuthorInput | (GraphWizardRequest & { l
     let yaml = '';
     let engineError = '';
     try {
-      const prompt = [input.request, ...(input.attachments ?? []).map(a => `${a.kind}:\n${a.text}`),
+      const prompt = [input.request, ...(!input.currentYaml ? [
+        'Choose the lightest formation that fits the purpose: solo for work one Elan can do, coalition for complementary collaborators, captain-led fleet for coordinated delegation, voting for independent decisions, or relay for sequential handoffs. Explain the choice in the graph purpose. Never use a fleet when one Elan can do the work.',
+      ] : []), 'A person approves before anything leaves: put a hitl node with the exits approved and rejected on every path to an execute, app-publish or notify node; a notify that the current graph already sends `to: owner` stays as it is. Quote every text that holds a comma or a colon.',
+        'Each agent node — an Elan — names the account it uses (account:) and its per-run cost estimate (costUsd:), so the person can see the cost and the accounts before the draft goes live.',
+        ...(input.attachments ?? []).map(a => `${a.kind}:\n${a.text}`),
         ...(input.scope ? [`Only change nodes: ${input.scope.nodeIds.join(', ')}; preserve all boundary exits and outside elements.`] : []),
         ...(reasons.length ? ['Fix these validation failures:', ...reasons] : [])].join('\n');
       yaml = (await generateGraphFromPrompt({ prompt, format: 'graph-v2', ...(input.currentYaml ? { currentYaml: input.currentYaml } : {}) }, deps)).yaml;

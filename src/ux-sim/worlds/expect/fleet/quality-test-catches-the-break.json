@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/QUALITY-TEST-CATCHES-THE-BREAK": {
+      "expect": "green",
+      "greenSince": "2026-12-24 QUALITY-TEST-CATCHES-THE-BREAK",
+      "reason": "The checker identifies a caught mutation and a test that survives it."
+    }
+  }
+}

@@ -66,3 +66,25 @@ test('under the queue lock only the judged line leaves: a line re-written betwee
   expect(await again(new Set())).toEqual([OLD]);
   expect(text).toBe('45999|p1 other\n');
 });
+
+test('many PRs are read together: one read for all, and one alone only for a PR it left out', async () => {
+  const prs = [1, 2, 3], single: number[] = [], together: number[][] = [];
+  const old = prs.flatMap(pr => [300, 200, 100].map(ago => ({ ...refuse(ago), pr, head: sha(pr) })));
+  let lines = prs.map(pr => ({ pr, note: `p1 green-intake head=${sha(pr).slice(0, 12)}` }));
+  const at = { committedMs: now - 12 * DAY };
+  const evict = createStaleEvictPort({ policy, now: () => now, rows: () => old,
+    queue: { read: () => [...lines], take: gone => { lines = lines.filter(l => !gone.includes(l.pr)); } },
+    headOf: async pr => { single.push(pr); return { head: sha(pr), ...at }; },
+    headsOf: async asked => { together.push([...asked]); return new Map(asked.filter(pr => pr !== 3).map(pr => [pr, { head: sha(pr), ...at }])); },
+    ledger: () => {}, disposition: () => {} });
+  expect((await evict(new Set())).sort()).toEqual(prs);
+  expect([together, single]).toEqual([[prs], [3]]);
+});
+
+test('a read together that fails asks each PR alone, as before', async () => {
+  let lines = [1, 2].map(pr => ({ pr, note: `p1 head=${sha(pr).slice(0, 12)}` }));
+  const evict = createStaleEvictPort({ policy, now: () => now, rows: () => [1, 2].flatMap(pr => [300, 200, 100].map(ago => ({ ...refuse(ago), pr, head: sha(pr) }))),
+    queue: { read: () => [...lines], take: gone => { lines = lines.filter(l => !gone.includes(l.pr)); } },
+    headOf: async pr => ({ head: sha(pr), committedMs: now - 12 * DAY }), headsOf: () => Promise.reject(new Error('no such ref')), ledger: () => {}, disposition: () => {} });
+  expect((await evict(new Set())).sort()).toEqual([1, 2]);
+});

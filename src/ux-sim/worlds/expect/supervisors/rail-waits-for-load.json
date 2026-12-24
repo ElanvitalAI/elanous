@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-WAITS-FOR-LOAD": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Real trigger and rail start scenes exercise overload, recovery, deadline, urgent exceptions, unreadable load, restart, and live policy."
+    }
+  }
+}

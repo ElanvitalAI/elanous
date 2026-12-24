@@ -10,10 +10,11 @@ import { loadLlmAccountPack, type LlmAccountPack } from '../kit/resource-facts/l
 import { foldOverrides, judgeConsumers, latestState, llmAccountDecision, readAppliedReports, readLlmPolicyEvents, resetLlmDecisionCache } from '../kit/resource-facts/llm-decide.js';
 import { evaluateWeeklySubscriptionPacing, type WeeklyPacingSummary } from '../kit/resource-facts/llm-mix.js';
 import { clearOverride, setOverride } from '../kit/resource-facts/llm-override.js';
-import type { JournalRow } from '../loop-agent/journal.js';
+import { dayKey, readJournalPolicy, type JournalRow } from '../loop-agent/journal.js';
 import type { UsageAccount } from './fuel.js';
 import type { LlmStateEvent } from '../resource-ledger/llm-policy-events.js';
 import { planFuelPhase, prepaidBalances, type FuelPhasePlan } from './fuel-phase.js';
+import { paidBackBy, watchPaidStop, watchSpendUnread } from '../kit/resource-facts/key-spend.js';
 import { gp } from './def.js';
 import { detectWindowResets, readWindowObs, resetLine, WINDOW_OBS_MARK, type WindowReset } from '../kit/resource-facts/llm-window-reset.js';
 import { acpWindowRows } from '../statusline/sources/llm-usage.js';
@@ -21,6 +22,9 @@ import { acpWindowRows } from '../statusline/sources/llm-usage.js';
 /** How many recent llm-state rows the pace trend reads (each row's `at` = its observation time) — policy key
  *  `fuel_pace_history_rows` (15 min window ÷ 5 min poll ≈ 3–4 rows, ×4 margin for a slower cadence). */
 const paceHistoryRows = (): number => Math.max(1, gp('fuel_pace_history_rows'));
+/** Providers paid only from a prepaid balance (no subscription window) with a daily budget. */
+const prepaidProviders = (pack: LlmAccountPack): string[] => Object.entries(pack.providers)
+  .filter(([, v]) => Object.values(v.accounts).some(a => a.capPercent === null && a.dailyCreditBudget !== null)).map(([name]) => name);
 
 export interface PhaseCard {
   readonly title: string; readonly category: 'money';
@@ -43,6 +47,8 @@ export interface FuelPhasePorts {
   /** `<provider>:<account>` → measured credit balance (absent/null = unknown). */
   credits(): Readonly<Record<string, number | null>>;
   maintenance(): boolean;
+  /** Codex accounts of the policy with no stored login (`openai-codex:<name>`). */
+  readonly noLogin?: () => ReadonlySet<string>;
   /** Raise a CEO card once per ref — the decision id, or null when it could not be raised. */
   raise(card: PhaseCard, ref: string): string | null;
   /** A raised card's outcome — null while open/unknown. */
@@ -124,12 +130,12 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
   // LLM-WINDOW-RESET-EVENT: a window that opened again since the last observation → one `llm.window.reset` each, and the
   // level is re-judged fresh below (the router's next read routes it again). A read failure is never a reset.
   const wr = detectWindowResets(readWindowObs(p.sent), usage, now.getTime(), { recoverMinPct: gp('window_reset_recover_min_pct'), wakeAfterMs: gp('window_reset_wake_after_sec') * 1000, retryMs: gp('window_reset_retry_every_min') * 60_000 });
-  const resets = new Set(wr.resets.map(r => r.id));
+  const resets = new Set(wr.resets.map(r => r.id)), noLogin = p.noLogin?.();
   for (const [id, o] of Object.entries(wr.next)) { const v = JSON.stringify(o); if (p.sent[`${WINDOW_OBS_MARK}${id}`] !== v) p.mark(`${WINDOW_OBS_MARK}${id}`, v); }
   const approvedNow = (list: typeof active) => list.filter(o => o.by === 'CEO' && o.action.startsWith('mode:')).map(o => o.action.slice('mode:'.length));
   // What the rules want right now, before any card answer is carried out — a «yes» is applied only while its phase is
   // still the pending one (conditions still hold, still needs the CEO); otherwise the card is superseded.
-  const before = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage, credits, maintenance, ceoApproved: approvedNow(active), now, day: p.day, resets });
+  const before = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage, credits, maintenance, noLogin, ceoApproved: approvedNow(active), now, day: p.day, resets });
   // ① carry out a CEO «yes» on a phase card as a CEO mode override (crown evidence = the decision id).
   for (const [k, id] of Object.entries(p.sent)) {
     const m = /^llm-phase-card:([a-z0-9-]+):\d{4}-\d{2}-\d{2}$/u.exec(k);
@@ -166,13 +172,15 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
   // ② evaluate levels and the phase (pure). The pace trend reads the day's llm-state history (each row's `at` = its
   // observation time) — the latest rows carry it, so a 5-minute poll cadence accumulates the full window's samples.
   const priorStates = events.filter((e): e is LlmStateEvent => e.event === 'llm-state').slice(-paceHistoryRows());
-  const plan = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage, credits, maintenance, ceoApproved, now, day: p.day, resets, ...(priorStates.length ? { history: priorStates } : {}) });
+  const plan = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage, credits, maintenance, noLogin, ceoApproved, now, day: p.day, resets, ...(priorStates.length ? { history: priorStates } : {}) });
   const r = require('../resource-ledger/resource-ledger.js') as typeof import('../resource-ledger/resource-ledger.js');
   const ledger = p.ledgerPath ?? (process.env.RESOURCE_FACTS_LEDGER?.trim() || r.resourceLedgerPath());
   if (p.creditBurn) plan.state.creditSources = p.creditBurn.sources;
   if (p.creditBurn) {
     watchCodexCreditBurn({ now, previous: prev, current: plan.state, pack: loaded.pack, sent: p.sent, mark: p.mark, active, resets, ledger, ports: p.creditBurn });
     if (p.creditBurn.autoPaid) watchAutoPaid({ day: p.day, alertUsd: loaded.pack.autoPaidAlertUsd, hosts: p.creditBurn.autoPaid(p.day), sent: p.sent, mark: p.mark, alert: p.creditBurn.alert });
+    const unread = watchSpendUnread({ unread: plan.spendUnread, afterMin: gp('fuel_spend_unread_min'), now, io: p.creditBurn.incident, sent: p.sent, mark: p.mark });
+    if (unread) { acts.push(`spend-unread ${unread}`); rows.push(row(p, unread === 'told' ? 'failed' : 'acted', 'spend-unread', plan.spendUnread.join(',') || 'openrouter', unread === 'told' ? 'today\'s paid spend cannot be measured' : 'today\'s paid spend is measured again', 'balance and key spend')); }
     if (p.policyReach) {
       watchPolicyReach({ record: p.policyReach.record(), alertMin: loaded.pack.overrides.reachAlertMin, now, sent: p.sent, mark: p.mark, alert: p.creditBurn.alert });
       p.policyReach.send();
@@ -219,6 +227,15 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
   }
   // ⑤ conflicts between interventions and stale consumers — journaled once per day each.
   const d = llmAccountDecision('guardian-fuel', now);
+  const tz = readJournalPolicy().tz, dayOf = (at: Date) => dayKey(at, tz);
+  for (const provider of new Set(prepaidProviders(loaded.pack))) {
+    // Every account of it is off: it goes again with the first one that ends. One that a person switched off too ends when that person says.
+    const ends = d.accounts.filter(a => a.provider === provider).flatMap(a => a.credits.claims.some(c => !c.value && !!c.overrideId && c.layer !== 'GUARDIAN') ? [] : paidBackBy({ id: a.id, levels: plan.state.levels, credits: plan.state.credits, budget: a.dailyCreditBudget, paceClears: plan.paceClears[a.id], dwellMs: loaded.pack!.levels.dwellMin * 60_000, now, dayOf }) ?? []);
+    const back = ends.length ? new Date(Math.min(...ends.map(Number))) : null;
+    const backBy = back && `${dayOf(back) === dayOf(now) ? '' : '내일 '}${new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' }).format(back)}`;
+    const paid = watchPaidStop({ provider, backBy, rows: d.accounts.filter(a => a.provider === provider), now, sent: p.sent, mark: p.mark, tell: (key, body) => { try { p.announce?.(key, body); } catch { /* the bus must not break the pulse */ } } });
+    if (paid) { acts.push(`paid-${paid} ${provider}`); rows.push(row(p, 'acted', 'paid-stop', provider, paid === 'stopped' ? 'paid calls stopped' : 'paid calls go again', 'daily limit · hourly pace · floor', paid === 'stopped' ? 'ON' : 'OFF', paid === 'stopped' ? 'OFF' : 'ON')); }
+  }
   for (const c of d.conflicts) {
     const key = `llm-conflict:${c.knob}:${c.scope}:${c.winner}:${c.loser}:${p.day}`;
     if (p.sent[key]) continue;
@@ -245,7 +262,7 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
   const l3 = Object.entries(plan.state.levels).filter(([, v]) => v.level !== 'L0').map(([k, v]) => `${k} ${v.level}`);
   return {
     kpi: { value: `phase ${d.phase.value}${plan.state.pendingPhase ? ` (⏳ ${plan.state.pendingPhase})` : ''} · ${l3.join(' · ') || 'all L0'} · overrides ${d.overrides.active.length}${
-      plan.windowOrder?.length ? ` · 남은 창 ${plan.windowOrder.map(w => `${w.brain} ${w.remainingPercent ?? '?'}%`).join(' > ')}` : ''}${plan.noFact.length ? ` · no fact ${plan.noFact.join(',')} (holds last known)` : ''}${stale.length ? ` · stale consumers ${stale.map(s => s.consumer).join(',')}` : ''}`,
+      plan.windowOrder?.length ? ` · 남은 창 ${plan.windowOrder.map(w => `${w.brain} ${w.remainingPercent ?? '?'}%`).join(' > ')}` : ''}${plan.noFact.length ? ` · no fact ${plan.noFact.join(',')} (holds last known)` : ''}${plan.spendUnread.length ? ` · 못 잼 ${plan.spendUnread.join(',')}` : ''}${stale.length ? ` · stale consumers ${stale.map(s => s.consumer).join(',')}` : ''}`,
       ok: stale.length === 0 && !plan.state.pendingPhase },
     actions: acts, plan, weeklyPacing, ...(wr.resets.length ? { resets: wr.resets } : {}),
   };

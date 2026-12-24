@@ -9,9 +9,9 @@
 version: 1
 schema: 1
 kinds:
-  pr-repair:
+  pr-repair:                   # HQ writes one repair goal for the fleet (seconds, nothing runs on the server), so it asks for no check server.
     dedupe: [pr, head]
-    lane: pregate
+    lane: test-run             # REPAIR-GOAL-NEEDS-NO-CHECK-SEAT: in lane pregate its min_share took one check seat of every pass, and 52 of them waited up to 164 min (12-24)
     slots: 1
     timeout_min: 5
     priority: 3
@@ -59,6 +59,9 @@ kinds:
     # wants a new run — one of these params (regate · infra_retry). A re-ask with none states no reason: a same-head GREEN readable here
     # (focused raw beside it) answers it whatever its time, for every requester. A token re-ask still runs · the security re-gate always runs.
     reask_tokens: [regate, infra_retry]
+    # HELD-WAITS-FOR-ITS-CHECK (12-24 14:28: 21 of 58 checks in line were of held PRs): what these two ask by themselves keeps its place in the line
+    # and does not run while a land hold stands on the PR. A check somebody asks for runs at once, held or not: whoever reads the PR needs it.
+    held_waits: [land-graph-rehome, steward]
     # PREGATE-STALE-HEAD-AUTOCANCEL (OP 12-19 13:5x: 16 of 24 live pregate-light jobs were an old head of their PR · 5 running · room 0):
     # a live job whose PR moved head or left the open set is cancelled by the desk (shared open-PR snapshot · unreadable = keep all ·
     # params.merged=true landed-head runs are never touched).
@@ -73,6 +76,9 @@ kinds:
     <<: *pregate
     lane: cheap-check
     dedupe: [pr, head, main]
+    # LANDING-CHECKS-GO-FIRST (12-24 16:29): the checks of what has landed held 10 of 20 places, and a PR that waited to land stood 14 to 22 minutes.
+    # While another check waits they take at most this share; alone they take every place.
+    requester_share_max: { land-graph-rehome: 0.5, landed-red: 0.35 }   # 7 of 20 places = 52 an hour at the median 8 minutes; 38 were asked for from 15:41 to 16:41
   pr-facts:
     supersede_queued_facts: true # same PR/version: keep only the latest queued generation
     dedupe: [pr, head, old, policy] # policy token includes the code build and the main ref used by prDelta
@@ -204,6 +210,7 @@ desk:
   place_sec: 30                # kept for handing out checks: a pass whose reads used it all still gets it, once (75 + 30 of the 120 s). source: 12-23, 27 starts took 20 s (DESK-PLACES-EVERY-PASS)
   launch_zero_ticks_max: 3     # GATE-DESK-LAUNCH-ZERO (12-03): a lane with room > 0 and launchable jobs queued that launches 0 this many
                                # passes in a row = one run-doctor incident (desk-launch-zero card) + one `launch-zero` desk event
+  standstill_min: 30           # A kind with eligible work and no confirmed start for this long calls its owner.
   zero_success_window_min: 30  # JOB-KIND-ZERO-SUCCESS-ALARM: completed attempt outcomes, including infra retries
   zero_success_min_runs: 3     # this many failures with zero successes of the kind opens one incident
   zero_success_owner_domain: pregate  # liaison-map R&R accountable owner of the dispatch door
@@ -217,6 +224,8 @@ desk:
                                # Only kinds with infra_requeue: true (measuring runs) — land-run / land-finisher re-decide from the PR.
   infra_requeue_window_min: 60 # only infra outcomes that ended this recently (an old head's dead job is not revived on deploy).
                                # Source: 60 = 4 × the pregate-light timeout_min 15.
+  busy_rest_min: 10            # DESK-LEAVES-A-BUSY-HOST (DIRECTOR 12-24 15:47): a host that refused a job as busy is not asked again for it this long
+  checks_leave_out: none       # SLOW-HOST-LEFT-OUT-OF-CHECKS (DIRECTOR 12-24 18:3x): hosts, by comma, that start no landing check; their other work goes on
   avoid_soft_after_min: 15     # GATE-DESK-AVOID-SOFT (OP 12-10 08:1x KST · 9 pregate-light «avoid-only-room» · room on avoided hosts only):
                                # avoid_hosts is a preference — a job queued this long runs on an avoided host with room.
                                # Source: 15 = the pregate-light timeout_min (one run's worth of waiting for a non-avoided slot).

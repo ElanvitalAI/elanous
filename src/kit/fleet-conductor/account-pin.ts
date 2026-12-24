@@ -70,21 +70,23 @@ export interface RelayPinFacts { readonly url: string | null; readonly backend: 
 
 /** HQ-ACP-RELAY (pure): the pin of a preemptible host when the relay is the spot brain — model `hq:<backend>` ⊕ the relay URL ⊕ the
  *  fallback brain (the `fallback_provider` pick) for a refused / failed relayed turn. The body was given a subscription, so a pick that costs
- *  credits is named but not used (PAID_FALLBACK_ENV). No relay up = the fallback pin alone (as before). */
+ *  credits is not written at all: a body that knows of a spare it may not use went there at once and died instead of waiting for the relay
+ *  (12-23 23:49, two bodies). No relay up = the fallback pin alone (as before). */
 export function relayPin(pe: FleetConductorPolicy['placement']['account']['preemptible'],
   pick: (provider: string) => { verdict: string; provider: string | null; model: string | null; why: string }, relay?: RelayPinFacts): { account: null; why: string; env?: Record<string, string> } {
   const fbProvider = pe.fallbackProvider ?? 'openrouter';
   const fb = preemptiblePin(pick(fbProvider), { ...pe, provider: fbProvider });
   if (!relay?.url || !relay.backend || !/^[a-z][a-z0-9-]{0,31}$/.test(relay.backend) || !/^https?:\/\/[A-Za-z0-9.:\[\]-]+\/?$/.test(relay.url))
     return { ...fb, why: `${fb.why} · HQ relay not used: ${relay?.why ?? 'no relay facts'}` };
+  const spare = fb.env?.[pe.modelEnv], paid = !!spare && paysCredits(fb.env![pe.providerEnv] ?? fbProvider);
   return {
     account: null,
-    why: `preemptible host · brain hq:${relay.backend} via HQ relay · fallback ${fb.env ? `${fbProvider} ${fb.env[pe.modelEnv]}` : 'none'}`,
+    why: `preemptible host · brain hq:${relay.backend} via HQ relay · fallback ${!spare ? 'none' : paid ? `none (${fbProvider} costs credits)` : `${fbProvider} ${spare}`}`,
     env: {
       [pe.providerEnv]: fb.env?.[pe.providerEnv] ?? fbProvider,
       [pe.modelEnv]: `hq:${relay.backend}`,
       ELANOUS_BRAIN_RELAY_URL: relay.url, [PAID_FALLBACK_ENV]: '0',
-      ...(fb.env?.[pe.modelEnv] ? { ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: fb.env[pe.modelEnv]! } : {}),
+      ...(spare && !paid ? { ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: spare } : {}),
     },
   };
 }

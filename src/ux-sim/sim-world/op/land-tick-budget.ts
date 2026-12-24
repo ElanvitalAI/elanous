@@ -2,7 +2,7 @@
 // entry point runAudit (src/kit/landing-audit/live.ts) on a temp state root. The eln door is the external boundary: a recorder.
 // Expectations are literals: each class heals itself with an owner row, the next audit verifies the first class, the succession
 // climbs owner → up when it does not shrink, and a dead receiver gets a succession row instead of a prescription.
-import { appendRepairRow } from '../../../kit/smart-merge/repair-lane.js';
+import { appendRepairRow, readRepairWake } from '../../../kit/smart-merge/repair-lane.js';
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadAuditPolicy } from '../../../kit/landing-audit/index.js';
@@ -52,16 +52,12 @@ function tick(root: string, agent: string, file: string, atMs: number) {
 
 export function runLandTickBudget(root: string) {
   const calls: string[][] = [];
-  let at = T0;
   const run: ActRunner = argv => {
     calls.push([...argv]);
-    // the repair lane answers what it was asked for; a silent lane is OP-ELAN-LANDING-AUDITOR-4
-    if (argv.slice(0, 3).join(' ') === 'land repair one') appendRepairRow(root, { at: iso(at + 60_000), pr: Number(argv[3]), head: argv[5]!, result: 'rework', why: 'needs a person' });
     return { rc: 0, out: 'ok' };
   };
   const policy = loadAuditPolicy();
-  // {branch} of repair-one: the ratchet car's head is a remote branch tip · the repair-lane car's head is not (branch-unknown edge)
-  const branchOf = (head: string) => (head === 'c'.repeat(40) ? 'OP/ratchet-car' : null);
+  const branchOf = () => null;
   // the review loop is down on audit 1 (its tick 3 h old) — its review-hold share becomes a succession row to its up
   const live = (at: number, reviewLoopUp: boolean) => {
     tick(root, 'train-manager', 'train-supervision.json', at - 5 * 60_000);
@@ -71,10 +67,14 @@ export function runLandTickBudget(root: string) {
   const audits = [];
   // Audit 1..3: classify-red hold stays first (12 → 12 → 12).
   for (const [n, hour] of [T0, T0 + H, T0 + 2 * H].entries()) {
-    at = hour;
-    writeLedgers(root, hourRows(at, { classifyHolds: 12 }));
-    live(at, n > 0);
-    audits.push(runAudit({ stateRoot: root, nowMs: at, run, policy, branchOf, incidents: null }));
+    writeLedgers(root, hourRows(hour, { classifyHolds: 12 }));
+    live(hour, n > 0);
+    audits.push(runAudit({ stateRoot: root, nowMs: hour, run, policy, branchOf, incidents: null }));
+    if (n === 0) {
+      // External lane consumes these requests and reports independently on each head.
+      appendRepairRow(root, { at: iso(T0 + 60_000), pr: 44506, head: 'c'.repeat(40), result: 'rework', why: 'needs a person' });
+      appendRepairRow(root, { at: iso(T0 + 60_000), pr: 44403, head: 'e'.repeat(40), result: 'rework', why: 'needs a person' });
+    }
   }
   // Audit 4: it shrank (12 → 2) → verified, no succession.
   const at4 = T0 + 3 * H;
@@ -90,7 +90,7 @@ export function runLandTickBudget(root: string) {
   ] });
   for (const a of ['train-manager', 'guardian', 'review-loop', 'run-doctor', 'fed-auditor']) tick(edgeRoot, a, a === 'train-manager' ? 'train-supervision.json' : 'last-tick.json', T0 - 60_000);
   const ownerless = runAudit({ stateRoot: edgeRoot, nowMs: T0, run, policy, branchOf, incidents: null });
-  return { audits, calls, stored: readAudits(root).length, ownerless };
+  return { audits, calls, wakes: readRepairWake(root)?.prs ?? [], stored: readAudits(root).length, ownerless };
 }
 
 export function landTickBudgetFailures(scene: ReturnType<typeof runLandTickBudget>): string[] {
@@ -111,11 +111,12 @@ export function landTickBudgetFailures(scene: ReturnType<typeof runLandTickBudge
   if (a1.top.length !== 5) f.push(`a1 top ${a1.top.length}`);
   if (a1.total !== 19) f.push(`a1 total ${a1.total}`);
   if (!a1.acts.every(a => a.owner && (a.rc === 0 || a.out?.startsWith('branch-unknown')))) f.push('a1 an act without owner or rc');
-  // repair-one carries --branch <the remote branch at head> · no branch at that head = skipped and recorded, never run without it
+  // Both heads are queued directly, including a head with no known branch.
   const ratchet = a1.acts.find(a => a.act === 'repair-one' && a.pr === 44506);
-  if (ratchet?.argv.join(' ') !== `land repair one 44506 --head ${'c'.repeat(40)} --branch OP/ratchet-car` || ratchet.rc !== 0) f.push(`a1 repair-one argv ${ratchet?.argv.join(' ')}`);
+  if (ratchet?.argv.join(' ') !== `repair-wake 44506 --head ${'c'.repeat(40)}` || ratchet.rc !== 0) f.push(`a1 repair-one argv ${ratchet?.argv.join(' ')}`);
   const lane = a1.acts.find(a => a.act === 'repair-one' && a.pr === 44403);
-  if (lane?.rc !== null || !lane.out?.startsWith('branch-unknown') || scene.calls.some(c => c.includes('{branch}'))) f.push(`a1 branch-unknown edge ${JSON.stringify(lane)}`);
+  if (lane?.argv.join(' ') !== `repair-wake 44403 --head ${'e'.repeat(40)}` || lane.rc !== 0 || scene.calls.some(c => c.includes('{branch}'))) f.push(`a1 repair lane ${JSON.stringify(lane)}`);
+  if (scene.wakes.length !== 2 || !scene.wakes.some(w => w.pr === 44506 && w.head === 'c'.repeat(40)) || !scene.wakes.some(w => w.pr === 44403 && w.head === 'e'.repeat(40))) f.push(`repair wakes ${JSON.stringify(scene.wakes)}`);
   // host-only red goes to the guardian
   if (a1.acts.find(a => a.act === 'quarantine-request')?.owner !== 'GUARDIAN') f.push('quarantine not to GUARDIAN');
   // audit 2: not shrunk → step 1 = up of TRAIN-MANAGER (TC) · same-head acts never repeated

@@ -73,7 +73,7 @@ export function ownBrainFor(priorModel: string | null | undefined, env: Readonly
 /** FLEET-CHILD-RELAY-PIN-LOST (pure): the HQ relay pin this process was launched with, as the env a child body keeps — or null
  *  with why. 12-11 spot: a fleet batch the conductor placed with `hq:<backend>` ⊕ `ELANOUS_BRAIN_RELAY_URL` ⊕ the fallback ran its
  *  brain check (the supply ladder → codex) and overwrote the pin, so every capsule child thought with codex (`relayed:false`).
- *  A pin counts only when it is whole (hq ref ⊕ URL ⊕ a fallback that is not itself an hq ref), the relay token is readable here,
+ *  A pin counts only when it is whole (hq ref ⊕ URL; a fallback is optional: a body without one waits for the relay), the relay token is readable here,
  *  and hq_relay.bodies names one of `kinds` as on for a body off HQ. No pin = null and the launcher keeps its old brain check. */
 export function inheritedRelayPin(env: Readonly<Record<string, string | undefined>>, policy: RelayPolicy, kinds: readonly string[], hasToken: boolean):
   { env: Record<string, string>; backend: string; why: string } | { env: null; why: string } {
@@ -82,15 +82,15 @@ export function inheritedRelayPin(env: Readonly<Record<string, string | undefine
   const url = env.ELANOUS_BRAIN_RELAY_URL?.trim();
   if (!url) return { env: null, why: `hq:${pin.backend} pinned but no ELANOUS_BRAIN_RELAY_URL` };
   const fallback = env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL?.trim();
-  if (!fallback || parseHqRelayRef(fallback)) return { env: null, why: `hq:${pin.backend} pinned but no fallback brain (ELANOUS_BRAIN_RELAY_FALLBACK_MODEL)` };
+  if (parseHqRelayRef(fallback)) return { env: null, why: `hq:${pin.backend} pinned with another relay brain as its fallback (ELANOUS_BRAIN_RELAY_FALLBACK_MODEL)` };
   const on = kinds.map(k => ({ k, pick: relayBrainFor(policy, k, false) })).find(x => x.pick.model);
   if (!on) return { env: null, why: `hq:${pin.backend} pinned but ${kinds.map(k => relayBrainFor(policy, k, false).why).join(' · ')}` };
   if (!hasToken) return { env: null, why: `hq:${pin.backend} pinned but no brain-relay token here (eln secret lease brain-relay)` };
   const provider = env.ELANOUS_LLM_PROVIDER?.trim();
   return {
-    env: { ELANOUS_LLM_MODEL: `hq:${pin.backend}`, ELANOUS_BRAIN_RELAY_URL: url, ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: fallback, ...(provider ? { ELANOUS_LLM_PROVIDER: provider } : {}) },
+    env: { ELANOUS_LLM_MODEL: `hq:${pin.backend}`, ELANOUS_BRAIN_RELAY_URL: url, ...(fallback ? { ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: fallback } : {}), ...(provider ? { ELANOUS_LLM_PROVIDER: provider } : {}) },
     backend: pin.backend,
-    why: `launcher pinned hq:${pin.backend} via ${url} · ${on.pick.why} · fallback ${fallback}`,
+    why: `launcher pinned hq:${pin.backend} via ${url} · ${on.pick.why} · fallback ${fallback || 'none'}`,
   };
 }
 

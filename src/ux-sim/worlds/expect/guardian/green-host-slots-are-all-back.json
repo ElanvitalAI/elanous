@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GREEN-HOST-SLOTS-ARE-ALL-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Every measured host returns all slots after fan-out and a throwing shard."
+    }
+  }
+}

@@ -206,7 +206,7 @@ test('the real signing check, started outside the login session, signs in the jo
   const good = realCheck(0);
   expect([good.code, good.text]).toEqual([0, expect.stringContaining('this session («Aqua») can sign the Mac app')]);
   const signing = good.calls.filter(c => !c.call.startsWith('launchctl'));
-  expect(signing.map(c => c.call.split(' ')[0])).toEqual(['eln', 'security', 'security', 'codesign']);
+  expect(signing.map(c => c.call.split(' ')[0])).toEqual(['eln', 'security', 'security', 'security', 'codesign']);
   // Every signing command ran in the job, in the caller's folder, and without the password in its settings.
   expect(new Set(signing.map(c => `${c.by} ${realpathSync.native(c.cwd)} ${c.secret}`))).toEqual(new Set([`job ${good.cwd} false`]));
   expect(good.plist).not.toContain('scene-password');

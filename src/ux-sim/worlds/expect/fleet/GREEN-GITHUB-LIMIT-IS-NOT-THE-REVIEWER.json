@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-GITHUB-LIMIT-IS-NOT-THE-REVIEWER": {
+      "expect": "green",
+      "reason": "GitHub's multi-line limit does not count as a reviewer overload, while a reviewer overload does.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-54607-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Exercises synthetic same-head review admission and preserves the prior identity scan."
+    }
+  }
+}

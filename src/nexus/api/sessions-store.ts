@@ -18,7 +18,8 @@ import {
   isHarnessSessionOrigin,
   type SessionMeta,
 } from '../../session/index.js';
-import { getProject } from '../../project/project-store.js';
+import { getProject, ProjectStore } from '../../project/project-store.js';
+import { loadProjectContextPolicy, type ProjectContextPolicy } from '../../project/project-context.js';
 import { sessionRoot, updateSessionMeta } from '../../session/index.js';
 import { debug } from '../../debug/log.js';
 import { checkAuth, relayHostSessionReadRouteAllowed, relayHostSessionWriteRouteAllowed, relayHostWebChatMember } from './meta-auth.js';
@@ -221,10 +222,55 @@ export async function handleSessionsStoreFork(
       ok: true,
       id: forked.meta.id,
       meta: forked.meta,
+      ...(forked.draft !== undefined ? { draft: forked.draft } : {}),
       ...(beforeUser !== undefined ? { beforeUser } : {}),
     },
     200,
   );
+}
+
+/** GET /v1/sessions/store/:id/place — «이 대화의 자리» 한 칸 (CHAT-PLACE-PANEL · 0.4.27).
+ *
+ *  세션이 도는 자리를 줄로 모은다: 어디서(instance·origin) · 폴더 · 지침 · 기억 ·
+ *  결과 · 진행 중. 각 줄은 패널에서 그것을 열거나 바꾼다. 폴더 없는 대화는 그 줄을
+ *  비운 값으로 돌려준다 — 오류가 아니다. `deps` 는 테스트 주입점(load 세션 store ·
+ *  configRoot 프로젝트 store · policy 지침/기억 파일). */
+export async function handleSessionsStorePlace(
+  req: Request,
+  id: string,
+  opts: MetaApiOpts,
+  deps: {
+    load?: (id: string) => ReturnType<typeof loadSession>;
+    configRoot?: string;
+    policy?: Pick<ProjectContextPolicy, 'instructionFiles' | 'contextFolder'>;
+  } = {},
+): Promise<Response> {
+  const scope = sessionReadScope(req, opts);
+  if (!scope) return jsonResponse({ error: 'unauthorized' }, 401);
+  // JUD #39431 경로 탈출 — 회원 스코프는 파일·색인 조회 전에 400 으로 돌려보낸다.
+  if (scope !== 'owner' && !isMemberSessionId(id)) return jsonResponse({ ok: false, error: 'invalid_session_id' }, 400);
+  const loaded = (deps.load ?? loadSession)(id);
+  // 회원 스코프: 남의 세션은 «없음» 과 같은 답(존재 여부도 새지 않는다).
+  const session = loaded && (scope === 'owner' || sessionOwnedByMember(loaded.meta, scope.memberId)) ? loaded : null;
+  if (!session) return jsonResponse({ ok: false, error: 'not_found' }, 404);
+  const projects = new ProjectStore(deps.configRoot);
+  const policy = deps.policy ?? loadProjectContextPolicy();
+  const project = session.meta.projectId ? projects.get(session.meta.projectId) : null;
+  const folder = project?.primaryFolder ?? '';
+  const ageMs = Math.max(0, Date.now() - Date.parse(session.meta.updatedAt));
+  return jsonResponse({
+    ok: true,
+    id: session.meta.id,
+    place: {
+      instance: session.meta.originInstance ?? '',
+      origin: session.meta.origin ?? '',
+      folder,
+      instructions: folder ? policy.instructionFiles.join(', ') : '',
+      memory: folder ? policy.contextFolder : '',
+      results: session.meta.messageCount,
+      running: Number.isFinite(ageMs) && ageMs <= ACTIVE_MS,
+    },
+  }, 200);
 }
 
 /** PATCH /v1/sessions/store/:id — project membership and/or session title; leave transcript and other meta untouched. */

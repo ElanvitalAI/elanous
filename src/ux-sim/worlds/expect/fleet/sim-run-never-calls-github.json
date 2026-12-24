@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIM-RUN-NEVER-CALLS-GITHUB": {
+      "expect": "green",
+      "greenSince": "2026-12-24 SIM-RUN-NEVER-CALLS-GITHUB",
+      "reason": "Partial: simulated pack runners refuse to start without OS network isolation."
+    }
+  }
+}

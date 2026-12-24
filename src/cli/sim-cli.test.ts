@@ -344,16 +344,20 @@ actions:
     ];
     // Current release graph: the gate's failure leg (cloud-leave-fail → emergency-switch) runs before triage, and a
     // re-gate that still fails parks at the gate-heal-decision HITL instead of traffic-failed-restore.
-    const firstGate = run.path.indexOf('gate');
-    expect(run.path.slice(0, firstGate)).toEqual(expect.arrayContaining(['cut-branch', 'traffic-cut-start', 'cutoff', 'pre-gate-join']));
-    const afterFirstGate = run.path.slice(firstGate);
+    // The rig subsequently rejects the approval and persists that continuation in statePath.
+    // Its returned path is the earlier, independently checked awaiting-approval snapshot.
+    const parkedPath = result.cases[0]!.path;
+    expect(run.path).toEqual([...parkedPath, 'traffic-failed-restore', 'failed']);
+    const firstGate = parkedPath.indexOf('gate');
+    expect(parkedPath.slice(0, firstGate)).toEqual(expect.arrayContaining(['cut-branch', 'traffic-cut-start', 'cutoff', 'pre-gate-join']));
+    const afterFirstGate = parkedPath.slice(firstGate);
     const repairAt = afterFirstGate.findIndex((nodeId) => /^gate-repair-[a-f0-9]{12}$/.test(nodeId));
     expect(afterFirstGate.slice(0, repairAt).at(-1)).toBe('gate-triage');
     expect(afterFirstGate[repairAt + 1]).toBe('gate');
     expect(afterFirstGate.slice(repairAt + 1).at(-2)).toBe('gate-triage');
-    expect(run.path.at(-1)).toBe('gate-heal-decision');
-    expect(run.path.filter((nodeId) => nodeId === 'gate')).toHaveLength(2);
-    expect(run.path).not.toContain('traffic-failed-restore');
+    expect(parkedPath.at(-1)).toBe('gate-heal-decision');
+    expect(parkedPath.filter((nodeId) => nodeId === 'gate')).toHaveLength(2);
+    expect(parkedPath).not.toContain('traffic-failed-restore');
     expect(result.cases[0]!.dispatchedNodes).toEqual(expect.arrayContaining(['checklist-gate', 'prefetch']));
     expect(outputFor('gate')).toMatchObject({ introduced: failureIds, autoheal: { action: 'hitl', cause: 'true-regression' } });
     // First triage appends one repair carrying all three identities; the still-failing re-gate exhausts the

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-2CF3BF824940-PROOF": {
+      "expect": "green",
+      "reason": "Ledger resumes the last successful artifact and reviewed delivery retains its cost.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

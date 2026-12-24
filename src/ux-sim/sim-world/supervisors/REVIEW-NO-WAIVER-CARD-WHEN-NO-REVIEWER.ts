@@ -6,6 +6,7 @@ import type { AgentPorts, TickReport } from '../../../loop-agent/runtime.js';
 import { supervisorTick } from '../../../loop-agent/v3/supervisor.js';
 import { createReviewLoopBody, writeTriageFile, type ReviewLoopDeps } from '../../../loop-agent/v3/review-loop-kind.js';
 import { readReviewLoopState } from '../../../kit/review-loop/index.js';
+import { failures } from '../../../kit/failure-inbox/index.js';
 import { parseReviewMixPolicy, reviewerModel, type Reviewer } from '../../../kit/review-mix/index.js';
 import { composeReviewMix, loadLlmPack } from '../../../kit/resource-facts/llm-pack.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -37,6 +38,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   const prs = Array.from({ length: 8 }, (_, idx) => basePr + idx);
   let clock = T0;
   let reviewerAvailable = false;
+  const unavailablePicks = new Set<number>();
 
   const waits = prs.map((pr, idx) => ({
     pr,
@@ -56,6 +58,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     trainRequests: () => waits,
     decide: (pr) => {
       if (!reviewerAvailable) {
+        unavailablePicks.add(pr);
         return {
           pr,
           primary: 'claude-acp',
@@ -156,6 +159,24 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   }
   if (!t1.acted.some(a => a.startsWith('fleet-scale:'))) {
     return fail('no-reviewer-recovery-action', { acted: t1.acted });
+  }
+
+  // The recovery result is written by the product's fleet.act, not by the scene.
+  const recovery = failures(stateRoot).filter(f => f.by === 'REVIEW-LOOP' && f.kind === 'loop' && f.ref === 'review' && f.status === 'new');
+  const noWaiver = waiverActed.length === 0 && waiverChoices.length === 0 && waiverMails.length === 0 && st1.waived.length === 0;
+  const zeroReviewerInput = prs.every(pr => unavailablePicks.has(pr));
+  const pending = t1.kpi === prs.length && spawned.length === 0;
+  const recoveryRecorded = recovery.length === 1 && recovery[0]?.evidence?.includes(`Blocked picks ${prs.length}`);
+  const rowFailures: string[] = [];
+  // C1: unavailable reviewers leave reviews pending without a waiver and record recovery.
+  if (!(zeroReviewerInput && noWaiver && pending && recoveryRecorded)) rowFailures.push('C1');
+  // E1: the zero-reviewer tick has the same no-waiver, waiting and recovery outcome.
+  if (!(zeroReviewerInput && noWaiver && pending && recoveryRecorded && t1.acted.some(a => a.startsWith('fleet-scale:')))) rowFailures.push('E1');
+  // U1: the shipped supervisor tick actually ran fleet-scale and recorded its result.
+  if (!(zeroReviewerInput && noWaiver && pending && recoveryRecorded && t1.acted.some(a => a.startsWith('fleet-scale:')))) rowFailures.push('U1');
+  if (rowFailures.length) {
+    const message = `${rowFailures.join(', ')} expected 8 unavailable reviews waiting without waiver and one recovery record with Blocked picks 8; observed ${unavailablePicks.size} unavailable, ${t1.kpi} waiting, ${waiverActed.length + waiverChoices.length + waiverMails.length + st1.waived.length} waivers, ${recovery.length} recovery records with evidence ${JSON.stringify(recovery[0]?.evidence ?? null)}`;
+    return fail(message, `${message}\n${JSON.stringify({ recovery, acted: t1.acted, spawned })}`);
   }
 
   // Tick 2: reviewer recovers -> waiting PRs can now be dispatched for review.

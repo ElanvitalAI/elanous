@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-ELANOUS-KEEP-LABEL": {
+      "expect": "green",
+      "reason": "A fleet draft labelled elanous:fleet is counted ready; a human elanous:keep draft stays excluded from triage and the sweep.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

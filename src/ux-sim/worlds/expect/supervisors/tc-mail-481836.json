@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-481836": {
+      "expect": "green",
+      "reason": "Real mail intake and E4 resume for the registered OS lock hand scene.",
+      "greenSince": "TC-MAIL-481836"
+    }
+  }
+}

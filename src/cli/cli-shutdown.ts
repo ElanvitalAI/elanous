@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:os';
 
-const GRACE_MS = 4_500; // not-policy: leaves 500 ms for delivery and exit within the five-second SIGTERM contract.
+const GRACE_MS = 4_000; // not-policy: leaves 1000 ms for delivery and exit within the five-second SIGTERM contract.
 const SIGTERM_EXIT = 143;
 const GRACEFUL_COMMANDS = new Set([
   'acp-server', 'a2a serve', 'brain relay serve', 'work browser companion serve',

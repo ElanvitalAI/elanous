@@ -19,7 +19,9 @@
 import { stageLabel } from '../../org/stage-label.js';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse } from 'yaml';
+import { parse, stringify } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
+import { parseGraphTemplateYaml } from '../../self-implement/graph-yaml.js';
 import { readCases } from '../case-ledger/index.js';
 import { oldAddressesOf, readMailAddressBook } from '../mail-door/addresses.js';
 import { DEFAULT_ORG, orgSpaceOfSeat, type OrgMap } from '../../org/org-map.js';
@@ -66,7 +68,7 @@ export interface Accountability {
   readonly unownedDetectors: readonly string[];
 }
 
-const readYaml = (p: string): unknown => { try { return parse(readFileSync(p, 'utf8')); } catch { return null; } };
+const readYaml = (p: string): unknown => { try { return readGraphFile(p); } catch { return null; } };
 
 /** Every agent.yaml under graphs/loop-agents (id · KPIs · its trigger · supervises rows). */
 export function readAgents(repoRoot: string, parseYaml: (text: string) => unknown = parse): AgentDecl[] {
@@ -128,10 +130,26 @@ export function findAgent(agents: readonly AgentDecl[], target: string): AgentDe
   return agents.find(a => a.id === t.toLowerCase()) ?? agents.find(a => a.address === t.toUpperCase()) ?? agents.find(a => (a.voices ?? []).includes(t.toUpperCase()));
 }
 
+/** Valid caller-driven graph (no loop:/supervisors:, parses as a graph template with command-less gates allowed). */
+function isCallerDrivenGraph(doc: Record<string, unknown>, file: string): boolean {
+  if ('loop' in doc || 'supervisors' in doc) return false;
+  const normalized = Array.isArray(doc.nodes)
+    ? { ...doc, nodes: doc.nodes.map(n => isObj(n) && !('recipe' in n) ? { ...n, recipe: 'none' } : n) }
+    : doc;
+  const parsed = parseGraphTemplateYaml(stringify(normalized), file);
+  return parsed.errors.length === 0 && parsed.template !== undefined;
+}
+
 /** Trigger graph files: graphs/triggers/*.yaml (the registry's default set) ⊕ every `supervises[].file` elsewhere under graphs/. */
 function detectorFiles(repoRoot: string, agents: readonly AgentDecl[]): string[] {
   const dir = join(repoRoot, 'graphs', 'triggers');
-  const shipped = existsSync(dir) ? readdirSync(dir).filter(f => /\.ya?ml$/u.test(f) && f !== 'recipes.yaml' && !f.endsWith('.rhythm.yaml')).map(f => `graphs/triggers/${f}`) : [];
+  const shipped = existsSync(dir) ? readdirSync(dir).filter(f => {
+    if (!/\.ya?ml$/u.test(f) || f === 'recipes.yaml' || f.endsWith('.rhythm.yaml')) return false;
+    const file = `graphs/triggers/${f}`;
+    const doc = readYaml(join(dir, f));
+    // Caller-driven graphs are not detectors. Malformed declarations remain visible as errors.
+    return !isObj(doc) || !str(doc.graph_id) || !isCallerDrivenGraph(doc, file);
+  }).map(f => `graphs/triggers/${f}`) : [];
   const extra = agents.flatMap(a => a.supervises.filter(s => s.file).map(s => `graphs/${s.file}`));
   return [...new Set([...shipped, ...extra])].sort();
 }

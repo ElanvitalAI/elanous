@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GREEN-LANDED-RECEIPTS-RIDE-TOGETHER-NO-RED-RECEIPT": {
+      "expect": "green",
+      "greenSince": "GREEN-LANDED-RECEIPTS-RIDE-TOGETHER-NO-RED-RECEIPT",
+      "reason": "A red rider leaves no receipt in either lane."
+    }
+  }
+}

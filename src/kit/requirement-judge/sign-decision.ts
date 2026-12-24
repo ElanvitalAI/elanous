@@ -227,7 +227,7 @@ export async function assessCriterionForSign(input: AssessInput, deps: AssessDep
     const green = [...evidence.passedProofs].some(key => /^(sim|synthetic):/.test(key));
     const remaining = result.missing.filter(slot => !green || !(slot === 'universe' && !contract.universe?.length ||
       slot === 'edges' && !contract.edges.length || slot === 'sim' && !contract.sim));
-    if (green && !remaining.length) return { sign: true, basis: 'criterion', note: '', semantic: 'Required scenes passed',
+    if (green && !remaining.length) return { sign: true, basis: 'criterion', note: '', semantic: contract.red_test ? 'The red test record passed on the landed head' : 'Required scenes passed',
       notes: [], policyVersion: (deps.policy ?? loadJudgingSignPolicy()).version };
     if (!result.settled) return { sign: false, why: remaining[0] === result.missing[0] ? result.next! : 'Complete ' + remaining[0], cited: [] };
   }

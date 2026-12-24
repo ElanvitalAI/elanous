@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-IMMUNE-FU-RECOVERY-BACKLOG-SWEEP": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Each recovery disposition is recorded on its cell and only resolved cells are closed."
+    }
+  }
+}

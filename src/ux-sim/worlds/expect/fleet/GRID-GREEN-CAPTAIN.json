@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-GREEN-CAPTAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The captain measures whole cells, keeps a full result and offers their commit to HQ."
+    }
+  }
+}

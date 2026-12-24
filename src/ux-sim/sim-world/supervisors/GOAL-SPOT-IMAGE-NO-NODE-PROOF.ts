@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadSpotPolicy, offerArg } from '../../../res-graphs/spot-workers.js';
-import { judgeReadiness, loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
-import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
+import { judgeReadiness, parseReadinessPolicy, readinessPolicyPath } from '../../../kit/host-readiness/index.js';
+import { parseReadinessContract, readinessContractPath } from '../../../kit/host-readiness/contract.js';
 import { eligibility } from '../../../kit/resource-facts/route.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -64,14 +64,17 @@ export function spotNodeProof(root: string) {
     const badDigest = createHash('sha256').update(readFileSync(join(home, 'fixture.tar.xz'))).digest('hex');
     const extracted = replay(badDigest);
     const extractedRejected = extracted.status !== 0 && !extracted.stdout.includes('joined');
-    const policy = loadReadinessPolicy();
+    // This simulated host must be judged against the checkout, not the worker's live rollout or overrides.
+    const { policy, errors: policyErrors } = parseReadinessPolicy(readFileSync(readinessPolicyPath(), 'utf8'));
+    const { contract, errors: contractErrors } = parseReadinessContract(readFileSync(readinessContractPath(), 'utf8'));
+    if (!policy || !contract) throw Error([...policyErrors, ...contractErrors].join('; '));
     const admitted = (node: string) => {
       const readiness = judgeReadiness({ gate_runtime: 'ok', gate_role: 'ok', gate_mirror: 'ok', pty_spawn: 'ok',
         data_disk: 'ok', unheld: 'ok', tailnet_name: 'ok', root_free_kb: String(policy.minFreeGb * 1048576), node, bun: 'ok', git: 'ok', tailnet: 'ok', native: 'ok', epoch: '0', repo: home, modules: home,
         disk_free_kb: String(policy.minFreeGb * 1048576), mem_total_kb: String(policy.minTotalGb * 1048576) }, policy, 0);
       return eligibility({ host, roles: ['gate'], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 0, ncpu: null,
         diskFreeMb: null, note: null, source: 'ledger', preemptible: true, state: 'active', registryHealth: 'ready',
-        readiness: { ...readiness, at: new Date(0).toISOString() } }, 'pregate', undefined, { policy, done: null, contract: loadReadinessContract() }, 0).ok;
+        readiness: { ...readiness, at: new Date(0).toISOString() } }, 'pregate', undefined, { policy, done: null, contract }, 0).ok;
     };
     return { rejected, missing: admitted(''), installed: version === pin.version && admitted(version), existingRejected, extractedRejected };
   } finally { rmSync(home, { recursive: true, force: true }); }

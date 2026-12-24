@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STORYBOARD-SHELL-P7": { "expect": "green", "reason": "Two shot regenerations and the exported clips, EDL and shotlist.", "greenSince": "2026-12-24" }
+  }
+}

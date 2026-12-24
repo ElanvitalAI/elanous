@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/MAIN-RECEIPT-ASKS-THE-STAMPS": {
+      "expect": "green",
+      "reason": "C1/E1/U1: fresh row records answer rewritten receipt lines while other refusals stay in force.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

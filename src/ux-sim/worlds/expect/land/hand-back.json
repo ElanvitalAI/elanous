@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HAND-BACK-AFTER-TWENTY-MINUTES": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real question, share, queue and merge step; GitHub's answer, the check and the land command are given."
+    }
+  }
+}

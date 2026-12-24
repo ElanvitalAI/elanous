@@ -174,7 +174,9 @@ export function prWorkFingerprint(
     const matches: string[] = [];
     for (const cid of knownCellIds) {
       if (cid.length < 6) continue;
-      const esc = cid.toLowerCase().replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+      const low = cid.toLowerCase();
+      if (!refLower.includes(low)) continue; // the bounded match below can only sit where the id itself does
+      const esc = low.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
       if (new RegExp(`(?<![a-z0-9])${esc}(?![a-z0-9])`, 'u').test(refLower)) matches.push(cid);
     }
     if (matches.length === 1) {

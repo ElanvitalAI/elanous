@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { ChecklistAddInput, ChecklistItem } from '../release-loop/checklist.js';
 import type { PrInfo } from './land-graph.js';
+import { WAITING_ROWS } from './auto-cell-rows.js';
 
 export interface AutoCellPolicy {
   scope: { excludePaths: string[]; excludeBranchPrefixes: string[] };
@@ -125,6 +126,8 @@ export function planAutoCell(pr: PrInfo, items: readonly Pick<ChecklistItem, 'id
   const body = [
     ...(files.length ? [`대상 경로: ${files.join(' · ')}${pr.files.length > files.length ? ` (+${pr.files.length - files.length})` : ''}`] : []),
     `Auto-registered by the land steward (CELLLESS-PR-AUTO-CELL): #${pr.number} merged to main with no cell of this release.`,
+    WAITING_ROWS,
+
   ].join('\n');
   return {
     kind: 'register', idFrom, ownerFrom: owner.from, fallbackId: suffixed(id), ...(sameShape ? { sameShape } : {}),

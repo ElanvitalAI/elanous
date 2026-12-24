@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HANDOVER-ONE-SUBGRAPH": {
+      "expect": "green",
+      "greenSince": "2026-12-24 HANDOVER-ONE-SUBGRAPH",
+      "reason": "A piece of work whose body is cut goes on in one other body from its saved commit, through the shared handover subgraph. A late writer is refused."
+    }
+  }
+}

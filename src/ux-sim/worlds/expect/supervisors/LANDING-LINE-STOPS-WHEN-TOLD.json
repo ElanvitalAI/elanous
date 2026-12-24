@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LANDING-LINE-STOPS-WHEN-TOLD": {
+      "expect": "green",
+      "greenSince": "ONE-NIGHT-LANDING-LINE-TESTS-GREEN",
+      "reason": "Real train simulations check revoked admission, a moved head, and six simultaneous cars against an occupied host."
+    }
+  }
+}

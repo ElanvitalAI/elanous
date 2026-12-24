@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,15 +16,6 @@ function redact(text: string): string {
     .replace(/Bearer\s+\S+/g, 'Bearer [redacted]');
 }
 
-/** HQ's answer for this fixture host: the default account may bill credits (without an answer it is refused · CODEX-PAID-REFUSE-UNREAD). */
-function hqAllowsDefault(root: string): string {
-  const file = join(root, 'hq-allows-default.jsonl');
-  const at = new Date();
-  writeFileSync(file, `${JSON.stringify({ event: 'llm-override', op: 'set', id: 'ovr-fixture', by: 'OP', at: at.toISOString(),
-    scope: 'openai-codex:default', action: 'credits_allow', why: 'fixture', until: new Date(at.getTime() + 3_600_000).toISOString() })}\n`);
-  return file;
-}
-
 function childEnv(root: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const key of ['PATH', 'TMPDIR', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL']) {
@@ -32,12 +23,12 @@ function childEnv(root: string): Record<string, string> {
     if (value) env[key] = value;
   }
   env.HOME = root;
-  env.RESOURCE_FACTS_LEDGER = hqAllowsDefault(root);
   env.NODE_ENV = 'production';
   env.ELANOUS_LLM_MODE = 'real';
   env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
-  // named on purpose: a fleet host that knows `third` never runs an unnamed turn on default (CODEX-UNNAMED-NEVER-DEFAULT)
-  env.ELANOUS_CODEX_ACCOUNT = 'default';
+  // The remote host cannot use the owner-only default account; select a shareable account.
+  env.ELANOUS_CODEX_ACCOUNT = 'team';
+  env.ELANOUS_CODEX_ACCOUNT_HOME = join(root, 'team-home');
   return env;
 }
 
@@ -74,6 +65,7 @@ const pairs = {
 };
 const third = { access: 'fixture-access-third', refresh: 'fixture-refresh-third' };
 const thirdKey = 'openai-codex:third';
+const primaryKey = 'openai-codex:team';
 
 function primaryFresh(kind) {
   if (kind === 'mirror') return true;
@@ -122,7 +114,7 @@ for (const name of names) {
   writeFileSync(path, JSON.stringify({
     version: 1,
     providers: {
-      'openai-codex': providerRecord(name, pairs[name], primaryFresh(name)),
+      [primaryKey]: providerRecord(name, pairs[name], primaryFresh(name)),
       [thirdKey]: {
         authMode: 'chatgpt',
         tokens: { accessToken: third.access, refreshToken: third.refresh, expiresAt: Date.now() + 3_600_000 },
@@ -133,7 +125,7 @@ for (const name of names) {
     },
   }), { mode: 0o600 });
   healthPaths[name] = {
-    primary: plantHealth(path, 'openai-codex', healthCredential(name, pairs[name])),
+    primary: plantHealth(path, primaryKey, healthCredential(name, pairs[name])),
     third: plantHealth(path, thirdKey, third.refresh),
   };
 }
@@ -141,10 +133,10 @@ for (const name of names) {
 const selectedPath = paths[source];
 if (source === 'mirror') {
   const explicit = readCodexOwnerMirrorForRun(selectedPath);
-  if (explicit.storePath !== selectedPath || explicit.storeKey !== 'openai-codex') throw new Error('explicit-mirror-path');
+  if (explicit.storePath !== selectedPath || explicit.storeKey !== 'openai-codex:team') throw new Error('explicit-mirror-path');
 }
 const chosen = readCodexOwnerMirrorForRun();
-if (chosen.storePath !== selectedPath || chosen.storeKey !== 'openai-codex') throw new Error('unexpected-store');
+if (chosen.storePath !== selectedPath || chosen.storeKey !== 'openai-codex:team') throw new Error('unexpected-store');
 
 const watched = [];
 for (const name of names) watched.push(paths[name], healthPaths[name].primary, healthPaths[name].third);
@@ -157,6 +149,10 @@ const provider = getProviderForConfig({ llm: { provider: 'openai-codex', model: 
 if (!provider.streamChat) throw new Error('missing-stream');
 let sawStatus = false;
 await withFakeFetchDevice([{
+  url: 'https://chatgpt.com/backend-api/wham/usage',
+  method: 'GET',
+  response: () => Response.json({ rate_limit: { primary_window: { used_percent: 10 } } }),
+}, {
   url: 'https://chatgpt.com/backend-api/codex/responses',
   method: 'POST',
   response: () => new Response('unauthorized', { status: 401 }),
@@ -187,10 +183,10 @@ if (typeof afterHealth.at !== 'number' || afterHealth.at === beforeHealth.at) th
 
 const selectedCredential = healthCredential(source, pairs[source]);
 for (const name of names) {
-  const marked = isCodexUnauthorized(paths[name], 'openai-codex', selectedCredential, paths[name]);
+  const marked = isCodexUnauthorized(paths[name], primaryKey, selectedCredential, paths[name]);
   if (name === source && !marked) throw new Error('selected-unmarked');
   if (name !== source && marked) throw new Error('other-marked:' + name);
-  if (!isCodexUnauthorized(paths[name], 'openai-codex', healthCredential(name, pairs[name]), paths[name])) throw new Error('own-health-lost:' + name);
+  if (!isCodexUnauthorized(paths[name], primaryKey, healthCredential(name, pairs[name]), paths[name])) throw new Error('own-health-lost:' + name);
   if (!isCodexUnauthorized(paths[name], thirdKey, third.refresh, paths[name])) throw new Error('third-health-lost:' + name);
 }
 process.stdout.write(source + '-ok');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SCENE-READ-AS-COMMAND": {
+      "expect": "green",
+      "greenSince": "2026-12-24 SCENE-READ-AS-COMMAND",
+      "reason": "A goal that a wrong check failed is placed again, and one with work left is not."
+    }
+  }
+}

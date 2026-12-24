@@ -43,3 +43,8 @@ test('an ack failure preserves the reply and retry acknowledges without resubmit
     rmSync(stateRoot, { recursive: true, force: true });
   }
 });
+
+test('mailbox scenarios separately cover TC and DESK-REQUESTER', async () => {
+  const { simWorldScenarios } = await import('../../ux-sim/sim-world/supervisors/gate-desk-mailbox-read.js');
+  expect(simWorldScenarios.map(s => s.id)).toEqual(['GATE-DESK-MAILBOX-READ', 'GATE-DESK-MAILBOX-READ-INDEPENDENT']);
+});

@@ -99,8 +99,9 @@ STANDBY_TOOL_EX=(
   --exclude='*.key' --exclude='*.pem' --exclude='*.env' --exclude='*.log'
 )
 
-# Hold one kernel lock over both recovery and the copy. Never unlink this file: all
-# processes must lock the same inode. flock(2) works on both macOS and Linux.
+# Serialize recovery per tier. The legacy advisory lock remains held by t2/full
+# so an older t2 cannot enter concurrently. New t1 uses its own advisory inode.
+# Never unlink advisory files: flock(2) locks inodes, not pathnames.
 # Keep the lock descriptor FD_CLOEXEC in Python so children of bash (e.g. SSH ControlMaster)
 # cannot inherit it and keep the lock held after the backup exits.
 if [[ "$CMD" =~ ^(t1|t2|full)$ ]] && [ "${HQ_BACKUP_KERNEL_LOCKED:-0}" != 1 ]; then
@@ -109,22 +110,44 @@ if [[ "$CMD" =~ ^(t1|t2|full)$ ]] && [ "${HQ_BACKUP_KERNEL_LOCKED:-0}" != 1 ]; t
 import errno, fcntl, os, signal, subprocess, sys, time
 path, cmd, script, event = sys.argv[1:]
 try:
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    paths = ([path] if cmd == "t2" else
+             [path + ".t1"] if cmd == "t1" else [path, path + ".t1"])
+    fds = []
     deadline = time.monotonic() + 600
-    while True:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except OSError as e:
-            if e.errno not in (errno.EACCES, errno.EAGAIN):
-                raise
-            if cmd != "t2":
-                sys.exit(75)
-            if time.monotonic() >= deadline:
-                print("copy lock wait timed out after 600 seconds", file=sys.stderr)
-                sys.exit(75)
-            time.sleep(1)
+    for lock_path in paths:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        fds.append(fd)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                if cmd != "t2":
+                    sys.exit(75)
+                if time.monotonic() >= deadline:
+                    print("copy lock wait timed out after 600 seconds", file=sys.stderr)
+                    sys.exit(75)
+                time.sleep(1)
     env = dict(os.environ, HQ_BACKUP_KERNEL_LOCKED="1")
+    if cmd == "t1" and os.path.isdir(os.path.join(os.path.dirname(path), "copy.lock")):
+        # Old versions also recover copy.lock under this legacy inode. Hold it
+        # only for recovery, never for the small copy itself.
+        legacy = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            try:
+                fcntl.flock(legacy, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as e:
+                if e.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+            else:
+                recovery_env = dict(env, HQ_BACKUP_RECOVER_ONLY="1")
+                recovery = subprocess.call(["bash", script, cmd, "--event", event], env=recovery_env)
+                if recovery not in (0, 75):
+                    sys.exit(recovery)
+        finally:
+            os.close(legacy)
     proc = subprocess.Popen(["bash", script, cmd, "--event", event], env=env)
     def forward(signum, _frame):
         try:
@@ -147,51 +170,128 @@ NOW=$(date +%s)
 if ! [[ "$NOW" =~ ^[0-9]+$ ]]; then echo "backup clock unavailable" >&2; exit 1; fi
 T0=$NOW
 
-# The kernel lock proves no other current recovery owner exists, even if the
-# previous process died before writing its PID. Old directories are debris.
-reap_stale_dir() {
-  local dir="$1" gc="$STATE/copy.reap.gc"
-  [ -d "$dir" ] || return 0
-  rmdir "$gc" 2>/dev/null || [ ! -e "$gc" ] || return 1
-  mkdir "$gc" 2>/dev/null || return 1
-  rm -rf "$dir" || return 1
-  rmdir "$gc" 2>/dev/null || return 1
-  [ ! -d "$dir" ]
+# Recovery is serialized separately for each tier. Only ESRCH proves death;
+# missing PID, EPERM and other unknown errors leave the owner untouched.
+HELD_LOCKS=()
+CURRENT_WORK=""
+CLEANED_WORK=0
+cleanup_copy_locks() {
+  local lock
+  if [ -n "$CURRENT_WORK" ]; then rm -rf -- "$CURRENT_WORK" || echo "work copy cleanup failed: $CURRENT_WORK" >&2; fi
+  # bash 3.2 (the Mac's) calls an empty array unbound under set -u
+  for lock in ${HELD_LOCKS[@]+"${HELD_LOCKS[@]}"}; do rm -rf "$lock"; done
 }
-if [[ "$CMD" =~ ^(t1|t2|full)$ ]]; then
-  mkdir -p "$STATE"
-  while ! mkdir "$STATE/copy.lock" 2>/dev/null; do
-    owner=$(cat "$STATE/copy.lock/pid" 2>/dev/null)
+trap cleanup_copy_locks EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
+
+# t1, t2 and full take a copy lock and clear old work; daily and
+# measure-daily do not. Their recent work remains protected for six hours.
+cleanup_old_work() {
+  python3 - "$WORK" "$LEDGER" "$TS" "$CMD" "$NOW" <<'PY'
+import os, re, shutil, sys, time
+work, ledger, tag, cmd, now = sys.argv[1:]
+removed = young = other = current = failed = 0
+errors = []
+try:
+    entries = list(os.scandir(work))
+except OSError as e:
+    entries = []
+    failed += 1
+    errors.append('scan=' + str(e))
+for entry in entries:
+    try:
+        if not entry.is_dir(follow_symlinks=False) or not re.fullmatch(r'(?:t1|t2|daily)-.+', entry.name):
+            other += 1
+        elif entry.name in ('t1-' + tag, 't2-' + tag, 'daily-' + tag):
+            current += 1
+        elif entry.stat(follow_symlinks=False).st_mtime >= int(now) - 21600:
+            young += 1
+        else:
+            shutil.rmtree(entry.path)
+            removed += 1
+    except OSError as e:
+        failed += 1
+        errors.append(repr(entry.name) + '=' + str(e))
+try:
+    os.makedirs(os.path.dirname(os.path.abspath(ledger)), exist_ok=True)
+    with open(ledger, 'a', encoding='utf-8') as out:
+        if out.tell() == 0:
+            out.write('ts\tcmd\tmode\tresult\tseconds\tdbs_ok\tdetail\n')
+        detail = f'removed={removed} retained={young + other + current + failed} young={young} other={other} current={current} failed={failed}'
+        if errors:
+            detail += ' errors=' + repr(errors)
+        out.write(f'{tag}\t{cmd}\twork-cleanup\t{"FAIL" if failed else "OK"}\t{int(time.time()) - int(now)}\t-\t{detail}\n')
+except OSError as e:
+    print('work cleanup ledger failed: ' + str(e), file=sys.stderr)
+PY
+}
+acquire_copy_lock() {
+  local name="$1" tier="$2" mode="${3:-acquire}" lock="$STATE/$1" reap="$STATE/${1%.lock}.reap"
+  local owner current probe noted now reclaimed
+  while :; do
+    if [ "$mode" = acquire ]; then
+      if mkdir "$lock" 2>/dev/null; then
+        HELD_LOCKS+=("$lock")
+        printf '%s\n' "$$" > "$lock/pid" || return 1
+        printf '%s\n' "$tier" > "$lock/tier" || return 1
+        if [ "$CLEANED_WORK" = 0 ]; then CLEANED_WORK=1; cleanup_old_work || echo "work cleanup failed" >&2; fi
+        return 0
+      fi
+    else
+      [ -d "$lock" ] || return 0
+      noted=$(cat "$lock/tier" 2>/dev/null)
+      # New t1 is safe to overlap; a missing/unknown note may be an old t2.
+      [ "$noted" = t1 ] && return 0
+    fi
+    # The normal t1 path cannot reap the legacy directory without holding
+    # its advisory inode: an older process could be recovering it concurrently.
+    if [ "$CMD" = t1 ] && [ "${HQ_BACKUP_RECOVER_ONLY:-0}" != 1 ]; then return 75; fi
+    owner=$(cat "$lock/pid" 2>/dev/null)
     if [[ "$owner" =~ ^[1-9][0-9]*$ ]]; then
-      # Only ESRCH proves death: EPERM and unknown errors must not remove a live lock.
       probe=$(LC_ALL=C kill -0 "$owner" 2>&1) && probe=""
       if [[ "$probe" == *"No such process"* ]]; then
-        if mkdir "$STATE/copy.reap" 2>/dev/null || (reap_stale_dir "$STATE/copy.reap" && mkdir "$STATE/copy.reap" 2>/dev/null); then
-          trap 'rm -f "$STATE/copy.reap/pid"; rmdir "$STATE/copy.reap" 2>/dev/null || true' EXIT
-          echo $$ > "$STATE/copy.reap/pid"
+        if mkdir "$reap" 2>/dev/null; then
+          printf '%s\n' "$$" > "$reap/pid"
           reclaimed=0
-          current=$(cat "$STATE/copy.lock/pid" 2>/dev/null)
+          current=$(cat "$lock/pid" 2>/dev/null)
           probe=$(LC_ALL=C kill -0 "$owner" 2>&1) && probe=""
-          if [ "$current" = "$owner" ] && [[ "$probe" == *"No such process"* ]] && rm -rf "$STATE/copy.lock"; then
-            reclaimed=1
+          if [ "$current" = "$owner" ] && [[ "$probe" == *"No such process"* ]] && rm -rf "$lock"; then reclaimed=1; fi
+          rm -f "$reap/pid" && rmdir "$reap" || { echo "copy lock recovery cleanup failed" >&2; return 1; }
+          [ "$reclaimed" = 1 ] && continue
+        else
+          # A dead reaper may be removed; an unsignallable or unrecorded one may not.
+          current=$(cat "$reap/pid" 2>/dev/null)
+          if [[ "$current" =~ ^[1-9][0-9]*$ ]]; then
+            probe=$(LC_ALL=C kill -0 "$current" 2>&1) && probe=""
+            if [[ "$probe" == *"No such process"* ]]; then
+              rm -f "$reap/pid" && rmdir "$reap" 2>/dev/null || true
+              continue
+            fi
           fi
-          rm -f "$STATE/copy.reap/pid" && rmdir "$STATE/copy.reap" || { echo "copy lock recovery cleanup failed" >&2; exit 1; }
-          trap - EXIT
-          if [ "$reclaimed" = 1 ]; then continue; fi
         fi
       fi
     fi
-    if [ "$CMD" != t2 ]; then exit 75; fi
+    [ "$CMD" = t2 ] || return 75
     now=$(date +%s)
-    if ! [[ "$now" =~ ^[0-9]+$ ]]; then echo "backup clock unavailable while waiting for copy lock" >&2; exit 1; fi
-    if [ $(( now - NOW )) -ge 600 ]; then
-      echo "copy lock wait timed out after 600 seconds" >&2
-      exit 75
-    fi
+    if ! [[ "$now" =~ ^[0-9]+$ ]]; then echo "backup clock unavailable while waiting for copy lock" >&2; return 1; fi
+    if [ $(( now - NOW )) -ge 600 ]; then echo "copy lock wait timed out after 600 seconds" >&2; return 75; fi
     sleep 1
   done
-  echo $$ > "$STATE/copy.lock/pid"
-  trap 'rm -rf "$STATE/copy.lock"' EXIT
+}
+if [ "${HQ_BACKUP_RECOVER_ONLY:-0}" = 1 ]; then
+  acquire_copy_lock copy.lock t1 acquire
+  exit $?
+fi
+if [[ "$CMD" =~ ^(t1|t2|full)$ ]]; then
+  mkdir -p "$STATE" || exit 1
+  if [ "$CMD" != t1 ]; then
+    acquire_copy_lock copy-t2.lock t2 || exit $?
+    # The legacy kernel lock rules out a concurrently starting old script.
+    if [ "$CMD" = t2 ]; then acquire_copy_lock copy.lock t2 check || exit $?; fi
+  fi
+  if [ "$CMD" != t2 ]; then acquire_copy_lock copy.lock "$CMD" || exit $?; fi
 fi
 read -r COPY_NICE COPY_IDLE < <(bun "$SCRIPT_DIR/hq-mirror-recovery.ts")
 rsync() {
@@ -359,11 +459,13 @@ mirror_sound_body() {
 }
 apply_mirror_body() {
   local tag="$1" base_root="$2" mirror_dir="$3" standby_seat_state="${4:-}"
-  local next_dir="${mirror_dir}.incoming" t1="$2/t1/latest/elanous" t2="$2/t2/latest/elanous"
+  local next_dir="${mirror_dir}.incoming" t1="$2/t1/latest/elanous" t2 t2_root
   local parts="$next_dir/.mirror-parts" base="" held="" rel real f stale ok=0 n=0
   mkdir -p "$parts" || return 1
   rm -rf "$next_dir/.mirror-applied" "$next_dir/seat-state-tools"
   if [ -L "$base_root/t2/latest" ]; then base=$(readlink "$base_root/t2/latest") || return 1; fi
+  t2_root="$base_root/t2/${base:-.no-snapshot}"
+  t2="$t2_root/elanous"
   if [ -f "$parts/base" ]; then held=$(cat "$parts/base"); fi
   # Skip symlinks entirely: the promotion mirror must contain only real files and directories.
   if [ -z "$base" ] || [ "$base" != "$held" ]; then
@@ -415,12 +517,12 @@ apply_mirror_body() {
     fi
   done < <(mirror_db_names "$parts")
   if [ "$ok" -eq "$n" ]; then
-    if [ -d "$base_root/t2/latest/seat-state" ]; then
+    if [ -d "$t2_root/seat-state" ]; then
       mkdir -p "$next_dir/seat-state-tools"
-      rsync -a --no-links "${STANDBY_TOOL_EX[@]}" "$base_root/t2/latest/seat-state/" "$next_dir/seat-state-tools/" || return 1
+      rsync -a --no-links "${STANDBY_TOOL_EX[@]}" "$t2_root/seat-state/" "$next_dir/seat-state-tools/" || return 1
       if [ -n "$standby_seat_state" ]; then
         mkdir -p "$standby_seat_state"
-        rsync -a --backup --suffix=.pre-hqmove "${STANDBY_TOOL_EX[@]}" "$base_root/t2/latest/seat-state/" "$standby_seat_state/"
+        rsync -a --backup --suffix=.pre-hqmove "${STANDBY_TOOL_EX[@]}" "$t2_root/seat-state/" "$standby_seat_state/"
       fi
     fi
     printf '%s %s\n' "$(date +%s)" "$tag" > "$next_dir/.mirror-applied"
@@ -465,6 +567,7 @@ mirror_sound() {
 
 run_t2() {
   local st="$WORK/t2-$TS" f fail=0
+  CURRENT_WORK="$st"
   mkdir -p "$st/elanous"
   for f in $T2_SQLITE; do sqlite_snap "$f" "$st" || fail=$((fail + 1)); done
   stage_files "$T2_PATHS" "$st" || fail=$((fail + 1))
@@ -508,6 +611,7 @@ apply_step() { mir=$(apply_mirror); }
 
 run_t1() {
   local st="$WORK/t1-$TS" f fail=0 h lasth mir="mirror=skipped" vault_note="" why=""
+  CURRENT_WORK="$st"
   mkdir -p "$st/elanous"
   for f in $T1_SQLITE; do step "snapshot:$f" sqlite_snap "$f" "$st"; done
   step stage stage_files "$T1_PATHS" "$st"

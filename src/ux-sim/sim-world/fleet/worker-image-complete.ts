@@ -9,6 +9,7 @@ import { spotWorld } from './guardian-spot-workers.js';
 
 const shipped = loadSpotPolicy(), demand = new Set(shipped.offers.map(o => o.imageFamily));
 const trial = shipped.replaceOffers.find(o => o.market === 'spot' && !demand.has(o.imageFamily));
+const listed = shipped.offers.find(o => o.provider === 'gcp' && o.market === 'spot' && o.type === trial?.type)!;
 const fixed = shipped.replaceOffers.find(o => o.market === 'on-demand')!;
 
 /** What the cloud was asked to start when a person names `id`. */
@@ -27,6 +28,8 @@ async function byId(root: string, id: string) {
 }
 const CASES: Record<string, { title: string; run(root: string): Promise<unknown>; want: unknown }> = {
   'ONE-BY-HAND': { title: 'The new image starts one machine by its offer id', run: root => byId(root, trial?.id ?? 'none'), want: { asked: [trial?.id], refused: false } },
+  // 12-24: of twelve x86 spots of one cloud none had worked, and nobody could start one to see why.
+  'KIND-BY-HAND': { title: 'A kind demand also buys can be tried by its offer id', run: root => byId(root, listed.id), want: { asked: [listed.id], refused: false } },
   'NO-FIXED': { title: 'A fixed server is never bought by id', run: root => byId(root, fixed.id), want: { asked: [], refused: true } },
   'NOT-BY-DEMAND': { title: 'Demand and requests never start an image no demand offer uses yet', async run(root) {
     mkdirSync(root, { recursive: true });

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GREEN-IMMUNE-RECOVERY-TRIAGE-ROUTE-E1-MIXED
+    module: src/ux-sim/sim-world/ops/GREEN-IMMUNE-RECOVERY-TRIAGE-ROUTE-E1-MIXED.ts

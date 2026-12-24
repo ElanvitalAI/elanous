@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-9345CF22E56CA81D35F9-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-9345CF22E56CA81D35F9",
+      "reason": "The recorded main fixture reproduces the model mismatch and the repaired focused test passes."
+    }
+  }
+}

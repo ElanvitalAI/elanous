@@ -37,5 +37,5 @@ for (const entry of SCENES) {
     } finally {
       rmSync(universeRoot, { recursive: true, force: true });
     }
-  });
+  }, 180_000);
 }

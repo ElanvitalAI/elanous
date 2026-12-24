@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-CHECK-ITEMS": {
+      "expect": "green",
+      "reason": "A copy of main that fell behind is brought up to date by the sweep or gets no work; a new worker says which folder is not whole.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -40,6 +40,9 @@ import { createPaneTouches, createPinchZoom } from './pinch-zoom';
 import { createXtermResizeController } from '@/lib/xterm-resize-controller';
 import { isXtermCapabilityResponse } from '@/lib/xterm-capability-filter';
 import { createTerminalInputSender } from './terminal-input-sender';
+import { newShellLine, TerminalCatchUp } from './terminal-catch-up';
+import { useWords } from '@/lib/screen-words';
+import { TERMINAL_PANES_CHANGED_EVENT } from '@/lib/terminal-pane-tree';
 import { registerTerminalHistoryView, registerTerminalInput, takeStickyModifiers } from './terminal-input-registry';
 import { applyStickyModifiers, canApplyStickyModifiers } from '@/lib/key-sequences';
 import { shouldClear } from './terminal-clear';
@@ -147,6 +150,12 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
   // 끊기면 다시 붙는다 — 데몬 재시작 뒤 FAILED/CLOSED 에 멈춰 있던 것(대표 2026-09-28). 값이 바뀌면 연결을 새로 연다.
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const reconnectAttemptRef = useRef(0);
+  // TERMINAL-KEEPS-ITS-SCREEN — the screen outlives the connection: a lost line used to throw it away at every retry.
+  const screenRef = useRef<{ term: GhosttyTerminal; catchUp: TerminalCatchUp; attached: boolean } | null>(null);
+  const t = useWords();
+  const wordsRef = useRef(t);
+  wordsRef.current = t;
+  const [newShellIn, setNewShellIn] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [inputError, setInputError] = useState<{ terminalId: string; dropped: number } | null>(null);
   const visibleInputError = inputError?.terminalId === terminalId ? inputError : null;
@@ -163,7 +172,8 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
   useEffect(() => {
     if (!ref.current) return;
     preloadTerminalFont();
-    const term = new GhosttyTerminal({
+    const before = screenRef.current;
+    const term = before?.term ?? new GhosttyTerminal({
       // Bundled via apps/pwa/public/fonts/ + @font-face in globals.css.
       // Falls back to system JetBrains Mono / monospace if bundle is
       // mid-loading — `font-display: swap` makes the swap-in seamless.
@@ -183,9 +193,16 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       cursorBlink: !readOnly,
       disableStdin: readOnly,
     });
-    debugLog('webterm.xterm.boot', { sessionId, terminalId, readOnly });
-
-    term.open(ref.current);
+    const catchUp = before?.catchUp ?? new TerminalCatchUp((data) => term.write(data));
+    const screen = { term, catchUp, attached: before?.attached ?? false };
+    screenRef.current = screen;
+    /** This view showed a shell before its line was lost. */
+    const comesBack = screen.attached;
+    catchUp.connecting();
+    if (!before) {
+      debugLog('webterm.xterm.boot', { sessionId, terminalId, readOnly });
+      term.open(ref.current);
+    }
     termRef.current = term;
     // Read-only CDP scenario hook: inspect the rendered xterm buffer, not daemon replay or DOM canvas text.
     const screenHost = hostRef.current as (HTMLDivElement & { __elanousTerm?: GhosttyTerminal }) | null;
@@ -218,7 +235,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
     };
     setFontSizeRef.current = requestFontSize;
 
-    // The screen on (re)attach comes from the daemon's `replay: true` viewport below — the old
+    // The screen on the first attach comes from the daemon's viewport below; later ones add what was missed. The old
     // browser-side scrollback copy (xterm SerializeAddon → localStorage) is gone with xterm.
 
     // WT-S-1.5 — connectAcp() now auto-handshakes (initialize +
@@ -273,7 +290,13 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
     // TERM4 — 상한 20초 → 2초(대표 10-02 11:5x 폴드8 «바로 안 뜨고 키가 안 먹는다»). 운영 실측: 새 터미널의 관문이
     //   매번 `cap-20s`(20.0~20.6초)로만 열렸다 — 프롬프트가 붙기 «전»에 이미 찍혀 «첫 출력»이 다시 오지 않는다.
     //   셸은 프롬프트 전 입력도 버퍼에 받으므로 짧게 열어도 글자를 잃지 않는다.
-    const shellCap = setTimeout(() => openShell(`cap-${SHELL_READY_CAP_MS}ms`), SHELL_READY_CAP_MS);
+    // After a lost line the keys wait for the answer without a cap: only then is it known whether their shell still lives.
+    let shellCap: ReturnType<typeof setTimeout> | undefined;
+    const capShellWait = () => { shellCap = setTimeout(() => openShell(`cap-${SHELL_READY_CAP_MS}ms`), SHELL_READY_CAP_MS); };
+    if (!comesBack) capShellWait();
+    let discardWaitingKeys: (reason: string) => void = () => {};
+    /** The next connection has the screen now: a late answer to this one must not write on it. */
+    let replaced = false;
     void acp.ready.then((daemonSid) => {
       if (!daemonSid) { openShell('no-session'); return; } // handshake failed — silent
       // A shared ACP transport can already be ready before this view subscribes.
@@ -291,15 +314,25 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
         // P4 — 재attach 시 데몬측 현재 뷰포트 스냅샷 요청. 끊김-중 출력이
         // 로컬 scrollback(localStorage) 에 없어도 현재 화면은 복원.
         replay: true,
+        readUpTo: catchUp.readUpTo,
       });
     }).then((res) => {
-      if (res === undefined) return;
-      debugLog('webterm.spawn.result', res);
-      const r = res as { status?: string; snapshot?: string };
+      if (res === undefined || replaced) return;
+      const r = res as { status?: string; snapshot?: string; missed?: string; shell?: string; at?: number; fixedRows?: boolean };
+      // Sizes only: the line is posted to the daemon's log, what the terminal shows does not belong there.
+      debugLog('webterm.spawn.result', { terminalId, status: r.status, at: r.at, snapshotChars: r.snapshot?.length, missedChars: r.missed?.length });
+      const readBefore = catchUp.readUpTo;
+      screen.attached = true;
+      const newShell = comesBack && (r.status === 'spawned' || (r.status === 'attached' && !!readBefore && !!r.shell && r.shell !== readBefore.shell));
+      if (newShell) {
+        discardWaitingKeys('new-shell');
+        term.write(newShellLine(term, wordsRef.current('A new shell started here'), r.fixedRows === true));
+        setNewShellIn(terminalId);
+      }
       // 새 탭은 TerminalTabs 가 먼저 만들고 여기서는 «붙는다»(attached) — 그래서 attached 라도 화면이 아직 비어 있으면
       // (프롬프트 전) 새 셸과 같이 첫 출력을 기다린다(09-28 격리 실측: 새 탭이 attached 로 84ms 에 관문을 열었다).
       const blank = typeof r.snapshot !== 'string' || r.snapshot.trim().length === 0;
-      if (r.status === 'spawned' || (r.status === 'attached' && blank)) waitingFirstOutput = true;
+      if (r.status === 'spawned' || (r.status === 'attached' && blank && r.missed === undefined)) { waitingFirstOutput = true; if (comesBack) capShellWait(); }
       if (r.status === 'spawned' && startLine && pushStartLine) {
         debugLog('webterm.spawn.start-line', { terminalId, bytes: startLine.length });
         pushStartLine(startLine);
@@ -316,13 +349,16 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
           .send('terminal/resize', { sessionId: sessionIdRef.current, terminalId, cols: term.cols, rows: term.rows })
           .catch((e) => debugLog('webterm.resize.send-error', { reason: String(e) }));
       }
-      if (r.status === 'attached' && typeof r.snapshot === 'string' && r.snapshot.length > 0) {
+      if (r.missed !== undefined) {
+        term.write(r.missed);
+      } else if (r.status === 'attached' && typeof r.snapshot === 'string' && r.snapshot.length > 0) {
         // 화면만 지우고(ESC[2J — scrollback 보존) 데몬이 상주 보유한 현재
         // 뷰포트로 동기화. 로컬 복원 snapshot 보다 항상 최신이므로 우선.
         debugLog('webterm.attach.replay', { terminalId, bytes: r.snapshot.length });
-        term.write('\x1b[2J\x1b[H' + r.snapshot.split('\n').join('\r\n') + '\r\n');
+        term.write((newShell ? '' : '\x1b[2J\x1b[H') + r.snapshot.split('\n').join('\r\n') + '\r\n');
       }
-    }).catch((e) => { debugLog('webterm.spawn.error', { reason: String(e) }); openShell('spawn-error'); });
+      catchUp.goOnFrom(r.shell !== undefined && r.at !== undefined ? { shell: r.shell, at: r.at } : null);
+    }).catch((e) => { if (replaced) return; debugLog('webterm.spawn.error', { reason: String(e) }); if (comesBack) discardWaitingKeys('spawn-error'); catchUp.goOnFrom(catchUp.readUpTo); openShell('spawn-error'); });
 
     const offUpdate = acp.on('sessionUpdate', (frame) => {
       const params = (frame.params ?? {}) as { sessionId?: string; update?: unknown };
@@ -338,12 +374,13 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       const env = parseElanousTermEnvelope(text);
       if (!env) return;
       if (env.method === 'terminalOutput' && env.payload.terminalId === terminalId) {
-        // No log line per output chunk: each line is posted back to the daemon (5 MB in 4 panes: 7-10 s → 0.7 s).
-        term.write(env.payload.data);
+        // No log line per output chunk: each line is posted back to the daemon (5 MB in 4 panes: 6.0-10.2 s → 0.42-0.44 s).
+        catchUp.output(env.payload);
         if (waitingFirstOutput) { waitingFirstOutput = false; openShell('first-output'); }
       } else if (env.method === 'terminalExit' && env.payload.terminalId === terminalId) {
         debugLog('webterm.pty.exit', { terminalId, code: env.payload.code });
-        term.write(`\r\n\x1b[2m[exit ${env.payload.code}]\x1b[0m\r\n`);
+        catchUp.output({ data: `\r\n\x1b[2m[exit${env.payload.code < 0 ? '' : ` ${env.payload.code}`}]\x1b[0m\r\n` });
+        window.dispatchEvent?.(new CustomEvent(TERMINAL_PANES_CHANGED_EVENT)); // the list beside it asks again now
       } else if (env.method === 'terminalInputActivity' && env.payload.terminalId === terminalId) {
         // WT-M-1 — skip self-echo. Our peerId tag is in the
         // `terminal/input` payload we sent; daemon broadcasts it back.
@@ -375,6 +412,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       },
     });
     confirmInputSession = inputSender.confirmSession;
+    discardWaitingKeys = inputSender.discardWaiting;
     pushStartLine = inputSender.push;
     const unregisterInput = readOnly ? null : registerTerminalInput(terminalId, inputSender.push);
     const unregisterHistoryView = readOnly ? null : registerTerminalHistoryView(terminalId, term);
@@ -408,6 +446,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
           const input = mods ? applyStickyModifiers(data, mods) : data;
           if (mods) debugLog('webterm.modbar.sticky-applied', { ctrl: mods.ctrl, alt: mods.alt, bytes: new TextEncoder().encode(input).length });
           debugLog('webterm.xterm.onData', { terminalId, bytes: data.length });
+          setNewShellIn(null);
           inputSender.push(input);
         });
 
@@ -578,23 +617,35 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       applySharedFontSizeRef.current = () => {};
       unregisterHistoryView?.();
       unregisterInput?.();
+      replaced = true;
+      inputSender.discardWaiting('connection-closed');
       inputSender.dispose();
-      clearTimeout(shellCap);
+      if (shellCap) clearTimeout(shellCap);
       offUpdate();
       offState();
       try { dataDisposable?.dispose(); } catch { /* swallow */ }
       try { resizeDisposable?.dispose(); } catch { /* swallow */ }
       try { acp.close(); } catch { /* swallow */ }
-      if (termRef.current === term) termRef.current = null;
-      if (screenHost?.__elanousTerm === term) delete screenHost.__elanousTerm;
-      try { term.dispose(); } catch { /* swallow */ }
-      debugLog('webterm.xterm.teardown', { terminalId });
     };
     // Intentionally exclude `sessionId` and `setSessionId` — see
     // sessionIdRef above. Reconnect is driven only by terminalId /
     // readOnly toggles. `cwd` only matters when the shell is created, so it does not reconnect either.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [terminalId, readOnly, client, reconnectNonce]);
+
+  // After the effect above, so that its listeners are gone first. A retry does not come here: only another terminal or the end.
+  useEffect(() => {
+    const host = hostRef.current as (HTMLDivElement & { __elanousTerm?: GhosttyTerminal }) | null;
+    return () => {
+      const screen = screenRef.current;
+      if (!screen) return;
+      screenRef.current = null;
+      if (termRef.current === screen.term) termRef.current = null;
+      if (host?.__elanousTerm === screen.term) delete host.__elanousTerm;
+      try { screen.term.dispose(); } catch { /* swallow */ }
+      debugLog('webterm.xterm.teardown', { terminalId });
+    };
+  }, [terminalId, readOnly, client]);
 
   const failureKind = (acpState === 'FAILED' || acpState === 'CLOSED') ? classifyAcpFailure(acpStatus.reason) : null;
 
@@ -612,6 +663,8 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
 
   // 잠깐의 실패(데몬 재시작 · 네트워크)면 1s→30s 간격으로 다시 붙는다. 토큰 거절은 두드리지 않는다 —
   // 대신 탭으로 돌아오거나(설정에서 토큰을 붙이고 온 경우) 네트워크가 돌아오면 한 번 다시 붙는다.
+  // reconnectNonce is a dependency because a retry can fail before React shows CONNECTING: the state then goes from
+  // failed to failed, and without it no next try would be planned and the terminal stayed black for good.
   useEffect(() => {
     if (failureKind === null) return;
     const retry = (why: string) => {
@@ -634,7 +687,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       if (timer !== undefined) clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [failureKind, terminalId]);
+  }, [failureKind, terminalId, reconnectNonce]);
 
   // A controlled initial prop belongs to this view; only later changes are publications.
   const previousSharedFontSizeRef = useRef(sharedFontSize);
@@ -751,6 +804,11 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       {visibleInputError && (
         <div role="alert" className="shrink-0 rounded bg-red-950/95 px-3 py-2 text-sm text-red-100">
           터미널 입력 전송 실패: {visibleInputError.dropped}바이트가 버려졌습니다. 명령이 일부만 실행됐을 수 있습니다. 입력을 확인하고 다시 입력하세요.
+        </div>
+      )}
+      {newShellIn === terminalId && (
+        <div role="status" className="shrink-0 rounded bg-black/70 px-3 py-1 text-xs text-[#e9e3d4]" data-terminal-new-shell>
+          {t('A new shell started. What the old one showed is above it.')}
         </div>
       )}
       <div ref={ref} className="min-h-0 w-full flex-1" />

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/COREFIX-48043": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A queued work-next falls back promptly when the running walk times out."
+    }
+  }
+}

@@ -23,6 +23,24 @@ const repair = {
   done: (pr: number, cls: string) => `#${pr} is no longer refused for ${cls}`,
 };
 
+test.each(['routed', 'written', 'verified'])('an unplaced %s repair takes over a new head without another row', async status => {
+  const root = conductorTestDir('repair-retarget-');
+  try {
+    const path = join(root, 'ledger.json');
+    const id = 'LAND-REPAIR-42';
+    writeFileSync(path, JSON.stringify({ goals: { [id]: { id, status, repairHead: 'aaaaaaaaaaaa', at: '2026-12-01T00:00:00.000Z',
+      title: 'PR #42 @ aaaaaaaaaaaa — refused land-repair: old', goal: 'old compiled goal', attempts: 1, joiners: ['first'] } } }));
+    const fleet = conductorOverflowFleet({ dir: root, staleMin: 30, policy: {} as never, world: 'ops', version: 'elan', now: () => now, repair });
+    const answer = await fleet.spawn({ target: 'child-harness', owner: 'second', goal: 'PR #42 @ bbbbbbbbbbbb — refused land-repair: new' });
+    expect(answer).toMatchObject({ ok: true, workerId: `${'conductor:' + id}#second` });
+    const goals = JSON.parse(readFileSync(path, 'utf8')).goals;
+    expect(Object.keys(goals)).toEqual([id]);
+    expect(goals[id]).toMatchObject({ status: 'routed', repairHead: 'bbbbbbbbbbbb', at: now.toISOString(),
+      title: 'PR #42 @ bbbbbbbbbbbb — refused land-repair: new', attempts: 1, joiners: ['first', 'second'] });
+    expect(goals[id].goal).toBeUndefined();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('the unit line round-trips: PR ⊕ head prefix ⊕ class', () => {
   const line = landRepairUnitGoal(45578, 'bf8a81db9cd4c89a2cff3ed2f794e6e891d68a65', 'review-must-fix', 'review fail by terra on this head');
   expect(line).toBe('PR #45578 @ bf8a81db9cd4 — refused review-must-fix: review fail by terra on this head');

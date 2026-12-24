@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GATE-LOOK-FILLS-ROOMS": {
+      "expect": "green",
+      "reason": "Reds that cannot be read take at most half of a look, so a look starts gates; ready before draft, closed ones leave the line",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

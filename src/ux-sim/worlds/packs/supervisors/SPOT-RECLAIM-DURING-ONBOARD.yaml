@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SPOT-RECLAIM-DURING-ONBOARD, module: src/ux-sim/sim-world/supervisors/SPOT-RECLAIM-DURING-ONBOARD.ts }

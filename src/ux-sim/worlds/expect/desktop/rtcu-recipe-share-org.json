@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-DESKTOP-RECIPE-SHARE-ORG": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "One member shares a recipe and another imports and replays it; replay drift, integrity and promotion edges are exercised."
+    }
+  }
+}

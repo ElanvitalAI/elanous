@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-POOL-ORGAN-PICK-SCENE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 REVIEW-POOL-ORGAN-PICK-SCENE",
+      "reason": "The real brain-driven tick hides a capped review and refuses an eligible key capped after observation."
+    }
+  }
+}

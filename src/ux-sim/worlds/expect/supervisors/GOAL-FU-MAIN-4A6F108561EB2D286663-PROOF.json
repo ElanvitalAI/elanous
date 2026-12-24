@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-4A6F108561EB2D286663-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Runs the named judgment check with isolated state. Repair removal is unmeasured because the check was already green."
+    }
+  }
+}

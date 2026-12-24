@@ -131,7 +131,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         seedHostCapacity(ledger, spotHost, 8, 64, now);
         seedHostCapacity(ledger, fixedHost, 8, 64, now);
         seedReady(ledger, [spotHost, fixedHost], now);
-        // C3 + C1: spot host (8 cores, 64 GB) without a hand-written hostCaps row gets 4 slots from measured size,
+        // C3 + C1: spot host (8 cores, 64 GB) without a hand-written hostCaps row gets 2 slots of 21 GB from measured size,
         // and the evidence door (reservedHostSettings) reads the same isolated host facts without any injected callback.
         const spotFacts = [makeFact(spotHost, { ncpu: 8, memGb: 64, preemptible: true, now })];
         const spotSettings = resolveGateRemoteSettings({}, {} as NodeJS.ProcessEnv);
@@ -139,26 +139,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           laneHosts: [{ host: spotHost, ncpu: 8, load1: 0.1, capacity: null, active: 0, ok: true, why: '' }],
           settings: spotSettings,
         });
-        assert.equal(spotRoom[0]?.slotCap, 4, `expected spot slotCap 4, got ${JSON.stringify(spotRoom[0])}`);
+        assert.equal(spotRoom[0]?.slotCap, 2, `expected spot slotCap 2, got ${JSON.stringify(spotRoom[0])}`);
         const doorSpotCap = gateRemoteHostCap(reservedHostSettings(spotSettings, spotHost), spotHost);
         assert.equal(doorSpotCap, spotRoom[0]!.slotCap, `expected door cap ${spotRoom[0]!.slotCap}, got ${doorSpotCap}`);
 
-        // C1: explicit hostCaps row (3) caps both desk placement and evidence door at 3 from the same isolated host facts.
-        const fixedSettings = resolveGateRemoteSettings({ hostCaps: { [fixedHost]: 3 } }, {} as NodeJS.ProcessEnv);
+        // C1: explicit hostCaps row (1, below the 2 its memory holds) caps both desk placement and evidence door at 1 from the same isolated host facts.
+        const fixedSettings = resolveGateRemoteSettings({ hostCaps: { [fixedHost]: 1 } }, {} as NodeJS.ProcessEnv);
         const fixedRoom = liveRoom('test-run', now, root, store, {}, {
           laneHosts: [{ host: fixedHost, ncpu: 8, load1: 0.1, capacity: null, active: 0, ok: true, why: '' }],
           settings: fixedSettings,
         });
-        assert.equal(fixedRoom[0]?.slotCap, 3, `expected fixed slotCap 3, got ${JSON.stringify(fixedRoom[0])}`);
+        assert.equal(fixedRoom[0]?.slotCap, 1, `expected fixed slotCap 1, got ${JSON.stringify(fixedRoom[0])}`);
         const doorFixedCap = gateRemoteHostCap(reservedHostSettings(fixedSettings, fixedHost), fixedHost);
         assert.equal(doorFixedCap, fixedRoom[0]!.slotCap, `expected fixed door cap ${fixedRoom[0]!.slotCap}, got ${doorFixedCap}`);
 
-        // C1: queue 6 e4-evidence jobs for the spot host; desk places at most 4 (slotCap).
+        // C1: queue 6 e4-evidence jobs for the spot host; desk places at most 2 (slotCap).
         for (let i = 1; i <= 6; i++) {
           submit(store, kinds, { kind: 'e4-evidence', by: 'JUDGE-BUTLER', params: { cell: `C-${i}`, version: '0.4.25', build: 'sim' } }, now);
         }
         const firstPass = runDeskDispatch(root, now, spotHost, spotFacts, spotSettings);
-        assert.equal(firstPass.launched.length, 4, `expected 4 launched, got ${firstPass.launched.length}: ${JSON.stringify({ spotRoom, room: firstPass.room })}`);
+        assert.equal(firstPass.launched.length, 2, `expected 2 launched, got ${firstPass.launched.length}: ${JSON.stringify({ spotRoom, room: firstPass.room })}`);
 
         // C2: a host that answers busy does NOT burn an infra attempt or poison avoid_hosts.
         const job = store.read(firstPass.launched[0]!.key)!;

@@ -1,5 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { resolveFacts } from '../../../kit/resource-facts/facts.js';
+import { factGet } from '../../../kit/resource-facts/get.js';
+import { foldWorld } from '../../../resource-ledger/world-registry.js';
+import { readResourceLedger } from '../../../resource-ledger/resource-ledger.js';
+import { hqNetworkStatePath } from '../../../kit/resource-facts/availability.js';
 import { spawnTailnetStatus, tailnetStatusBufferLimit } from '../../../kit/tailnet-status.js';
 import { probeHost } from '../../../guardian-agent/hosts.js';
 import { hqNetworkDegraded, interpretTailnetStatus, readTailnetStatus, tailnetPresence } from '../../../kit/resource-facts/availability.js';
@@ -11,17 +17,50 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-GUARDIAN-TAILNET-STATUS-ENOBUFS-HOLD-PROOF',
   title: 'Large tailnet snapshots keep the guardian pulse running through local probe errors',
   async run(ctx) {
+    // The runner's TMPDIR may live under the operational ~/.elanous root, where the test ledger guard rightly refuses writes.
+    const scratch = mkdtempSync('/tmp/sim-tailnet-proof-');
+    try {
     const errors: Record<string, unknown>[] = [];
-    const world = netBlipWorld(ctx.universeRoot, (event, data) => {
+    const world = netBlipWorld(scratch, (event, data) => {
       ctx.recorder.event(event, data);
       if (event === 'hq-network-probe-error') errors.push(data);
     });
     const cli = (source: string, timeout?: number) =>
       spawnTailnetStatus({ binary: process.execPath, args: ['-e', source], timeout });
+    // Each contract row has an isolated incident and independently drives the shipped status and pulse paths.
+    for (const row of ['C1', 'E1', 'U1'] as const) {
+      const root = join(scratch, row);
+      const incident = netBlipWorld(root);
+      incident.pulse(0, TEST_POOL);
+      const result = cli(`const a=JSON.stringify({BackendState:'Running',Peer:{minih:{HostName:'minih',Online:true}},padding:''});process.stdout.write(a.slice(0,-2)+'x'.repeat(1050834-Buffer.byteLength(a))+a.slice(-2))`);
+      const selfFailure = checkHqNetwork('https://github.com', interpretTailnetStatus(result).probeError, () => ({ status: 0 }));
+      if (result.bytes !== 1_050_834 || selfFailure !== null) {
+        const message = `${row}: expected 1050834 bytes and selfFailure null, observed ${result.bytes} bytes and selfFailure ${typeof selfFailure === 'object' && selfFailure !== null ? selfFailure.reason : String(selfFailure)}`;
+        return { ok: false, reason: message, diff: message };
+      }
+      incident.pulse(1, [], null, { hosts: [...TEST_POOL, 'minih'], checkHq: () => selfFailure });
+      let since: unknown;
+      try { since = JSON.parse(readFileSync(hqNetworkStatePath(root), 'utf8')).since; }
+      catch (error) { const message = `${row}: expected hq-network since null, observed unreadable state ${String(error)}`; return { ok: false, reason: message, diff: message }; }
+      if (since !== null || hqNetworkDegraded(root)) {
+        const message = `${row}: expected hq-network since null and hold false, observed since ${JSON.stringify(since)} and hold ${hqNetworkDegraded(root)}`;
+        return { ok: false, reason: message, diff: message };
+      }
+      const now = new Date('2026-12-07T05:16:00Z');
+      const actors = foldWorld(readResourceLedger(join(root, 'events.jsonl')), now).actors;
+      const policy = { hosts: Object.fromEntries([...TEST_POOL, 'minih'].map(host => [host, { roles: ['gate' as const] }])) };
+      const facts = resolveFacts({ actors, policy, now });
+      const pool = factGet(facts, 'hosts.pregate', incident.probe) as string[];
+      if (!pool.includes('minih')) {
+        const message = `${row}: expected minih pregate eligible, observed ${JSON.stringify(pool)}`;
+        return { ok: false, reason: message, diff: message };
+      }
+      ctx.recorder.event('row-incident-proof', { row, bytes: result.bytes, selfFailure, since, pool });
+    }
     const large = cli(`console.log(JSON.stringify({BackendState:'Running',Peer:{p:{HostName:'x'.repeat(1100000),Online:true}}}))`);
     const malformed = cli("process.stdout.write('{')");
     const hung = cli('setInterval(() => {}, 1000)', 100);
-    const missing = spawnTailnetStatus({ binary: join(ctx.universeRoot, 'missing-cli') });
+    const missing = spawnTailnetStatus({ binary: join(scratch, 'missing-cli') });
     const overflow = cli(`process.stdout.write(Buffer.alloc(${tailnetStatusBufferLimit() + 1}, 120))`);
     const observed = {
       code: (overflow.error as NodeJS.ErrnoException | undefined)?.code,
@@ -37,7 +76,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         checkHq: url => checkHqNetwork(url, interpretTailnetStatus(result).probeError, () => ({ status: http })),
       });
     };
-    const held = () => hqNetworkDegraded(ctx.universeRoot);
+    const held = () => hqNetworkDegraded(scratch);
     const disk = () => world.facts().hosts.find(h => h.host === TEST_POOL[0])?.diskFreeMb;
     const snapshot = () => JSON.stringify({ held: held(), disk: disk(), events: world.events, bytes: large.bytes });
     pulse(0, large);
@@ -87,5 +126,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     return !held() && disk() === 50_010 && errors.at(-1)?.reason === 'ENOBUFS'
       ? { ok: true } : { ok: false, reason: 'Transient SSH failures froze healthy worker facts after overflow', diff: snapshot() };
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
   },
 }];

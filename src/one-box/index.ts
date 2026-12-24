@@ -1,0 +1,109 @@
+/**
+ * One list, many surfaces. Add a source by implementing OneBoxSource.rows(query, max)
+ * with local matching and stable order, then register it in browserSources (native data)
+ * or the caller's source snapshot. The ranker and renderers do not need a kind branch.
+ * Rows carry plain-data actions; each host dispatches a picked action through its existing
+ * navigation or approval door. Keep I/O and drawing out of this directory.
+ */
+import { addressSuggestions, bareUrl, type SuggestSource } from './sites';
+import { commandItems, filterCommands, type CommandItem } from './commands';
+export { nextAttention, paletteKeyLabel } from './commands';
+
+export type OneBoxKind = 'site' | 'tab' | 'command' | 'project' | 'decision' | 'recipe';
+export type OneBoxAction =
+  | { type: 'navigate'; url: string }
+  | { type: 'route'; href: string; arrival?: boolean }
+  | { type: 'tab'; id: string }
+  | { type: 'command'; id: string }
+  | { type: 'recipe'; id: string }
+  | { type: 'ask'; text: string };
+export interface OneBoxRow {
+  readonly id: string;
+  readonly kind: OneBoxKind;
+  readonly title: string;
+  readonly detail: string;
+  readonly action: OneBoxAction;
+  readonly keywords?: readonly string[];
+  readonly icon?: string;
+}
+/** A source owns matching and its stable order. The aggregator never switches on kind. */
+export interface OneBoxSource { rows(query: string, max: number): readonly OneBoxRow[] }
+/** Rows whose words begin with what was typed: «com» does not bring every command. */
+export function sourceRows(rows: readonly OneBoxRow[]): OneBoxSource {
+  return { rows: query => {
+    const q = query.trim().toLocaleLowerCase();
+    return rows.filter(row => [row.title, ...(row.keywords ?? [])].some(text => ` ${text.toLocaleLowerCase()}`.includes(` ${q}`)));
+  } };
+}
+/** Open tabs match like sites do: anywhere in the title or the address without its scheme. */
+export function tabSource(tabs: BrowserSources['tabs']): OneBoxSource {
+  return { rows: query => {
+    const words = query.trim().toLocaleLowerCase().split(/\s+/);
+    return tabs.filter(tab => words.every(word => `${bareUrl(tab.url)} ${tab.title}`.toLocaleLowerCase().includes(word)))
+      .map(tab => ({ id: `tab:${tab.id}`, kind: 'tab', title: tab.title, detail: tab.url, action: { type: 'tab', id: tab.id } }));
+  } };
+}
+export function siteSource(history: readonly SuggestSource[], bookmarks: readonly SuggestSource[]): OneBoxSource {
+  return { rows: (query, max) => addressSuggestions(query, history, bookmarks, max).map(row => ({
+    id: `site:${row.url}`, kind: 'site', title: row.title, detail: row.url,
+    action: { type: 'navigate', url: row.url }, icon: row.kind === 'bookmark' ? '★' : '↻',
+  })) };
+}
+export function paletteSource(
+  menu: Parameters<typeof commandItems>[0], projects: Parameters<typeof commandItems>[1],
+  decisions: Parameters<typeof commandItems>[2], utilities: readonly CommandItem[] = [],
+): OneBoxSource {
+  const items = [...commandItems(menu, projects, decisions), ...utilities];
+  return { rows: query => filterCommands(items, query).map(item => ({
+    id: `${item.kind}:${item.href}`, kind: item.kind === 'project' || item.kind === 'decision' ? item.kind : 'command',
+    title: item.label, detail: item.shortcut ?? item.kind,
+    action: { type: 'route', href: item.href, arrival: item.kind === 'project' || item.kind === 'decision' },
+  })) };
+}
+/** No I/O, clocks, logging, platform APIs, or hidden registry. Caller snapshots are the entire input. */
+export function oneBox(query: string, sources: readonly OneBoxSource[], max: number, askLabel = 'Ask AI'): OneBoxRow[] {
+  if (max <= 0) return [];
+  max = Math.floor(max);
+  if (!Number.isFinite(max) || max <= 0) return [];
+  const seen = new Set<string>();
+  const found = sources.map(source => source.rows(query, max).filter(row => !seen.has(row.id) && seen.add(row.id)));
+  const ask: OneBoxRow[] = query.trim() ? [{ id: 'ask', kind: 'command', title: `${askLabel}: ${query}`, detail: '', action: { type: 'ask', text: query } }] : [];
+  const room = max - ask.length;
+  // The first source (sites, as before) leads, but a long history leaves up to half of the rows to tabs, commands and recipes.
+  const others = Math.min(Math.floor(room / 2), found.slice(1).reduce((sum, rows) => sum + rows.length, 0));
+  const lead = (found[0] ?? []).slice(0, room - others);
+  return [...lead, ...found.slice(1).flat().slice(0, room - lead.length), ...ask];
+}
+export function composingEnter(event: { key: string; isComposing?: boolean; keyCode?: number }): boolean {
+  return event.key === 'Enter' && (event.isComposing === true || event.keyCode === 229);
+}
+
+export interface BrowserSources {
+  readonly history: readonly SuggestSource[];
+  readonly bookmarks: readonly SuggestSource[];
+  readonly tabs: readonly { id: string; title: string; url: string }[];
+  readonly commands: readonly { id: string; title: string; detail: string; keywords?: readonly string[] }[];
+  readonly recipes: readonly { id: string; title: string }[];
+}
+/** Added sources belong here once; both surfaces consume this adapter. */
+export function browserSources(snapshot: BrowserSources): OneBoxSource[] {
+  return [siteSource(snapshot.history, snapshot.bookmarks), tabSource(snapshot.tabs), sourceRows([
+    ...snapshot.commands.map(command => ({ id: `command:${command.id}`, kind: 'command' as const, title: command.title, detail: command.detail, keywords: command.keywords, action: { type: 'command' as const, id: command.id } })),
+    ...snapshot.recipes.map(recipe => ({ id: `recipe:${recipe.id}`, kind: 'recipe' as const, title: recipe.title, detail: '', action: { type: 'recipe' as const, id: recipe.id } })),
+  ])];
+}
+
+/** Decision cycling belongs to the same part as palette matching. */
+export function nextAttentionRow(items: readonly OneBoxRow[], current: string): OneBoxRow | null {
+  const decisions = items.filter(row => row.kind === 'decision');
+  const index = decisions.findIndex(row => row.action.type === 'route' && row.action.href === current);
+  return decisions[(index + 1) % decisions.length] ?? null;
+}
+export function readOneBoxAction(value: unknown): OneBoxAction | null {
+  if (!value || typeof value !== 'object') return null;
+  const action = value as Record<string, unknown>;
+  if (action.type === 'navigate' && typeof action.url === 'string' && /^https?:\/\//i.test(action.url)) return { type: 'navigate', url: action.url };
+  if ((action.type === 'tab' || action.type === 'command' || action.type === 'recipe') && typeof action.id === 'string' && action.id.length > 0) return { type: action.type, id: action.id };
+  if (action.type === 'ask' && typeof action.text === 'string') return { type: 'ask', text: action.text };
+  return null;
+}

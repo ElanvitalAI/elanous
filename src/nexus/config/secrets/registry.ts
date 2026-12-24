@@ -1,3 +1,4 @@
+import { assertNotMyInfoId } from '../../../browser-shared/my-info-policy.js';
 // NEXUS · SecretBackend registry (Phase N-3.5 PR σ)
 //
 // Singleton mapping `SecretBackendId → SecretBackend` plus a "current"
@@ -19,6 +20,8 @@ const rawMutations = new WeakMap<object, { set: (id: string, value: string) => P
 function guardBackend(backend: SecretBackend): SecretBackend {
   if (guardedBackendObjects.has(backend)) return backend;
   const mutable = backend as SecretBackend;
+  const get = backend.get.bind(backend);
+  mutable.get = async (id) => { assertNotMyInfoId(id); return get(id); };
   const set = backend.set.bind(backend);
   const remove = backend.delete.bind(backend);
   rawMutations.set(backend, { set, delete: remove });
@@ -28,6 +31,7 @@ function guardBackend(backend: SecretBackend): SecretBackend {
     return set(id, value);
   };
   mutable.delete = async (id) => {
+    assertNotMyInfoId(id);
     if (id.startsWith('cred:')) throw new Error('ELANOUS_CREDENTIAL_SLOT_WRITER_REQUIRED');
     if (!id.startsWith('app/')) return remove(id);
     const deleteLegacy = async (assertHeld: () => void): Promise<boolean> => {

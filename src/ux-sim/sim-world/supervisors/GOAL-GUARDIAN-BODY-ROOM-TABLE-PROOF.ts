@@ -7,13 +7,19 @@ import { loadFleetConductorPolicy, nodePlace, type ConductorDeps, type Conductor
 import { bodyRoomLine, bodyRoomTable, bodyTotals, recordBodyRooms } from '../../../kit/fleet-conductor/body-room.js';
 import { readWorldActors, resolveFacts } from '../../../kit/resource-facts/facts.js';
 import { recordWorldEventsWith } from '../../../resource-ledger/resource-ledger.js';
+import { createFleetAuditBody, type FleetAuditDeps } from '../../../loop-agent/v3/fleet-audit-kind.js';
+import { readGraphBody, GRAPH_BODY_TICK } from '../../../loop-agent/v3/graph-body.js';
+import { fileAgentMemory } from '../../../loop-agent/memory.js';
+import { tickAgent } from '../../../loop-agent/runtime.js';
+import { readFleetReading, type FleetMember } from '../../../kit/fleet-audit/index.js';
+import { seedAgent } from './fleet-audit.js';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
 import type { SimWorldScenario } from '../types.js';
 
 export type Edge = 'shut' | 'open' | 'old' | 'unmeasured';
 /** 12-22: no subagent could start anywhere (a workstation out of memory · fixed servers without a data disk) and GUARDIAN, which read
  *  room by check lane only, said nothing. `enabled` false = that GUARDIAN. */
-export function bodyRoomScene(root: string, edge: Edge, enabled = true) {
+export async function bodyRoomScene(root: string, edge: Edge, enabled = true) {
   const now = new Date(), at = now.toISOString();
   const passed = ['base', 'work_tree', 'eln_version', 'git_identity', 'codex', 'codex_mirror', 'gh', 'gh_auth', 'mission_launch', 'impl_role',
     'worker_identity', 'root_disk', 'root_scratch', 'data_disk', 'repo_fresh', 'relay_status', 'brain_login', 'pty_spawn', 'unheld', 'tailnet_name'];
@@ -55,6 +61,26 @@ export function bodyRoomScene(root: string, edge: Edge, enabled = true) {
     assert.match(why, /overloaded/, 'the second reason of the fixed server is named too: opening the disk rule alone would open nothing');
     assert.match(bodyRoomTable(seen, readAt, 15), /missing data_disk/);   // not-policy: scene bound
     assert.match(line, /subagent 0 \(/);
+    const auditRoot = join(root, 'audit');
+    const card = readGraphBody('supervisor-auditor-agent').card;
+    const members: FleetMember[] = [{ id: 'watch-worker', l0: 'TC', trigger: null, cadenceMin: 15 }];
+    seedAgent(auditRoot, { id: 'watch-worker', l0: 'TC', tickAgoMin: 1, kpiOk: false, breachAgoMin: 150, lessons: 1,
+      journal: [{ status: 'refused', what: 'body-room: 0', agoMin: 5 }] }, +now);
+    const posted: Array<{ key: string; body: string }> = [];
+    const auditDeps: FleetAuditDeps = {
+      members: () => members, reading: (m, n, w) => readFleetReading(auditRoot, m, n, w),
+      refire: () => ({ ok: true, line: 'queued' }), bus: () => 'posted', notify: () => true,
+      bodyRoom: () => line,
+      post: (key, _to, body) => { posted.push({ key, body }); return posted.length; },
+    };
+    const body = createFleetAuditBody({ stateRoot: auditRoot, card }, auditDeps);
+    await tickAgent(card, body, { memory: fileAgentMemory(auditRoot, card.id, card.supervisor),
+      post: (k, _to, b) => { posted.push({ key: k, body: b }); return posted.length; }, beat: () => {} },
+      now, { graph: GRAPH_BODY_TICK, policies: card.policies });
+    const summary = posted.find(m => m.key.startsWith('fleet-audit:summary:'))?.body ?? '';
+    assert.ok(summary.includes(line), `hourly summary must keep body-room line:\n${summary}`);
+    assert.match(summary, /\n원장: /, `hourly summary must keep ledger path even with watch-only + bodyRoom:\n${summary}`);
+    assert.ok(summary.split('\n').length <= Number(card.policies?.summary_lines_max ?? 6), `hourly summary must fit summary_lines_max:\n${summary}`);
   }
   if (edge === 'open') {
     const open = seen.find(f => f.host === spot.host)!.bodyRoom!.bodies;
@@ -70,5 +96,5 @@ export function bodyRoomScene(root: string, edge: Edge, enabled = true) {
 export const simWorldScenarios: readonly SimWorldScenario[] = (['shut', 'open', 'old', 'unmeasured'] as const).map(edge => ({
   id: edge === 'shut' ? 'GOAL-GUARDIAN-BODY-ROOM-TABLE-PROOF' : `GUARDIAN-BODY-ROOM-${edge.toUpperCase()}`,
   title: `Room by body on every host: ${edge}`,
-  async run(ctx) { bodyRoomScene(ctx.universeRoot, edge); return { ok: true }; },
+  async run(ctx) { await bodyRoomScene(ctx.universeRoot, edge); return { ok: true }; },
 }));

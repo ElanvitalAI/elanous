@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WORK-FOLDER-ENDS-WITH-ITS-WORK": {
+      "expect": "green",
+      "greenSince": "2026-12-24 WORK-FOLDER-ENDS-WITH-ITS-WORK",
+      "reason": "A clean idle job folder goes only after GitHub has its commit; unsaved work, unpushed commits, ignored secrets and active processes stay."
+    }
+  }
+}

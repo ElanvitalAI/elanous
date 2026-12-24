@@ -1,0 +1,13 @@
+schema: 1
+world: land
+scenarios:
+  - id: DESK-GREEN-LANDS-ALONE
+    module: src/ux-sim/sim-world/land/desk-green-lands-alone.ts
+  - id: ONLY-ITS-OWN-ARE-MEASURED
+    module: src/ux-sim/sim-world/land/desk-green-lands-alone.ts
+  - id: TRAIN-MAIN-MOVED-ELSEWHERE
+    module: src/ux-sim/sim-world/land/desk-green-lands-alone.ts
+  - id: LOOKS-AT-ITS-OWN
+    module: src/ux-sim/sim-world/land/desk-green-lands-alone.ts
+  - id: HOLD-LIFTED-WAKES
+    module: src/ux-sim/sim-world/land/desk-green-lands-alone.ts

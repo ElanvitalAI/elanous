@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49490": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Compare folds across a beat-only sweep and a subsequent departure."
+    }
+  }
+}

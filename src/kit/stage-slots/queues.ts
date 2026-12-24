@@ -17,6 +17,7 @@ export function queueSignals(root: string, now: number, policy: StageSlotsPolicy
   const read = (name: string) => JSON.parse(readFileSync(join(agents, name), 'utf8'));
   const judge = judgeEvidenceDemand(root, now);
   let fleetRunning = 0;
+  /** jobs of the desk that hold a place now, by kind */ const deskRunning = new Map<string, number>();
   try {
     const ledger = read('fleet-conductor/ledger.json');
     const goals = Object.values<Item>(ledger.goals ?? {});
@@ -27,8 +28,11 @@ export function queueSignals(root: string, now: number, policy: StageSlotsPolicy
   } catch { /* no fleet sample */ }
   try {
     const desk = fileDeskStore(deskRoot(root));
-    if (existsSync(join(desk.root, 'jobs')))
-      sources.set('desk', desk.open().filter(j => j.status === 'queued' && !j.cancellation).map(j => ({ kind: j.kind, queuedAt: j.queuedAt })));
+    if (existsSync(join(desk.root, 'jobs'))) {
+      const open = desk.open();
+      sources.set('desk', open.filter(j => j.status === 'queued' && !j.cancellation).map(j => ({ kind: j.kind, queuedAt: j.queuedAt })));
+      for (const j of open) if (j.status === 'running') deskRunning.set(j.kind, (deskRunning.get(j.kind) ?? 0) + 1);
+    }
   } catch { /* no desk sample */ }
   try {
     const kinds = loadRailPolicy().policy?.installKinds;
@@ -51,7 +55,8 @@ export function queueSignals(root: string, now: number, policy: StageSlotsPolicy
       return typeof since === 'string' ? queueAgeMinutes(now, since) : [];
     });
     return [{ stage, at: new Date(at).toISOString(), source: d.queue, waiting: waitMinutes.length,
-      ...(stage === 'fleet-impl' ? { running: fleetRunning } : {}),
+      // A place in use is a place needed: with the waiting jobs alone, twelve more places taken from a line of 28 made the line shorter and so the cap lower (28 → 26, 12-24).
+      ...(stage === 'fleet-impl' ? { running: fleetRunning } : d.queue === 'desk' ? { running: d.jobKind === '*' ? [...deskRunning.values()].reduce((a, b) => a + b, 0) : deskRunning.get(d.jobKind) ?? 0 } : {}),
       waitMinutes, cap: previousStage(prev, stage).cap ?? p.start, done: 0 }];
   });
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COEVO-GROWTH-PATH-FIGMA": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial evidence: one-run trace and rehearsal safety gates; Figma frame is not measured."
+    }
+  }
+}

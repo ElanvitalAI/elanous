@@ -7,7 +7,7 @@ import * as debugModule from '../../debug/log.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateIndexKeyPair, signIndex } from '../../market/signed-index.js';
-import { handlePluginsGet, handlePluginsIndexGet, handlePluginsInstall, handlePluginsMarketRefresh, handlePluginsRemove, handlePluginWizardList, handlePluginWizardSave, readMarketIndex, safeDetail } from './plugins-market.js';
+import { handleStudiosGet, handlePluginsGet, handlePluginsIndexGet, handlePluginsInstall, handlePluginsMarketRefresh, handlePluginsRemove, handlePluginWizardList, handlePluginWizardSave, readMarketIndex, safeDetail } from './plugins-market.js';
 import { createNexusState } from '../state/state.js';
 import { TabRegistry } from '../state/tab-registry.js';
 import { NexusEventBus } from './event-bus.js';
@@ -251,4 +251,27 @@ test('safeDetail hides home paths, keeps one line, caps length', () => {
   expect(safeDetail(new Error('artifact unavailable: /Users/someone/.elanous/markets/elanous/x.tgz\nmore'))).toBe('artifact unavailable: ~/.elanous/markets/elanous/x.tgz more');
   expect(safeDetail(new Error('x'.repeat(500)))?.length).toBe(200);
   expect(safeDetail(undefined)).toBeUndefined();
+});
+
+test('studio discovery reads builtin and user declarations, with user precedence, and rejects corrupt ledger', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'studio-api-'));
+  try {
+    const builtin = join(base, 'builtin'); const user = join(base, 'user');
+    const make = (parent: string, id: string, label: string) => {
+      const dir = join(parent, id); mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id, studio: { id, name: { en: label }, packs: [],
+        look: { theme: 'basic', icon: 'basic' }, home: 'chat', menu: [], elans: [], weaves: [], access: { mode: 'free' } } }));
+    };
+    make(builtin, 'example-studio', 'Built in');
+    make(user, 'example-studio', 'User override');
+    make(builtin, 'another-studio', 'Another');
+    const response = await handleStudiosGet(owner('/v1/studios'), auth, base, [builtin, user]);
+    expect(response.status).toBe(200);
+    const body = await response.json() as { studios: Array<{ id: string; name: { en: string } }> };
+    expect(body.studios.map(row => [row.id, row.name.en])).toEqual([['basic', 'Basic'], ['example-studio', 'User override'], ['another-studio', 'Another']]);
+    expect((await handleStudiosGet(owner('/v1/studios', 'wrong'), auth, base, [builtin])).status).toBe(401);
+    mkdirSync(join(base, 'plugins'), { recursive: true });
+    writeFileSync(join(base, 'plugins', 'installed.json'), '{broken');
+    expect((await handleStudiosGet(owner('/v1/studios'), auth, base, [builtin])).status).toBe(500);
+  } finally { rmSync(base, { recursive: true, force: true }); }
 });

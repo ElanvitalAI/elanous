@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: RELAY-CUT-ANSWER-WAITS
+    module: src/ux-sim/sim-world/fleet/relay-cut-answer-waits.ts

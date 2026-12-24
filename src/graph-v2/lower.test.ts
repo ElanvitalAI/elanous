@@ -11,6 +11,78 @@ import {
   type PinnedGraphVocabSnapshot,
 } from './lower.js';
 
+test('unknown node word is refused with its path and nearest known word', () => {
+  const result = lowerGraphV2(`apiVersion: elanous.dev/graph/v2
+graph: { id: unknown-word, version: 1.0.0, layer: flow, purpose: test }
+entry: start
+nodes:
+  - id: start
+    type: gate
+    recip: handler:test
+edges:
+  - { from: start, on: outcome, map: { done: done } }
+terminal: [done]
+`);
+  expect(result.errors.some(issue => issue.path.includes('recip') && issue.message.includes('recipe'))).toBe(true);
+});
+
+test('unsupported executable node words are not silently stored as notes', () => {
+  for (const word of ['action', 'auto']) {
+    const source = `apiVersion: elanous.dev/graph/v2\ngraph: { id: lost-word, version: 1.0.0, layer: flow, purpose: test }\nentry: start\nnodes: [{ id: start, type: gate, ${word}: execute }]\nedges: [{ from: start, to: done }]\nterminal: [done]\n`;
+    expect(lowerGraphV2(source).errors.some(issue => issue.path.endsWith(`/${word}`) && issue.message.includes('not carried yet'))).toBe(true);
+  }
+});
+
+test('execute action and auto reach the lowered input without overriding with', () => {
+  const source = `apiVersion: elanous.dev/graph/v2\ngraph: { id: execute-action, version: 1.0.0, layer: flow, purpose: test }\nentry: start\nnodes: [{ id: start, type: execute, action: land, auto: true }]\nedges: [{ from: start, on: outcome, map: { done: done, rework: done, needs-human: done, failed: done } }]\nterminal: [done]\n`;
+  const result = lowerGraphV2(source, { trustedRecipes: true });
+  expect(result.errors).toEqual([]);
+  expect(result.template?.nodes[0]?.input).toMatchObject({ action: 'land', auto: true });
+  expect(lowerGraphV2(source.replace('auto: true', 'auto: true, with: { action: order }'), { trustedRecipes: true }).errors.some(issue => issue.path.endsWith('/action'))).toBe(true);
+  // Anyone else writes them in `with`; a graph that was saved with them runs as before: they do nothing, and it says so.
+  for (const options of [{}, { warnUnknownWords: true }]) {
+    const saved = lowerGraphV2(source, options);
+    expect(saved.errors).toEqual([]);
+    expect(saved.warnings.filter(issue => /\/(action|auto)$/.test(issue.path) && issue.message.includes('write it in with.')).length).toBe(2);
+    expect(saved.template?.nodes[0]?.input).not.toHaveProperty('action');
+  }
+});
+
+test('unsupported input is not silently accepted as a working node input', () => {
+  const source = `apiVersion: elanous.dev/graph/v2
+ graph: { id: input-word, version: 1.0.0, layer: flow, purpose: test }
+ entry: start
+ nodes:
+   - { id: start, type: gate, input: { secret: lost } }
+ edges:
+   - { from: start, to: done }
+ terminal: [done]
+`.replace(/^ /gm, '');
+  expect(lowerGraphV2(source).errors.some(issue => issue.path.endsWith('/input') && issue.message.includes('not carried yet'))).toBe(true);
+  expect(lowerGraphV2(source, { warnUnknownWords: true }).warnings.some(issue => issue.path.endsWith('/input') && issue.message.includes('word ignored'))).toBe(true);
+  expect(lowerGraphV2(source, { sourceNamespace: 'foreign' }).errors).toEqual([]);
+});
+
+test('recipe trust and old saved word compatibility are independent', () => {
+  const source = `apiVersion: elanous.dev/graph/v2
+ graph: { id: trust, version: 1.0.0, layer: flow, purpose: test }
+ entry: start
+ nodes:
+   - { id: start, type: gate, recipe: 'handler:test', mystery: true }
+ edges:
+   - { from: start, to: done }
+ terminal: [done]
+`.replace(/^ /gm, '');
+  const untrusted = lowerGraphV2(source, { warnUnknownWords: true });
+  expect(untrusted.warnings.some(issue => issue.path.endsWith('/mystery') && issue.message.includes('word ignored'))).toBe(true);
+  expect(untrusted.errors.some(issue => issue.path.endsWith('/recipe') && issue.message.includes('only allowed'))).toBe(true);
+  const trusted = lowerGraphV2(source.replace(', mystery: true', ''), { trustedRecipes: true });
+  expect(trusted.errors).toEqual([]);
+  expect(trusted.template?.nodes.find(node => node.nodeId === 'start')?.recipe).toBe('handler:test');
+  expect(lowerGraphV2(source.replace('handler:test', 'approval:test').replace(', mystery: true', ''), { trustedRecipes: true }).errors).toEqual([]);
+  expect(lowerGraphV2(source.replace('handler:test', 'approval:test')).errors.some(issue => issue.message.includes('only allowed'))).toBe(true);
+});
+
 const dirs: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });

@@ -1,0 +1,29 @@
+version: 1
+min_print_dpi: 10
+panel_offset_m: 0.002
+picker:
+  layout: 'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin:8px 0'
+  button: 'padding:4px 1px;min-width:0;font-size:10px;display:grid;justify-items:center;gap:2px'
+  icon: 'display:block;width:25px;height:20px;border:2px solid #bbc3d0;border-radius:2px'
+forms:
+  row: { open: [front], walls: [back, left, right], surfaces: [back, left, right, fascia, counter, floor], sample: [3, 3] }
+  corner: { open: [front, right], walls: [back, left], surfaces: [back, left, fascia, counter, floor], sample: [3, 3] }
+  end: { open: [front, left, right], walls: [back], surfaces: [back, fascia, counter, floor], sample: [6, 3] }
+  island: { open: [front, back, left, right], walls: [], surfaces: [counter, floor, central-front, central-back, sign], sample: [9, 6] }
+island:
+  camera_clearance_m: 0.15
+  prop_x_ratio: -0.33
+  prop_z_ratio: -0.33
+  central_width_ratio: 0.3
+  central_depth_ratio: 0.15
+  central_height_ratio: 0.8
+  sign_width_ratio: 0.35
+  sign_height_m: 0.5
+  sign_thickness_m: 0.08
+  sign_above_m: 0.7
+  meeting_min_side_m: 5
+  meeting_width_m: 1.2
+  meeting_depth_m: 1.2
+  meeting_height_m: 0.7
+  tower_width_m: 0.12
+  tower_height_extra_m: 0.9

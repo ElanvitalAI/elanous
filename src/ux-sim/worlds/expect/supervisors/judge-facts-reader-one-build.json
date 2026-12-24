@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-FACTS-READER-ONE-BUILD": {
+      "expect": "green",
+      "reason": "A reader stops at an install, its successor finishes the facts, and older caches do not erase newer rows.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

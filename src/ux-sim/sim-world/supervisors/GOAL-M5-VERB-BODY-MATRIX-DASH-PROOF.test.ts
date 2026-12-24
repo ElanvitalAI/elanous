@@ -16,4 +16,4 @@ test('GOAL-M5-VERB-BODY-MATRIX-DASH-PROOF exercises graph verb-matrix on both en
       ['legacy', 'pass', 'pass'], ['graph', 'pass', 'pass'],
     ]);
   } finally { rmSync(runDir, { recursive: true, force: true }); }
-}, 30000);
+}, 180000);

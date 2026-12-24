@@ -139,6 +139,8 @@ worktrees:
   count_max: 120
   min_age_h: 6                    # DIRECTOR 12-22: 3 → 6 (first runs that really remove) · merged ⊕ clean ⊕ no process = the work is over · 12-09 dry run: 160 of 259 trees were < 24 h old (24 h reclaimed 2)
   max_per_run: 20                 # DIRECTOR 12-22: 40 → 20
+  load1_max: 70                   # DIRECTOR 12-24: at this one-minute load the pass waits for the next one (read again before each removal)
+  max_run_sec: 240                # 12-24: a pass took 539 s of the act's 600 s; past 600 it is killed and leaves no row. The next pass goes on where this one stopped
   keep_prefixes: ['{hq}/seats/OP', '{hq}/seats/OPC', '{hq}/seats/MK', '{hq}/seats/TC', '{hq}/seats/UX']
 # LAUNCH-ON-LIVE-SUPPLY (P0 · 주인 수호자 · body half — the brain half is CAPSULE-CHILD-BRAIN-LEASE): `eln loop guardian body-receipt --host
 # <h> --purpose <p>` → receipt (live · lane health · lease not stopped · load · spot fully onboarded · a worktree slot) or refusal

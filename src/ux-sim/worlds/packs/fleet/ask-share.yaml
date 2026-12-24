@@ -1,0 +1,17 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ASKS-KEEP-TO-SHARE-ROSTER-WAITS
+    module: src/ux-sim/sim-world/fleet/ask-share.ts
+  - id: ASKS-KEEP-TO-SHARE-NOBODY-ELSE
+    module: src/ux-sim/sim-world/fleet/ask-share.ts
+  - id: ASKS-KEEP-TO-SHARE-ROOM-LEFT
+    module: src/ux-sim/sim-world/fleet/ask-share.ts
+  - id: ASKS-KEEP-TO-SHARE-ROSTER-CANNOT-RUN
+    module: src/ux-sim/sim-world/fleet/ask-share.ts
+  - id: ASKS-KEEP-TO-SHARE-FIRST-GOES
+    module: src/ux-sim/sim-world/fleet/ask-share.ts
+  - id: ASKS-KEEP-TO-SHARE-OVER-NOW
+    module: src/ux-sim/sim-world/fleet/ask-share.ts
+  - id: ASKS-KEEP-TO-SHARE-CEO-NAMED
+    module: src/ux-sim/sim-world/fleet/ask-share.ts

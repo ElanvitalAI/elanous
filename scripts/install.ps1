@@ -59,6 +59,7 @@ $script:prefixInstallJsonPath = $null
 $script:prefixInstallJsonExistedBefore = $false
 $script:prefixInstallJsonContentBefore = $null
 $script:prefixInstallJsonModified = $false
+$script:lastWords = $null
 
 function Write-LockStep([string] $Step, [string] $Status, [string] $Target) {
   [Console]::Out.WriteLine("WIN-LOCK-STEP: $Step $Status $Target")
@@ -518,7 +519,20 @@ function Confirm-Installation {
   if ($env:ELANOUS_INSTALL_TEST_FAIL_PROMPT -eq '1') { Fail 'unexpected confirmation prompt' 1 }
 }
 if (-not $Yes) { Confirm-Installation }
-$installLang = if ($env:ELANOUS_INSTALL_LANG) { $env:ELANOUS_INSTALL_LANG } else { [Globalization.CultureInfo]::CurrentUICulture.Name }
+# Windows PowerShell 5.1 answers en-US on a UTF-8 console (code page 65001), and that is what bun gives it: a Korean PC read English
+# (12-24 Azure PC). The language the person chose for Windows is in the registry.
+function Get-ShownLanguage {
+  $culture = [Globalization.CultureInfo]::CurrentUICulture.Name
+  if ($env:OS -ne 'Windows_NT' -or $culture -notmatch '^en') { return $culture }
+  foreach ($from in @(@('HKCU:\Control Panel\Desktop', 'PreferredUILanguages'), @('HKCU:\Control Panel\International\User Profile', 'Languages'))) {
+    try {
+      $name = @((Get-ItemProperty -LiteralPath $from[0] -Name $from[1] -ErrorAction Stop).($from[1]))[0]
+      if ($name) { return [string]$name }
+    } catch { } # not set: ask the next place
+  }
+  return $culture
+}
+$installLang = if ($env:ELANOUS_INSTALL_LANG) { $env:ELANOUS_INSTALL_LANG } else { Get-ShownLanguage }
 $installLang = if ($installLang -match '^ko(?:-|$)') { 'ko' } else { 'en' }
 
 # WIN-ARM64-VM-TRIAL (0.2.40): Windows on ARM reports ARM64 via PROCESSOR_ARCHITECTURE (ARM64-native
@@ -846,6 +860,7 @@ $versionSuffix = ''
   # The desktop app may hand over a cache it fetched and verified itself (DOCTOR-REMEDY-CATALOG: signed manifest + sha256 from a
   # mirror or a repair kit file) through ELANOUS_DEPS_CACHE_ARCHIVE; a cache next to -Source (a build that bundles it) also counts.
   $bundledDepsCache = $null
+  $bundledForThisPackage = $false
   $depsCacheArchive = $null
   if ($env:ELANOUS_DEPS_CACHE_ARCHIVE -and (Test-Path -LiteralPath $env:ELANOUS_DEPS_CACHE_ARCHIVE -PathType Leaf)) {
     $depsCacheArchive = $env:ELANOUS_DEPS_CACHE_ARCHIVE
@@ -865,8 +880,19 @@ $versionSuffix = ''
         try { $unpacked = Invoke-Quiet { tar -xzf 'deps-cache.tgz' -C 'bun-cache' } } finally { Pop-Location }
       } catch { $unpacked = @{ ok = $false; out = '' } }
       finally { Remove-Item -LiteralPath $depsCacheNear -Force -ErrorAction SilentlyContinue }
-      if (-not $unpacked.ok) {
-        [Console]::Error.WriteLine('bundled dependency cache could not be unpacked - using the local bun cache and the npm registry')
+      if ($unpacked.ok) {
+        try {
+          $cacheFingerprint = (Get-Content -LiteralPath (Join-Path $bundledDepsCache 'elanous-package.sha256') -Raw -ErrorAction Stop).Trim()
+          $packageFingerprint = (Get-FileHash -LiteralPath $installTarball -Algorithm SHA256 -ErrorAction Stop).Hash
+          if ($cacheFingerprint -notmatch '^[0-9a-fA-F]{64}$' -or $cacheFingerprint -ne $packageFingerprint) { throw 'fingerprint mismatch' }
+          $bundledForThisPackage = $true
+          Write-Output 'Dependency cache fingerprint matches package - using offline road'
+        } catch {
+          # The offline try cannot work, but the packages both versions share need no second download.
+          Write-Output 'Dependency cache fingerprint missing, unreadable, or mismatched - using registry road'
+        }
+      } else {
+        Write-Output 'Dependency cache unreadable - using registry road'
         $bundledDepsCache = $null
       }
     }
@@ -875,18 +901,34 @@ $versionSuffix = ''
   $cacheDirBefore = $env:BUN_INSTALL_CACHE_DIR
   $registryBefore = $env:BUN_CONFIG_REGISTRY
   try {
-    # With the bundled cache the registry road (below) only fetches what the cache lacks.
+    # With the bundled cache the registry road (below) only fetches what the cache lacks. Without one the person's own bun cache
+    # stays in use: an update then downloads only the packages that changed.
     if ($bundledDepsCache) { $env:BUN_INSTALL_CACHE_DIR = $bundledDepsCache }
     # bun keys cached package lists by registry URL: a company mirror (.npmrc / NPM_CONFIG_REGISTRY) would miss every entry of
     # a cache filled against the public registry. The offline try names that registry; the registry road keeps the person's.
-    if ($bundledDepsCache) { $env:BUN_CONFIG_REGISTRY = 'https://registry.npmjs.org/' }
-    try { $offline = Invoke-Quiet { bun add --no-save --offline $installTarball } }
-    finally { $env:BUN_CONFIG_REGISTRY = $registryBefore }
-    if ($bundledDepsCache -and $offline.ok) { Write-Output 'Installed dependencies from the bundled cache' }
+    $offline = @{ ok = $false }
+    if ($bundledForThisPackage) {
+      $env:BUN_CONFIG_REGISTRY = 'https://registry.npmjs.org/'
+      try { $offline = Invoke-Quiet { bun add --no-save --offline $installTarball } }
+      finally { $env:BUN_CONFIG_REGISTRY = $registryBefore }
+      if ($offline.ok) { Write-Output 'Installed dependencies from the bundled cache' }
+      else { [Console]::Error.WriteLine('dependencies not in the local bun cache - fetching them from the npm registry') }
+    } else { Write-Output 'No matching readable dependency cache - using registry road' }
     if (-not $offline.ok) {
-      [Console]::Error.WriteLine('dependencies not in the local bun cache - fetching them from the npm registry')
       & bun add --no-save $installTarball
-      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      $registryExit = $LASTEXITCODE
+      if ($registryExit -ne 0 -and -not $bundledForThisPackage) {
+        # The registry is out of reach: the packages may still be here (an older cache without a fingerprint, the person's own cache).
+        Write-Output 'Registry road failed - trying the packages already on this computer'
+        if ($bundledDepsCache) { $env:BUN_CONFIG_REGISTRY = 'https://registry.npmjs.org/' }
+        try { $offline = Invoke-Quiet { bun add --no-save --offline $installTarball } }
+        finally { $env:BUN_CONFIG_REGISTRY = $registryBefore }
+      }
+      if ($registryExit -ne 0 -and -not $offline.ok) {
+        # 12-24 Azure PC without a network: hundreds of "DNSResolveFailed" lines, three quiet minutes, then nothing. The last line says what to do.
+        $script:lastWords = (Say 'The files needed could not be downloaded. Connect to the internet, then try again.' '\ud544\uc694\ud55c \ud30c\uc77c\uc744 \ub0b4\ub824\ubc1b\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4. \uc778\ud130\ub137\uc5d0 \uc5f0\uacb0\ud55c \ub4a4 \ub2e4\uc2dc \ub20c\ub7ec \uc8fc\uc138\uc694.')
+        exit $registryExit
+      }
     }
   } finally {
     $env:BUN_INSTALL_CACHE_DIR = $cacheDirBefore
@@ -1024,6 +1066,15 @@ $versionSuffix = ''
   }
 } finally {
   if (-not $script:installTxCommitted) { Invoke-InstallRollback }
+  # After the rollback has written its lines, so that these stay the last ones a person reads.
+  # `eln update` shows a person only what a failed install wrote to stderr, so a caller that reads the two streams gets it on both.
+  if ($script:lastWords) {
+    # A program that reads us reads UTF-8, and the console of a Korean PC writes code page 949: the Korean words arrived broken.
+    $bytes = [Text.Encoding]::UTF8.GetBytes($script:lastWords + [Environment]::NewLine)
+    if ([Console]::IsOutputRedirected) { [Console]::Out.Flush(); $out = [Console]::OpenStandardOutput(); $out.Write($bytes, 0, $bytes.Length); $out.Flush() }
+    else { [Console]::Out.WriteLine($script:lastWords) }
+    if ([Console]::IsErrorRedirected) { [Console]::Error.Flush(); $err = [Console]::OpenStandardError(); $err.Write($bytes, 0, $bytes.Length); $err.Flush() }
+  }
   if ($tempDirectory) { Remove-Item -LiteralPath $tempDirectory -Recurse -Force -ErrorAction SilentlyContinue }
 }
 } finally {

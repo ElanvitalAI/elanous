@@ -1,12 +1,12 @@
 import {
   handlePropEvent, initialPropState, propReducer, propRenderPlan, readPropGlb,
-  type PropAction,
+  type PropAction, propPolicy
 } from '../../../../apps/desktop/src/booth-studio/gen3d-props.js';
 import type { SimWorldScenario } from '../types.js';
 
 const floor = { widthM: 3, depthM: 3 };
 const bounds = { min: [0, -0.25, 0], max: [0.5, 0.25, 0.25] } as const;
-const add = { type: 'add', id: 'nurion', name: 'nurion.glb', bounds, faces: 1 } as const;
+const add = { heightM: 1, type: 'add', id: 'nurion', name: 'nurion.glb', bounds, faces: 1 } as const;
 
 // One glTF triangle with a half-metre accessor, including the GLB JSON and BIN chunks.
 function syntheticGlb(): ArrayBuffer {
@@ -49,7 +49,7 @@ const scenes: Array<{ id: string; title: string; check: (check: Check, seed: num
     check('heights', [placed.state.props[0]?.heightM, resized.state.props[0]?.heightM], [1, 0.75]);
     check('move', [moved.state.props[0]?.position, moved.status], [{ x: 1, z: 0 }, { level: 'info', key: 'status.propClamped' }]);
     check('rotation', rotated.state.props[0]?.rotationDeg, 90);
-    check('shared PNG scene transform', plan, [{ id: 'nurion', scale: 1.5, x: 1, y: 0.375, z: 0, rotationRad: Math.PI / 2, centerX: 0.25, centerZ: 0.125, clamped: false }]);
+    check('shared PNG scene transform', plan.map(({ halfX: _x, halfZ: _z, ...rest }) => rest), [{ id: 'nurion', scale: 1.5, x: 1, y: 0.375, z: 0, rotationRad: Math.PI / 2, stand: null, centerX: 0.25, centerZ: 0.125, clamped: false }]);
     check('lowest point', plan[0]?.y + bounds.min[1] * plan[0]?.scale, 0);
     check('after removal', propRenderPlan(removed.state, floor), []);
   } },
@@ -67,7 +67,7 @@ const scenes: Array<{ id: string; title: string; check: (check: Check, seed: num
       check('reads after preflight', reads, key === 'error.propMagic' ? 1 : 0);
     }
     check('existing prop', previous.props.map(prop => prop.id), ['nurion']);
-    const heavy = propReducer(previous, { ...add, id: 'heavy', faces: 100_000 + seed }, floor);
+    const heavy = propReducer(previous, { ...add, id: 'heavy', faces: propPolicy.warnFaces + seed }, floor);
     check('heavy retained', [heavy.state.props.length, heavy.status], [2, { level: 'info', key: 'status.propHeavy' }]);
     const outside = propReducer(heavy.state, { type: 'move', id: 'heavy', position: { x: 0, z: -10 - seed } }, floor);
     check('clamped', [outside.state.props[1]?.position, outside.status], [{ x: 0, z: -1.25 }, { level: 'info', key: 'status.propClamped' }]);

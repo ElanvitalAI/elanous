@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-ENVIRONMENT-SUSPECTED-2612231109": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The disagreement isolates its red host while another car lands, then the hold expires without erasing the signal."
+    }
+  }
+}

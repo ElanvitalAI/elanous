@@ -9,8 +9,8 @@ import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { listProcs, readLocalRegistry, remoteRegistry, reaperRegistryPath, type Registration } from '../reap/index.js';
 import {
-  capFromDoc, groupKillScript, parseKillOutput, parseOverrunPolicy,
-  type HostSnapshot, type KillOutcome, type LedgerRow, type OverrunFinding, type OverrunPolicy, type Verdict,
+  capFromDoc, groupKillScript, parseKillOutput, parseOverrunPolicy, singlePidKillScript,
+  type HostSnapshot, type KillOutcome, type LedgerRow, type OverrunFinding, type OverrunPolicy, type SearchOverrunFinding, type Verdict,
 } from './index.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
@@ -181,6 +181,76 @@ export function liveKill(h: ReaperHost, f: OverrunFinding, policy: OverrunPolicy
     ? spawnSync('sh', ['-c', script], { encoding: 'utf8', timeout })
     : spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', h.host, script], { encoding: 'utf8', timeout });
   return parseKillOutput(r.stdout ?? '');
+}
+
+/** Single-PID kill for an orphaned HQ-wide search with no output receiver. */
+export function liveKillSearch(h: ReaperHost, f: SearchOverrunFinding, policy: OverrunPolicy): KillOutcome {
+  const script = singlePidKillScript(f, policy.termGraceSec, policy.cmdPrefixChars);
+  const timeout = (policy.termGraceSec + 30) * 1000;
+  const r = h.local
+    ? spawnSync('sh', ['-c', script], { encoding: 'utf8', timeout })
+    : spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', h.host, script], { encoding: 'utf8', timeout });
+  return parseKillOutput(r.stdout ?? '');
+}
+
+/**
+ * Probe whether a search process still has a live output receiver (tty/socket/open pipe reader).
+ * Fail-safe: returns true if the probe cannot determine receiver state, so active searches are never blindly killed.
+ */
+export function liveHasOutputReceiver(h: ReaperHost, pid: number, procRoot = '/proc'): boolean {
+  const p = Math.floor(pid);
+  if (!(p > 1)) return true;
+  const pr = `'${procRoot.replace(/'/gu, `'\\''`)}'`;
+  const script = [
+    `p=${p}; pr=${pr}`,
+    'if [ -d "$pr/$p/fd" ]; then',
+    '  t=$(readlink "$pr/$p/fd/1" 2>/dev/null) || { echo UNKNOWN; exit 0; }',
+    '  case "$t" in',
+    '    /dev/null) echo NO_RECEIVER ;;',
+    '    pipe:*)',
+    '      incomplete=0; found=0',
+    '      for d in "$pr"/[0-9]*/fd; do',
+    '        [ "$d" = "$pr/$p/fd" ] && continue',
+    '        [ -d "$d" ] || continue',
+    '        if [ ! -r "$d" ] || [ ! -x "$d" ]; then',
+    '          incomplete=1; continue',
+    '        fi',
+    '        if out=$(ls -l "$d" 2>/dev/null); then',
+    '          case "$out" in',
+    '            *"$t"*) found=1; break ;;',
+    '          esac',
+    '        else',
+    '          incomplete=1',
+    '        fi',
+    '      done',
+    '      if [ "$found" -eq 1 ]; then echo HAS_RECEIVER',
+    '      elif [ "$incomplete" -eq 1 ]; then echo UNKNOWN',
+    '      else echo NO_RECEIVER; fi ;;',
+    '    /dev/pts/*|/dev/tty*|socket:*) echo HAS_RECEIVER ;;',
+    '    *) echo HAS_RECEIVER ;;',
+    '  esac',
+    'elif command -v lsof >/dev/null 2>&1; then',
+    '  out=$(lsof -n -P -p "$p" -a -d 1 -Ftn 2>/dev/null) || { echo UNKNOWN; exit 0; }',
+    '  [ -n "$out" ] || { echo NO_RECEIVER; exit 0; }',
+    '  case "$out" in',
+    '    *"n/dev/null"*) echo NO_RECEIVER ;;',
+    '    *tCHR*|*tIPv4*|*tIPv6*|*tUNIX*) echo HAS_RECEIVER ;;',
+    '    *tPIPE*|*tFIFO*) echo UNKNOWN ;;',
+    '    *) echo HAS_RECEIVER ;;',
+    '  esac',
+    'else',
+    '  echo UNKNOWN',
+    'fi',
+  ].join('\n');
+  try {
+    const r = h.local
+      ? spawnSync('sh', ['-c', script], { encoding: 'utf8', timeout: 5_000 })
+      : spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', h.host, script], { encoding: 'utf8', timeout: 8_000 });
+    if (r.error || r.status !== 0) return true;
+    return (r.stdout ?? '').trim() !== 'NO_RECEIVER';
+  } catch {
+    return true;
+  }
 }
 
 // ── the reaper's files ───────────────────────────────────────────────────────────────────────────────────────────────

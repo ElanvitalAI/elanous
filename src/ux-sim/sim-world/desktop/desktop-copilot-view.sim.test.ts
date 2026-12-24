@@ -10,7 +10,7 @@ test('DESKTOP-COPILOT-VIEW: goal box → daemon door → real conductor → done
   try {
     const outcome = await simWorldScenarios[0]!.run({ universeRoot, recorder: { event: (name: string, data: unknown) => events.push({ name, data }) } } as never);
     expect(outcome).toEqual({ ok: true });
-    expect(events.filter((e) => e.name === 'desktop.copilot.check').length).toBe(8);
+    expect(events.filter((e) => e.name === 'desktop.copilot.check').length).toBe(9);
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }

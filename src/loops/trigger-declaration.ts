@@ -10,6 +10,7 @@ import { stableTriggerFile } from './trigger-install-paths.js';
 export type GoalDecl =
   | { kind: 'file-mtime'; path: string }
   | { kind: 'world-sweep-proof'; path: string }
+  | { kind: 'elan-canary-done'; path: string }
   | { kind: 'ledger-line'; path: string; contains: string };
 
 export type LegacyDecl =
@@ -212,8 +213,8 @@ export function readTriggerDecl(file: string, root: string, source?: ReturnType<
       onMaxWait: c.on_max_wait === 'card' ? 'card' : 'fire' };
   }
   if (typeof loop.owner !== 'string' || !loop.owner) throw new Error(`trigger ${doc.graph_id}: loop.owner is required (exception cards go there)`);
-  if (!goal || (goal.kind !== 'file-mtime' && goal.kind !== 'ledger-line' && goal.kind !== 'world-sweep-proof') || typeof goal.path !== 'string')
-    throw new Error(`trigger ${doc.graph_id}: loop.goal {kind: file-mtime|ledger-line|world-sweep-proof, path} is required — a trigger without a checkable done-when is refused`);
+  if (!goal || (goal.kind !== 'file-mtime' && goal.kind !== 'ledger-line' && goal.kind !== 'world-sweep-proof' && goal.kind !== 'elan-canary-done') || typeof goal.path !== 'string')
+    throw new Error(`trigger ${doc.graph_id}: loop.goal {kind: file-mtime|ledger-line|world-sweep-proof|elan-canary-done, path} is required — a trigger without a checkable done-when is refused`);
   if (goal.kind === 'ledger-line' && typeof goal.contains !== 'string') throw new Error(`trigger ${doc.graph_id}: ledger-line goal needs contains`);
   let legacyDecl: LegacyDecl | undefined;
   if (legacy) {

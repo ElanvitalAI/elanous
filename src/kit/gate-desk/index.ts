@@ -74,6 +74,8 @@ export interface JobKind {
   /** PREGATE-STALE-HEAD-AUTOCANCEL: a live job of this kind (params pr ⊕ head) whose PR moved to another head or left the open set
    *  (merged · closed) is cancelled by the desk — read from the shared open-PR snapshot · unreadable = nothing cancelled. */
   readonly cancelStaleHead?: boolean;
+  /** HELD-WAITS-FOR-ITS-CHECK: requesters whose job keeps its place and does not run while a land hold stands on its PR. Another one's asking makes it run. */
+  readonly heldWaits?: readonly string[];
   /** Keep only the latest queued main pin per kind, PR and head; running pins finish. */
   readonly supersedeQueuedMain?: boolean;
   readonly supersedeQueuedFacts?: boolean;
@@ -96,6 +98,7 @@ export interface DeskPolicy {
   /** DESK-PLACES-EVERY-PASS: what reading and collecting may not take from handing out checks · null (absent) = nothing kept. */
   readonly placeSec?: number | null;
   readonly zeroSuccess?: { readonly windowMin: number; readonly minRuns: number; readonly ownerDomain: string };
+  readonly standstillMin?: number;
   /** GATE-DESK-INFRA-REQUEUE: an infra outcome (failed «infra …» · lost «runner pid … gone» — nothing was measured) goes back to
    *  the queue by the desk itself, on another host first, up to this many times per job · 0 (absent in the yaml) = off. */
   readonly infraRequeueMax?: number;
@@ -105,6 +108,10 @@ export interface DeskPolicy {
   readonly runnerLossWindowMin?: number;
   /** GATE-DESK-AVOID-SOFT: avoid_hosts is a preference — a job queued this long runs on an avoided host with room · null = hard. */
   readonly avoidSoftAfterMin?: number | null;
+  /** DESK-LEAVES-A-BUSY-HOST: minutes a job is not sent again to a host that refused it as busy · null = sent again at once, as before. */
+  readonly busyRestMin?: number | null;
+  /** SLOW-HOST-LEFT-OUT-OF-CHECKS: hosts that start no landing check and no check after a landing. Their other work goes on. */
+  readonly checksLeaveOut?: ReadonlySet<string>;
   /** …except a host this job failed on this many times (params.avoid_log) — that host stays out. */
   readonly avoidHardStrikes?: number;
   readonly runnerLossHoldCount?: number;
@@ -129,6 +136,8 @@ export interface Job {
   readonly host?: string;
   readonly hostMemGb?: number;
   readonly killedMemHosts?: Readonly<Record<string, readonly string[]>>;
+  /** When a host last refused this job as busy. */
+  readonly busyAt?: Readonly<Record<string, string>>;
   /** Hosts that ended with the same `stoppedWhy`. */
   readonly stoppedHosts?: Readonly<Record<string, readonly string[]>>;
   readonly slot?: 'express' | 'standard';
@@ -271,6 +280,10 @@ const posInt = (v: unknown, at: string): number => {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`job-kinds.yaml: ${at} must be a non-negative number`);
   return v;
 };
+const hostsText = (v: unknown, at: string): string => {
+  if (v !== undefined && v !== null && typeof v !== 'string') throw new Error(`job-kinds.yaml: ${at} must be host names`);
+  return v ?? '';
+};
 const intOf = (v: unknown, at: string): number => {
   const n = posInt(v, at);
   if (!Number.isInteger(n)) throw new Error(`job-kinds.yaml: ${at} must be a whole number`);
@@ -284,6 +297,10 @@ const boolFlag = (v: unknown, at: string): boolean => {
 const reaskTokens = (v: unknown, at: string): readonly string[] => {
   if (!Array.isArray(v) || !v.length || !v.every((t) => typeof t === 'string' && /^[a-z][a-z0-9_]*$/u.test(t))) throw new Error(`job-kinds.yaml: ${at} must list param names`);
   return [...new Set(v as string[])];
+};
+const addresses = (v: unknown, at: string): readonly string[] => {
+  if (!Array.isArray(v) || !v.every((a) => typeof a === 'string' && SAFE.test(a))) throw new Error(`job-kinds.yaml: ${at} must list addresses`);
+  return v as string[];
 };
 /** DESK-SCENE-INSTALL-PWA: does a remote run of this job kind install apps/pwa deps? Read from the kinds pack only. Pure. */
 export const remoteInstallPwa = (kinds: JobKinds, kind: string): boolean => kinds.kinds.get(kind)?.installPwa === true;
@@ -310,6 +327,7 @@ export function parseJobKinds(text: string): JobKinds {
       ...(raw.landed_share_min === undefined ? {} : { landedShareMin: shareMap({ landed: raw.landed_share_min }, `${id}.landed_share_min`).landed }),
       ...(raw.reask_tokens === undefined ? {} : { reaskTokens: reaskTokens(raw.reask_tokens, `${id}.reask_tokens`) }),
       ...(boolFlag(raw.cancel_stale_head, `${id}.cancel_stale_head`) ? { cancelStaleHead: true } : {}),
+      ...(raw.held_waits === undefined ? {} : { heldWaits: addresses(raw.held_waits, `${id}.held_waits`) }),
       ...(boolFlag(raw.supersede_queued_main, `${id}.supersede_queued_main`) ? { supersedeQueuedMain: true } : {}),
       ...(boolFlag(raw.supersede_queued_facts, `${id}.supersede_queued_facts`) ? { supersedeQueuedFacts: true } : {}),
       ...(raw.queued_max_min === undefined ? {} : { queuedMaxMin: Math.max(1, intOf(raw.queued_max_min, `${id}.queued_max_min`)) }),
@@ -337,6 +355,7 @@ export function parseJobKinds(text: string): JobKinds {
         loadPerCore: Math.max(0.1, Math.min(8, posInt(a.load_per_core, 'load_per_core'))),
         kindCaps: Object.fromEntries(Object.entries((a.kind_caps ?? {}) as Record<string, unknown>).map(([k, v]) => [k, clamp(v, k)])) };
     })() }),
+    ...(d.standstill_min === undefined ? {} : { standstillMin: Math.max(1, posInt(d.standstill_min, 'desk.standstill_min')) }),
     launchZeroTicksMax: d.launch_zero_ticks_max === undefined ? null : Math.max(1, posInt(d.launch_zero_ticks_max, 'desk.launch_zero_ticks_max')),
     collectSecMax: d.collect_sec_max === undefined ? null : posInt(d.collect_sec_max, 'desk.collect_sec_max'),
     placeSec: d.place_sec === undefined ? null : posInt(d.place_sec, 'desk.place_sec'),
@@ -345,6 +364,8 @@ export function parseJobKinds(text: string): JobKinds {
     infraRequeueMax: d.infra_requeue_max === undefined ? 0 : intOf(d.infra_requeue_max, 'desk.infra_requeue_max'),
     infraRequeueWindowMin: d.infra_requeue_window_min === undefined ? 0 : intOf(d.infra_requeue_window_min, 'desk.infra_requeue_window_min'),
     runnerLossWindowMin: d.runner_loss_window_min === undefined ? 0 : intOf(d.runner_loss_window_min, 'desk.runner_loss_window_min'),
+    busyRestMin: d.busy_rest_min === undefined ? null : intOf(d.busy_rest_min, 'desk.busy_rest_min'),
+    checksLeaveOut: new Set(hostsText(d.checks_leave_out, 'desk.checks_leave_out').toLowerCase().split(/[\s,]+/u).filter(Boolean)),
     avoidSoftAfterMin: d.avoid_soft_after_min === undefined ? null : intOf(d.avoid_soft_after_min, 'desk.avoid_soft_after_min'),
     avoidHardStrikes: d.avoid_hard_strikes === undefined ? 2 : Math.max(1, intOf(d.avoid_hard_strikes, 'desk.avoid_hard_strikes')),
     runnerLossHoldCount: d.runner_loss_hold_count === undefined ? 0 : intOf(d.runner_loss_hold_count, 'desk.runner_loss_hold_count'),
@@ -387,7 +408,8 @@ export interface DeskStore {
   collected(by: string): Record<string, number>;
   setCollected(by: string, marks: Record<string, number>): void;
   /** One mutation at a time per key (O_EXCL lock file · a holder dead for > 30 s is broken). */
-  withLock<T>(key: string, fn: () => T): T;
+  /** Waits up to 10 s (longer on a busy machine) and then throws. `tries` = how many more looks after the first, 5 ms apart. */
+  withLock<T>(key: string, fn: () => T, tries?: number): T;
 }
 const SAFE = /^[A-Za-z0-9._-]+$/u;
 /** DESK-PASS-UNCHANGED-JOB-REREAD (12-22 live: 12,000 job files read 10 times in one pass — each launch added one more full read — so
@@ -460,7 +482,7 @@ export function fileDeskStore(root: string, nowMs: () => number = Date.now): Des
     event(row) { ensure(root); appendFileSync(join(root, 'events.jsonl'), `${JSON.stringify({ schema: GATE_DESK_SCHEMA, at: new Date(nowMs()).toISOString(), ...row })}\n`); },
     collected(by) { try { return JSON.parse(readFileSync(join(coll, `${safe(by)}.json`), 'utf8')) as Record<string, number>; } catch { return {}; } },
     setCollected(by, marks) { ensure(coll); atomic(join(coll, `${safe(by)}.json`), JSON.stringify(marks)); },
-    withLock(key, fn) {
+    withLock(key, fn, tries = 2000) {   // not-policy: the wait every caller had, 2,000 looks
       ensure(locks);
       const path = join(locks, `${safe(key)}.lock`);
       for (let i = 0; ; i++) {
@@ -472,7 +494,7 @@ export function fileDeskStore(root: string, nowMs: () => number = Date.now): Des
             try { stale = Date.now() - statSync(path).mtimeMs > 30_000; } catch { /* raced an unlock, retry below */ } // not-policy: same lock break age
           }
           if (stale) { rmSync(path, { force: true }); continue; }
-          if (i > 2000) throw new Error(`gate-desk: lock ${key} busy`);
+          if (i > tries) throw new Error(`gate-desk: lock ${key} busy`);
           Bun.sleepSync(5);
         }
       }
@@ -524,7 +546,7 @@ export interface SubmitOutcome { readonly job: Job; readonly reused: boolean; re
 /** Submit (idempotent by launchKey): an open job → that job · a done rc 0 job → its receipt · a done rc ≠ 0 job → again after
  *  retry_after_min · lost / failed (timeout · infra) → again while attempt < max_attempts · cancelled → again. */
 /** Placement exclusions a requester may change on a still-queued job (they decide WHERE it runs, never WHAT it is — not in the dedupe key). */
-const ROUTING_PARAMS = ['exclude_hq', 'exclude_fleet', 'exclude_roles'] as const;
+const ROUTING_PARAMS = ['exclude_hq', 'exclude_fleet', 'exclude_roles', 'front'] as const; // `front` = a PR that would board now waits for it alone
 
 export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string; by: string; params: Readonly<Record<string, string>> }, nowMs: number, refuseExisting?: (job: Job) => string | undefined): SubmitOutcome {
   const kind = kinds.kinds.get(input.kind);
@@ -583,6 +605,9 @@ function submitPin(store: DeskStore, kinds: JobKinds, input: { kind: string; by:
         const routing = cur.status === 'queued'
           ? Object.fromEntries(ROUTING_PARAMS.filter((k) => input.params[k] !== undefined && input.params[k] !== cur.params[k]).map((k) => [k, input.params[k]!]))
           : {};
+        if (cur.status === 'queued' && kind.heldWaits?.includes(cur.by) && !kind.heldWaits.includes(input.by) && !cur.params.asked_by) routing.asked_by = input.by;
+        // The PR landed while its check waited: from here on it is a landed head's check, that neither a hold nor «the PR is closed» stops.
+        if (cur.status === 'queued' && input.params.merged === 'true' && cur.params.merged !== 'true') routing.merged = 'true';
         if (!avoidMoved && !Object.keys(routing).length) return { job: cur, reused: true, requeued: false };
         const job = { ...cur, params: { ...cur.params, ...routing, ...(avoidMoved ? { avoid_hosts: avoid } : {}) }, updatedAt: now };
         store.write(job);
@@ -686,6 +711,9 @@ export function finish(store: DeskStore, key: string, attempt: number, result: J
   return store.withLock(key, () => {
     const cur = store.read(key);
     if (!cur || cur.attempt !== attempt || cur.status !== 'running' || cur.runner?.state === 'cancel-pending') return cur; // reaped (lost) or cancelled meanwhile — the late result is dropped
+    // Receipt acceptance takes this same job lock, so an arrival racing the timeout wins if stored first.
+    if (result.why === 'infra pull receipt timeout' && cur.remoteRun?.transport === 'pull'
+      && existsSync(join(store.root, 'pull', 'receipts', `${cur.remoteRun.id}.json`))) return cur;
     if (publish) {
       try {
         const receiptPath = publish();
@@ -697,16 +725,17 @@ export function finish(store: DeskStore, key: string, attempt: number, result: J
     const { failed, ...res } = result;
     const next: Job = { ...cur, status: failed ? 'failed' : 'done', result: res, updatedAt: iso(nowMs), endedAt: iso(nowMs) };
     store.write(next); recordAttemptOutcome(store, next);
+    if (cur.startedAt && !isInfraOutcome(next)) store.event({ ev: 'confirmed-start', key, kind: cur.kind, startedAt: cur.startedAt });
     return next;
   });
 }
 /** Busy host (the remote slot was taken first): back to the queue, same attempt — not a failure. */
-export function requeueBusy(store: DeskStore, key: string, attempt: number, why: string, nowMs: number): void {
+export function requeueBusy(store: DeskStore, key: string, attempt: number, why: string, nowMs: number, result?: JobResult | null): void {
   store.withLock(key, () => {
     const cur = store.read(key);
     if (!cur || cur.attempt !== attempt || cur.status !== 'running') return;
     const { host: _h, hostMemGb: _hm, runner: _r, remoteRun: _remote, startedAt: _s, slot: _slot, ...rest } = cur;
-    store.write({ ...rest, status: 'queued', updatedAt: iso(nowMs) }); store.event({ ev: 'busy', key, host: cur.host, why });
+    store.write({ ...rest, ...(result !== undefined ? { result: result ?? undefined } : {}), ...(cur.host ? { busyAt: { ...cur.busyAt, [cur.host]: iso(nowMs) } } : {}), status: 'queued', updatedAt: iso(nowMs) }); store.event({ ev: 'busy', key, host: cur.host, why });
   });
 }
 
@@ -943,6 +972,12 @@ export function staleHeadWhy(job: Pick<Job, 'kind' | 'params' | 'status' | 'subm
   return cur.toLowerCase().startsWith(head) ? null : `stale-head: #${pr} head is now ${cur.slice(0, 12)} (job ${head.slice(0, 12)})`;
 }
 
+/** HELD-WAITS-FOR-ITS-CHECK (12-24 14:28: 21 of the 58 checks in line were of held PRs, all asked by a machine, while 24 PRs that could land waited).
+ *  Pure: why this queued job waits, or null. The job keeps its place: when the hold ends it runs in its turn. A landed PR's check never waits. */
+export const heldWaitsWhy = (job: Pick<Job, 'kind' | 'params' | 'by'>, kinds: JobKinds, held: ReadonlySet<number>): string | null =>
+  kinds.kinds.get(job.kind)?.heldWaits?.includes(job.by) && !job.params.asked_by && job.params.merged !== 'true' && held.has(Number(job.params.pr))
+    ? `land hold on #${job.params.pr}: its check waits in its place` : null;
+
 /** Cancel every live job the facts call stale (queued → cancelled · running → its runner signalled when it runs here, then cancelled —
  *  a late result is dropped by finish). Idempotent · facts unreadable → nothing. One `cancelled` event per job (by gate-desk · why). */
 export function cancelStaleHeadJobs(store: DeskStore, kinds: JobKinds, read: (() => PrHeadFacts | null) | undefined, nowMs: number, runnerHost: string, kill: (pid: number) => void, pr?: number): Array<{ key: string; why: string }> {
@@ -1141,7 +1176,10 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const infraRequeued: Array<{ key: string; avoid: string }> = [];
   const infraMax = kinds.desk.infraRequeueMax ?? 0;
   const infraWindow = minutes(kinds.desk.infraRequeueWindowMin ?? 0);
-  const infraDue = (j: Job): boolean => isInfraOutcome(j) && kinds.kinds.get(j.kind)?.infraRequeue === true && (j.infraAttempts ?? 0) < (j.judgeBody ? bodyRetries(kinds) : infraMax)
+  // A timed-out pregate also produced no verdict. Keep this narrow: other kinds may
+  // deliberately treat timeouts as a final result, and measured red is not infra.
+  const noVerdict = (j: Job): boolean => isInfraOutcome(j) || (j.kind === 'pregate-light' && j.status === 'lost' && !!j.result?.why?.startsWith('past timeout '));
+  const infraDue = (j: Job): boolean => noVerdict(j) && kinds.kinds.get(j.kind)?.infraRequeue === true && (j.infraAttempts ?? 0) < (j.judgeBody ? bodyRetries(kinds) : infraMax)
     && now - Date.parse(j.endedAt ?? j.updatedAt) <= infraWindow;
   if (infraMax > 0) {
     for (const j of timeUp() ? [] : store.list()) { // the list reads every job file: a pass out of time leaves it to the next one
@@ -1280,6 +1318,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       if (kind.lane === 'pregate' && running.some(r => r.host === h && r.kind === 'cheap-check')) return 'cheap check running';
       const rh = hostMeta(h);
       if (job.kind === 'pregate-light' && rh?.tscSlots !== undefined && rh.tscSlots <= (tscSpent.get(h) ?? 0)) return 'no tsc slots';
+      if (kind.lane === 'cheap-check' && kinds.desk.checksLeaveOut?.has(h.toLowerCase())) return 'left out of checks';
       if (handCompare(job) && cheapHosts.has(h)) return 'one hand-line comparison per host';
       if (judge && bodies.has(h) && hostHolds.has(h)) return 'runner loss hold';
       if (!matchesHostTags(kind, rh?.tags)) return 'tag-mismatch';
@@ -1302,14 +1341,20 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     // avoided host take the job (a single-host lane after a runner loss / both hosts infra-failed — never a job stuck forever).
     const known = new Set([...m.keys(), ...(registry ?? [])]);
     const lastResort = avoid.size > 0 && ![...known].some((h) => !avoid.has(h) && eligible(h));
+    // DESK-LEAVES-A-BUSY-HOST (12-24): the room list said msb1 was free, the host said it was not, and the same check went back there pass after pass
+    // (#54836: three times, 22 minutes, with room elsewhere). A host that refused this job rests for it, while any other host this lane offers (a full one too) could take it.
+    const restMs = minutes(kinds.desk.busyRestMin ?? 0), refused = new Set(Object.entries(job.busyAt ?? {}).filter(([, at]) => now - Date.parse(at) < restMs).map(([h]) => h));
+    const resting = [...m.keys()].some((h) => !refused.has(h) && !avoid.has(h) && eligible(h)) ? refused : new Set<string>();
     const express = isExpress(job) && (expressUsed.get(job.kind) ?? 0) + kind.slots <= (kind.express?.slots ?? 0);
     const remaining = [...m].map(([h, f]) => [h, f - (spent.get(h) ?? 0)] as const);
+    // Head moves leave one free check server for the rest of the lane.
+    if (job.params.head_move === '1' && remaining.filter(([h, f]) => f >= kind.slots && eligible(h)).length <= 1) return wait(job, 'head move leaves last server free'); // not-policy: retain one server
     const fleetRank = (host: string) => Number(!!judge && bodies.has(host));
     // Keep stale or absent RAM as a fallback behind confirmed room, even for express jobs.
     const unknownRam = (h: string) => Number(job.kind === 'pregate-light' && hostMeta(h)?.tscSlots === undefined);
     const skipped: Record<string, string> = {};
     const options = remaining.filter(([h, f]) => {
-      const why = f < kind.slots ? 'room-0' : rejection(h) ?? (!lastResort && avoid.has(h) ? 'avoided' : hostSpent(h) ? 'launch tick budget' : null);
+      const why = f < kind.slots ? 'room-0' : rejection(h) ?? (!lastResort && avoid.has(h) ? 'avoided' : resting.has(h) ? 'refused as busy just now' : hostSpent(h) ? 'launch tick budget' : null);
       if (!why) return true;
       skipped[h] = why;
       return false;
@@ -1321,7 +1366,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       kind: job.kind, key: job.key, purpose: kind.lane, skipped, expressHost: express ? expressHost : undefined,
       allows: tags => matchesHostTags(kind, tags), ...(reqTools.length ? { requiredTools: reqTools } : {}), need: kind.slots,
       candidates: options.map(([host, free]) => ({ host, free, route: judge ? bodies.get(host)?.judgeRoute : undefined, tags: hostMeta(host)?.tags, spent: spent.get(host) })) }) : undefined;
-    const best = order ? options.find(([host]) => host === order[0]) : options[0];
+    const best = order ? options.find(([host]) => host === (order.find(h => unknownRam(h) === 0) ?? order[0])) : options[0];
     if (best && lastResort && avoid.has(best[0])) avoidLastResort.add(job.key);
     if (!best) {
       if (kind.requiredHostTag && (!reg || [...m.keys()].some(h => reg.has(h))) &&
@@ -1334,8 +1379,15 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       }
       if (remaining.some(([h, f]) => f >= kind.slots && eligible(h) && avoid.has(h)))
         avoidOnlyRoom.push({ key: job.key, why: 'avoid-only-room: obtain non-avoided capacity or follow existing policy' });
-      return wait(job, options.length ? 'placement rejected candidates (see placement event)'
-        : [...new Set(Object.values(skipped))].join(', ') || 'no room hosts');
+      const full = remaining.flatMap(([host, available]) => {
+        const room = hostMeta(host);
+        const cap = room?.slotCap;
+        const held = running.filter(r => r.host === host).reduce((sum, r) => sum + (kinds.kinds.get(r.kind)?.slots ?? 1), 0) + (spent.get(host) ?? 0);
+        return available < kind.slots && room && typeof cap === 'number' && cap > 0 && room.free >= kind.slots && held >= cap && !rejection(host)
+          ? [`${host} busy (${cap} slots)`] : [];
+      });
+      const why = [...new Set(Object.values(skipped))].join(', ') || 'no room hosts';
+      return wait(job, options.length ? 'placement rejected candidates (see placement event)' : [why, ...full].join(', '));
     }
     if (judge) { if (job.kind === 'pr-facts') factsBusy++; else judgeBusy++; }
     if (job.kind === 'pregate-light') tscSpent.set(best[0], (tscSpent.get(best[0]) ?? 0) + 1);
@@ -1376,7 +1428,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     for (const job of queued.filter((j) => j.kind === id && isExpress(j) && !deps.held?.(j)).sort(age).slice(0, remaining)) expressFirst.add(job.key);
   }
   const byAge = (a: Job, b: Job) => priorityOrder(a, b) ||
-    (a.kind === b.kind ? Number(expressFirst.has(b.key)) - Number(expressFirst.has(a.key)) : 0) || fifo(a, b);
+    (a.kind === b.kind ? Number(b.params.front === '1') - Number(a.params.front === '1') || Number(expressFirst.has(b.key)) - Number(expressFirst.has(a.key)) : 0) || fifo(a, b);
   const order: Job[] = [];
   const kindsQueued = [...new Set(queued.map((j) => j.kind))].filter((k) => kinds.kinds.has(k))
     .sort((a, b) => kinds.kinds.get(a)!.priority - kinds.kinds.get(b)!.priority || a.localeCompare(b));
@@ -1716,7 +1768,8 @@ export const PREGATE_KPI_TREE = {
   kpis: { pregate_core_proof_red: 'coreProofRed', pregate_core_proof_unmeasured: 'coreProofUnmeasured', pregate_ratchet_red: 'ratchetRed' },
 } as const;
 /** The receipt step names that are the ratchet: the light pregate's `ratchet` · the full pregate's `rules-and-ratchets`. */
-const PREGATE_RATCHET_STEPS: ReadonlySet<string> = new Set(['ratchet', 'rules-and-ratchets']);
+/** The names under which a pregate runs the always-ratchets: the desk's light check and the full gate name the step differently. */
+export const PREGATE_RATCHET_STEPS: ReadonlySet<string> = new Set(['ratchet', 'rules-and-ratchets']);
 export interface PregateKpiReceipt { readonly atMs: number; /** parsed receipt.json · null = the file could not be parsed */ readonly receipt: unknown }
 export interface PregateKpiWindow {
   readonly windowMin: number;

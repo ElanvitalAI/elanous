@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/UNDO-RECORD-ANSWERS-THE-ROW": {
+      "expect": "green",
+      "greenSince": "UNDO-RECORD-ANSWERS-THE-ROW",
+      "reason": "A sealed, current measurement answers the row and incomplete or ineligible measurements return to the reader."
+    }
+  }
+}

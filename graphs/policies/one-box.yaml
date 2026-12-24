@@ -1,0 +1,3 @@
+# Local source snapshots are requested on palette open; typing never refreshes them.
+palette_max: 100
+bridge_timeout_ms: 3000 # Bound an unanswered native-window source request; keep the palette usable after window teardown.

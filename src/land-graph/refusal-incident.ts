@@ -189,7 +189,10 @@ export function reconcileIncidents(o: {
           return;
         }
         const { to, body } = deliverOpIncidentNotice(stateRoot, n, { intakeSender: 'LAND-GRAPH', now });
-        o.post(to, body, { kind: n.mailKind, deadlineAt: n.deadlineAt, correlationId: n.key, threadRef: n.threadRef });
+        // An intended-removal request must reach the repair-cell fallback, even when OP intake routes ordinary notices elsewhere.
+        const fallbackRequest = n.role === 'owner' && n.mailKind === 'request' && o.refusals.some(r =>
+          caseId(r.pr, r.cls) === n.key && r.cls === 'stale-base-revert' && r.owner.path === 'repair-cell policy');
+        o.post(fallbackRequest ? n.to : to, fallbackRequest ? n.body : body, { kind: n.mailKind, deadlineAt: n.deadlineAt, correlationId: n.key, threadRef: n.threadRef });
       },
     } : null;
   })();
@@ -219,7 +222,11 @@ export function reconcileIncidents(o: {
     if (cur && cur.state !== 'resolved' && !legacy) continue;
     if (out.opened.length >= p.perTickMax) { out.deferred += 1; continue; }
     if (legacy && !moveCase(stateRoot, domain, id, 'resolved', { by: 'land-graph', why: 'migrated to kit/incident (opened before the kit · reopened now with the shared ladder)' }, now)) continue;
-    const res = raise(io, { key: id, owner: r.owner.seat, coordinator: r.coordinator, by: 'land-graph', clockMin: p.clockMin, refs: [`#${r.pr}`, r.head],
+    // The incident kit otherwise replaces a named OP owner with the detector. Preserve this repair-cell
+    // fallback, while retaining the actual coordinator as the ladder's next distinct recipient.
+    const preserveFallback = r.cls === 'stale-base-revert' && r.owner.path === 'repair-cell policy' && r.owner.seat === p.elnOp;
+    const raiseIo = preserveFallback ? { ...io, policy: { ...io.policy, coordinatorDefault: r.coordinator } } : io;
+    const res = raise(raiseIo, { key: id, owner: r.owner.seat, coordinator: preserveFallback ? r.owner.seat : r.coordinator, by: 'land-graph', clockMin: p.clockMin, refs: [`#${r.pr}`, r.head],
       actionRequired: isActionRequiredRefusal(r.cls, p),
       why: `owner by ${r.owner.basis}${r.owner.path ? ` (${r.owner.path})` : ''} · coordinator ${r.coordinator} · supervisor ${p.supervisor}`,
       detail: `#${r.pr}@${r.head.slice(0, 12)} ${r.cls} «${r.title.slice(0, 60)}» — ${r.fix} · owner by ${r.owner.basis} · supervisor ${p.supervisor}` }, now);

@@ -15,7 +15,7 @@ import { fileDeskStore } from './index.js';
 import { deskRoot } from './paths.js';
 
 const RUN_ID_RE = /^[a-f0-9]{32}$/u;
-const SHA40_RE = /^[a-f0-9]{40}$/u;
+const SHA40_RE = /^[a-f0-9]{7,40}$/iu;
 const SHA256_RE = /^[a-f0-9]{64}$/u;
 const HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u;
 const JOB_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,160}$/u;
@@ -41,6 +41,7 @@ export interface PregatePullEnvelope {
   readonly issuedAt: string;
   readonly claimedAt?: string;
   readonly leaseUntilMs?: number;
+  readonly receiptGraceMs?: number;
 }
 
 export interface PregatePullReceiptUpload {
@@ -90,17 +91,14 @@ function withPullLock<T>(stateRoot: string, name: string, fn: () => T): T {
   const dir = join(pullRoot(stateRoot), '.locks');
   mkdirSync(dir, { recursive: true });
   const lock = join(dir, `${name}.lock`);
-  const deadline = Date.now() + 5_000; // not-policy: short local filesystem spin guard
+  const deadline = Date.now() + 30_000; // not-policy: bound local filesystem lock wait
   for (;;) {
     try {
       mkdirSync(lock);
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      if (Date.now() > deadline) {
-        try { rmSync(lock, { recursive: true, force: true }); } catch { /* raced */ }
-        break;
-      }
+      if (Date.now() > deadline) throw new Error(`pull lock acquisition timed out: ${name}`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
     }
   }
@@ -328,18 +326,19 @@ export function acceptPullReceipt(
     }
 
     const store = fileDeskStore(deskRoot(stateRoot));
-    const job = store.read(upload.jobKey);
-    if (!job) return { ok: false, code: 'job-not-found', status: 404 };
-    if (job.host !== upload.host) return { ok: false, code: 'receipt-host-mismatch', status: 403 };
-    if (job.status !== 'running' || job.attempt !== upload.attempt || job.params.head !== upload.head
-      || job.remoteRun?.id !== upload.id || (job.remoteRun.transport !== 'pull' && job.remoteRun.transport !== 'gateway')) {
-      return { ok: false, code: 'stale-or-mismatched-run', status: 409 };
-    }
-
-    const row: StoredPregatePullReceipt = { ...upload, uploadedAt: new Date(now()).toISOString() };
-    writeAtomic(receiptPath, row);
-    removePullEnvelope(stateRoot, upload.id);
-    return { ok: true, already: false, collected: true };
+    return store.withLock(upload.jobKey, () => {
+      const job = store.read(upload.jobKey);
+      if (!job) return { ok: false, code: 'job-not-found', status: 404 };
+      if (job.host !== upload.host) return { ok: false, code: 'receipt-host-mismatch', status: 403 };
+      if (job.status !== 'running' || job.attempt !== upload.attempt || job.params.head !== upload.head
+        || job.remoteRun?.id !== upload.id || (job.remoteRun.transport !== 'pull' && job.remoteRun.transport !== 'gateway')) {
+        return { ok: false, code: 'stale-or-mismatched-run', status: 409 };
+      }
+      const row: StoredPregatePullReceipt = { ...upload, uploadedAt: new Date(now()).toISOString() };
+      writeAtomic(receiptPath, row);
+      removePullEnvelope(stateRoot, upload.id);
+      return { ok: true, already: false, collected: true };
+    });
   });
 
   if (stored.ok && !stored.already) opts.onAccepted?.(upload);
@@ -367,7 +366,7 @@ export function pollPullRun(
       removePullEnvelope(stateRoot, id);
       return { kind: 'infra', reason: 'pull envelope unclaimed' };
     }
-    const leaseEnd = env.leaseUntilMs ?? (Date.parse(env.claimedAt) + timeoutMs);
+    const leaseEnd = (env.leaseUntilMs ?? (Date.parse(env.claimedAt) + timeoutMs)) + (env.receiptGraceMs ?? 0);
     if (nowMs < leaseEnd) return { kind: 'pending', why: 'pull-running', confirmed: true };
     removePullEnvelope(stateRoot, id);
     return { kind: 'infra', reason: 'pull receipt timeout' };
@@ -439,24 +438,50 @@ export type PullWorkerOnceResult =
 export async function pullAndExecutePregateOnce(opts: PullWorkerOnceOpts): Promise<PullWorkerOnceResult> {
   const fetchFn = opts.fetch ?? fetch;
   const capsule = `pregate-pull-${opts.host}`;
-  const pullRes = await fetchFn(new URL('/v1/brain/relay/pregate/pull', opts.relayUrl), {
-    method: 'POST',
-    signal: opts.signal,
-    redirect: 'error',
-    headers: { authorization: `Bearer ${opts.token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ capsule, host: opts.host, ...(opts.waitMs !== undefined ? { waitMs: opts.waitMs } : {}) }),
-  });
-  if (!pullRes.ok) {
-    const text = await pullRes.text().catch(() => '');
-    throw new Error(`pregate pull refused (${pullRes.status}): ${text.slice(0, 200)}`);
+  const stateDir = opts.stateDir ?? elanousStateDir();
+  const pendingDir = join(stateDir, 'gate-pull-pending');
+  let envelope: PregatePullEnvelope | undefined;
+  let savedUpload: PregatePullReceiptUpload | undefined;
+  let savedRunDir: string | undefined;
+  if (existsSync(pendingDir)) for (const file of readdirSync(pendingDir).sort()) {
+    const pending = readJson<{ envelope: PregatePullEnvelope; upload?: PregatePullReceiptUpload; runDir?: string }>(join(pendingDir, file));
+    if (!pending?.envelope || pending.envelope.host !== opts.host || !RUN_ID_RE.test(pending.envelope.id)) continue;
+    const runDir = pending.runDir ?? join(stateDir, 'gate-runs', pending.envelope.id);
+    if (existsSync(join(runDir, 'collected'))) continue;
+    envelope = pending.envelope;
+    savedUpload = pending.upload;
+    savedRunDir = runDir;
+    break;
   }
-  const pulled = (await pullRes.json()) as { envelope?: PregatePullEnvelope | null };
-  if (!pulled.envelope) return { status: 'idle' };
-
-  const executed = await (opts.execute ?? executeDetachedEnvelopeLocally)(pulled.envelope, {
-    ...(opts.stateDir ? { stateDir: opts.stateDir } : {}),
-  });
-  const upload = makePullReceiptUpload(pulled.envelope, executed);
+  let executed: Awaited<ReturnType<typeof executeDetachedEnvelopeLocally>>;
+  if (envelope) {
+    const runDir = savedRunDir!;
+    if (!savedUpload) {
+      const receipt = join(runDir, 'receipt');
+      if (!existsSync(receipt)) return { status: 'idle' };
+      const meta = /^(\d+)\s+(\d+)$/u.exec(readFileSync(receipt, 'utf8').trim());
+      if (!meta) throw new Error(`malformed local receipt metadata (${envelope.id})`);
+      savedUpload = makePullReceiptUpload(envelope, { rc: Number(meta[1]), ms: Number(meta[2]), stdout: readFileSync(join(runDir, 'stdout'), 'utf8'), stderr: readFileSync(join(runDir, 'stderr'), 'utf8') });
+    }
+    executed = { ...savedUpload, runDir, markCollectedLocal: () => writeFileSync(join(runDir, 'collected'), '') };
+  } else {
+    const pullRes = await fetchFn(new URL('/v1/brain/relay/pregate/pull', opts.relayUrl), {
+      method: 'POST', signal: opts.signal, redirect: 'error',
+      headers: { authorization: `Bearer ${opts.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ capsule, host: opts.host, ...(opts.waitMs !== undefined ? { waitMs: opts.waitMs } : {}) }),
+    });
+    if (!pullRes.ok) {
+      const text = await pullRes.text().catch(() => '');
+      throw new Error(`pregate pull refused (${pullRes.status}): ${text.slice(0, 200)}`);
+    }
+    const pulled = (await pullRes.json()) as { envelope?: PregatePullEnvelope | null };
+    if (!pulled.envelope) return { status: 'idle' };
+    envelope = pulled.envelope;
+    writeAtomic(join(pendingDir, `${envelope.id}.json`), { envelope });
+    executed = await (opts.execute ?? executeDetachedEnvelopeLocally)(envelope, { ...(opts.stateDir ? { stateDir: opts.stateDir } : {}) });
+  }
+  const upload = savedUpload ?? makePullReceiptUpload(envelope, executed);
+  writeAtomic(join(pendingDir, `${envelope.id}.json`), { envelope, upload, runDir: executed.runDir });
   const upRes = await fetchFn(new URL('/v1/brain/relay/pregate/receipt', opts.relayUrl), {
     method: 'POST',
     signal: opts.signal,
@@ -472,8 +497,8 @@ export async function pullAndExecutePregateOnce(opts: PullWorkerOnceOpts): Promi
   if (ack.ok && ack.collected) executed.markCollectedLocal();
   return {
     status: 'completed',
-    id: pulled.envelope.id,
-    jobKey: pulled.envelope.jobKey,
+    id: envelope.id,
+    jobKey: envelope.jobKey,
     rc: executed.rc,
     already: Boolean(ack.already),
     collected: Boolean(ack.collected),

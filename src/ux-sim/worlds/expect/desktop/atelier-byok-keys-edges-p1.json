@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-BYOK-KEYS-EDGES-P1": {
+      "expect": "green",
+      "reason": "Settings tabs and individual code cards across seat refresh races.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

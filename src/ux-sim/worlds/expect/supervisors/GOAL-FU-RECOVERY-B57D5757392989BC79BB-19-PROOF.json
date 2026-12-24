@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-B57D5757392989BC79BB-19-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Steward resumes after restart; failed capsule retries and its open PR is queued."
+    }
+  }
+}

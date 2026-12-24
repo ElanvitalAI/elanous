@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reapGitLocks, reaperAuditPath } from './index.js';
+import { loadGitLockPolicy, reapGitLocks, reaperAuditPath, removesGitLocks } from './index.js';
 
 test('reap backs up and audits an ownerless nine-hour shallow lock', () => {
   const root = mkdtempSync(join(tmpdir(), 'git-lock-reap-'));
@@ -29,4 +29,15 @@ test('reap backs up and audits an ownerless nine-hour shallow lock', () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('an own machine without the tag is only listed', () => {
+  const tags = loadGitLockPolicy()!.removeTags, may = (host: Parameters<typeof removesGitLocks>[0]) => removesGitLocks(host, tags);
+  expect(may(undefined)).toBe(false);
+  expect(may({ hq: false })).toBe(false);
+  expect(may({ hq: false, tags: ['role:hand', 'role:gate'] })).toBe(false);
+  expect(may({ hq: false, tags: ['cleanup:git-locks'] })).toBe(true);
+  expect(may({ hq: false, tags: ['cloud:aws'] })).toBe(true);
+  expect(may({ hq: false, preemptible: true })).toBe(true);
+  expect(may({ hq: true })).toBe(true);
 });

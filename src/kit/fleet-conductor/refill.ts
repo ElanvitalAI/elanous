@@ -14,8 +14,9 @@ import { goalQueueFiles, queuedGoalWrites } from './goal-queue.js';
 import { REFILL_FILE } from '../run-table/index.js';
 import { isRepairKind } from './index.js';
 import { endTurn, tryTurn, turnHolder } from './turn.js';
-import { askBeforeTurn, atTurn, conductorLockHolder, cutOffLaunches, event, heldHosts, hostBatchRoom, leaveStarters, lightBatchRoom, loadsAtTurn, nodeAutopsy, nodeCheckpoint, nodeExecution, nodeHarvest, nodePlace, nodeVerify, readBeforeTurn, readLedger, readRecoveryBriefs, readyWithoutBrain, runPendingLaunches, saveLedger, takeQueuedGoals, takesSlot, writeGoalRow, type BatchRow, type ConductorDeps, type GoalRow, type LaunchJob } from './graph-nodes.js';
+import { askBeforeTurn, atTurn, captainHoldsOver, conductorLockHolder, cutOffLaunches, event, heldHosts, hostBatchRoom, leaveStarters, lightBatchRoom, loadsAtTurn, nodeAutopsy, nodeCheckpoint, nodeExecution, nodeHarvest, nodePlace, nodeVerify, readBeforeTurn, readLedger, readRecoveryBriefs, readyWithoutBrain, runPendingLaunches, saveLedger, takeQueuedGoals, takesSlot, writeGoalRow, type BatchRow, type ConductorDeps, type GoalRow, type LaunchJob } from './graph-nodes.js';
 import { reclaimSeats } from './seat-lease.js';
+import { goalsInChunk } from './lend-policy.js';
 import { askLeavingSpots, type LeavingIo } from '../../res-graphs/spot-leaving-ask.js';
 
 export interface RefillPolicy { readonly loopSec: number; readonly everySec: number; readonly roomSec: number; readonly placeBudgetSec: number; readonly turnWaitSec: number; readonly launchWaitSec: number; readonly leavingSec: number; readonly probeTimeoutSec: number; readonly probeMaxWaitSec: number; readonly jobsSec: number }
@@ -128,11 +129,13 @@ export function askLeaving(d: Pick<ConductorDeps, 'dir' | 'now' | 'runId'>, stat
   const said = askLeavingSpots(stateRoot, +d.now, rows.filter(b => !b.gateway).map(b => ({ status: 'running' as const, host: b.host })), io);
   if (said && (said.leaving.length || Object.keys(said.notAsked).length)) event(d, { kind: 'cloud-asked', asked: said.asked, leaving: said.leaving, notAsked: said.notAsked });
 }
-const readyOf = (d: ConductorDeps): string[] =>
-  Object.values(readLedger(d).goals).filter(g => g.status === 'verified' || (g.status === 'routed' && readyWithoutBrain(g, d.policy, d.goalSize))).map(g => g.id);
+const readyOf = (d: ConductorDeps): string[] => {
+  const l = readLedger(d), inChunk = goalsInChunk(l);   // free again when the chunk ends: that is news, so a pass starts for it
+  return Object.values(l.goals).filter(g => !inChunk.has(g.id) && (g.status === 'verified' || (g.status === 'routed' && readyWithoutBrain(g, d.policy, d.goalSize)))).map(g => g.id);
+};
 
 async function prepareRefillFactsBeforeTurn(d: ConductorDeps): Promise<{ recovery: Map<string, string>; ports: ConductorDeps['ports'] }> {
-  const fromQueue = queuedGoalWrites(d.dir).flatMap(w => w.op === 'launch' ? [w.row as GoalRow] : []);
+  const fromQueue = queuedGoalWrites(d.dir).flatMap(w => w.op === 'launch' || w.op === 'repair' ? [w.row as GoalRow] : []);
   const targets = [...Object.values(readLedger(d).goals), ...fromQueue]
     .filter(g => g.status === 'routed' && readyWithoutBrain(g, d.policy, d.goalSize));
   const recovery = await readRecoveryBriefs(d, new Set(targets.filter(g => g.id.startsWith('FU-RECOVERY-')).map(g => g.id)));
@@ -164,7 +167,7 @@ export async function nodeRefill(deps: ConductorDeps, known?: readonly EndedBatc
   };
   const out = placedOut(d);
   const ended = (known ?? (out.length ? await d.ports.endedBatches?.(out) ?? [] : [])).filter(b => !last?.tried.includes(b.id));
-  const why = refillWhy(ended, roomOf(d), readyOf(d), last, takenBack, goalQueueFiles(d.dir)) ?? (cutOffLaunches(d, readLedger(d)).length ? 'reconcile cut-off launch' : null);
+  const why = refillWhy(ended, roomOf(d), readyOf(d), last, takenBack, goalQueueFiles(d.dir)) ?? (cutOffLaunches(d, readLedger(d)).length ? 'reconcile cut-off launch' : captainHoldsOver(readLedger(d), d.now).length ? 'the time of a captain is over' : null);
   if (!why) { save(last ?? { room: {}, left: [], more: false, tried: [] }); return { outcome: 'none', more: Object.values(readLedger(d).batches).some(b => b.state === 'placed' && b.launching) }; }
   const ids = new Set(ended.map(b => b.id)), ahead = ended.length ? await readBeforeTurn(d, ids) : undefined;
   // REFILL-WAITS-FOR-ITS-TURN (12-23 11:38Z: nine minutes without a pass, 12 seats free. It peeked once, saw a node at work and went away without a

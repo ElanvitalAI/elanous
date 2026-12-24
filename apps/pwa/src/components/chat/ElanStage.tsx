@@ -36,6 +36,8 @@ import { createStageFx, type FxLayout, type FxRect, type StageFx } from '@/lib/e
 import {
   interactionText, stageWires, visibleTiles, type StagePolicy, type StageState, type StageTile,
 } from '../../../../../src/work-canvas/elan-stage';
+import { organEnd } from '../../../../../src/work-canvas/work-board';
+import { useWords } from '@/lib/screen-words';
 import { tileMotions, usePrefersReducedMotion, useStageEffectsPref, WireLayer } from './ElanStageEffects';
 import { useStageFeed } from './use-elan-stage-feed';
 
@@ -125,6 +127,7 @@ export function ElanStage({ project, children, replay }: {
   const [selection, setSelection] = useState<{ project: string | null; stageRef: string } | null>(null);
   // CUSTOMER-A 예행 4 — the «Organ dissolved» summary sat over the top of the conversation for every later answer; the owner closes
   // it (the run card in the conversation and the Work shelf keep the artifacts). Closed per organ — a new run shows its own.
+  const words = useWords();
   const [closedSummary, setClosedSummary] = useState<string | null>(null);
   const feed = useStageFeed(project, desktop ? desktopOrganLink : null, selection?.project === project ? selection.stageRef : null, !replay);
   const { state, policy, animateFrom, lastLineAt, stale } = replay
@@ -323,9 +326,10 @@ export function ElanStage({ project, children, replay }: {
     return (
       <OrganStageSelection.Provider value={openRun}>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {state.phase === 'dissolved' && state.organ && closedSummary !== state.organ && (
+        {/* A goal's run (copilot-…) has its own card in the chat, in the person's words (GoalRunCard). */}
+        {state.phase === 'dissolved' && state.organ && !state.organ.startsWith('copilot-') && closedSummary !== state.organ && (
           <div data-elanous-stage-summary className="mx-4 mt-3 shrink-0 rounded-lg border border-border bg-card px-3 py-2 text-sm">
-            <div className="flex items-center gap-2"><StatusDot status="ok" label="Done" /><b>Organ dissolved</b><span className="min-w-0 flex-1 truncate text-muted-foreground">{state.summary ?? ''}</span>
+            <div className="flex items-center gap-2"><StatusDot status={organEnd(state.summary) === 'finished' ? 'ok' : 'need'} label="Done" /><b>{organEnd(state.summary) === 'finished' ? 'Organ dissolved' : words(organEnd(state.summary) === 'failed' ? 'Not finished' : 'Waiting for your answer')}</b><span className="min-w-0 flex-1 truncate text-muted-foreground">{organEnd(state.summary) === 'finished' ? state.summary ?? '' : ''}</span>
               <button type="button" data-elanous-stage-summary-close aria-label="Close the organ summary" title="Close"
                 className="shrink-0 rounded px-1.5 text-muted-foreground hover:bg-muted" onClick={() => setClosedSummary(state.organ)}>×</button></div>
             <p className="mt-1 text-xs text-muted-foreground">

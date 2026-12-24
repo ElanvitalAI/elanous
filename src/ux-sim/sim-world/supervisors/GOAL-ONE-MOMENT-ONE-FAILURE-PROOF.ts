@@ -29,6 +29,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         atTheLimit: judge(Array.from({ length: n }, (_, i) => i * gap)),
       };
       ctx.recorder.event('one.moment', seen);
+      const expected = { recorded: [], dead: [p.downHealth], deadInBursts: [p.downHealth], oneShort: [], answered: [], atTheLimit: [p.downHealth] };
+      if (JSON.stringify(seen) !== JSON.stringify(expected))
+        return simWorldFailure(`C1 failure moments were counted incorrectly; expected ${JSON.stringify(expected)}, observed ${JSON.stringify(seen)}.`);
       assert.deepEqual(seen, { recorded: [], dead: [p.downHealth], deadInBursts: [p.downHealth], oneShort: [], answered: [], atTheLimit: [p.downHealth] });
       return { ok: true };
     } catch (error) { return simWorldFailure(String(error)); }

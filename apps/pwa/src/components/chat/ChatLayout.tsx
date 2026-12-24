@@ -1,5 +1,6 @@
 'use client';
 
+import { halfAnswerContinuation } from './half-answer-continuation';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import { MoreHorizontal } from 'lucide-react';
 import Link from 'next/link';
@@ -17,11 +18,14 @@ import type { ShellActivitySnapshot } from '@/components/shell/activity-snapshot
 import { ChatHistory } from './ChatHistory';
 import { DashboardCardGrid } from './DashboardCardGrid';
 import { ProjectKnowledgeAside } from './ProjectKnowledgeAside';
+import { ChatPlacePanel } from './ChatPlacePanel';
 import { ElanStage } from './ElanStage';
-import { CHAT_STOP_EVENT } from '@/lib/browser-activity';
+import { CHAT_STOP_EVENT, stopBrowserWaitForMessage } from '@/lib/browser-activity';
 import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { projectTabs } from '@/lib/project-living';
 import { ChatInput } from './ChatInput';
+import { namedWeaveEdit, undoWeaveEdit } from './weave-named-edit';
+import { pushWeaveDraftBlock } from '@/lib/chat-runtime';
 import { ChatQueueChips } from './ChatQueueChips';
 import { clearChatQueue, dequeueChat, enqueueChat, removeChat, type ChatQueueEntry } from '@/lib/chat-queue';
 import { ChatDropOverlay } from './ChatDropOverlay';
@@ -29,8 +33,10 @@ import { nextDropOverlay, type DropOverlayState } from '@/lib/drop-overlay';
 import { isBareWebChatOrigin } from '@/lib/daemon-config';
 import { dispatchHudSegmentEnvelope } from '@/lib/chat-runtime';
 import { restorableChatMessages } from '@/lib/session-restore';
+import { SessionsStoreApi } from '@/lib/sessions-store-api';
+import { catchUpMessages, reopenWhenLost } from '@/lib/acp-reopen';
 import { chatProjectId, generateSessionId, projectSessionId } from '@/lib/daemon-session';
-import { writeSharePrefill } from '@/lib/share-prefill';
+import { SHARE_PREFILL_KEY, writeSharePrefill } from '@/lib/share-prefill';
 import { HOME_CHAT_SUBMIT_PARAM, takeHomeChatSubmit } from '@/lib/home-chat-submit';
 import { DebugTapDrawer, type DebugTapLine } from './blocks/DebugTapDrawer';
 import { applyFeedbackEnvelope } from '@/lib/feedback-block-accumulator';
@@ -71,11 +77,14 @@ import {
 } from '@/lib/attachment-content';
 import { NEXUS_URL_MISSING } from '@/lib/nexus-url-missing';
 import { GoalDraftCard, type GoalDraftAccept } from '@/components/goal/GoalDraftCard';
-import { draftGoal, goalStartedIn as goalStartedOnDevice, markGoalStarted, startGoal } from '@/lib/goal-entry';
+import { ChatGoalRun } from '@/components/goal/GoalRunCard';
+import { draftGoal, goalRunOf, goalStartedIn as goalStartedOnDevice, markGoalStarted, moveGoal, rememberGoalRun, startGoal, type StartedGoal } from '@/lib/goal-entry';
 import { startInProject } from '@/lib/new-project';
 import type { DraftAnswer, EntryProject } from '../../../../../src/copilot/entry';
 import { applyBrowserSelection, BROWSER_SELECTION_EVENT, browserSelectionNote } from '@/lib/browser-selection-chip';
 import { composeTurnText, formatLocalNote, ingestLocalNotes, isLocalNoteId, LOCAL_NOTE_LIMIT_NOTICE } from '@/lib/local-note-attach';
+import { answerFailureWords, failureKindOf } from '@/lib/answer-failure';
+import { useKorean, useWords } from '@/lib/screen-words';
 import { createChatScreenEntry, type ScreenStartPrompt } from '@/lib/chat-screen-entry';
 import { ScreenStartCard } from './ScreenStartCard';
 
@@ -134,10 +143,14 @@ export interface ChatLayoutProps {
   conversationButton?: ReactNode;
 }
 
+const isLost = (acp: AcpConnection): boolean => acp.state === 'CLOSED' || acp.state === 'FAILED';
+
 export function ChatLayout(props: ChatLayoutProps = {}) {
   const memberNexus = useOptionalNexusClient();
   const memberBoardApi = useMemo(() => memberNexus ? createMemberMiniBoardApi(memberNexus.baseUrl) : null, [memberNexus?.baseUrl]);
   const { compact } = useCompactMode();
+  const korean = useKorean();
+  const words = useWords();
   const [moreOpen, setMoreOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [approvalCount, setApprovalCount] = useState(0);
@@ -224,7 +237,11 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     return () => { active = false; };
   }, [client, sessionId, shell.desktop]);
   const livingProject = projectBinding?.session === sessionId ? projectBinding.project : null;
-  const [composerPrefill, setComposerPrefill] = useState<{ text: string; id: number }>();
+  const [composerPrefill, setComposerPrefill] = useState<{ text: string; id: number; replace?: boolean }>();
+  const backInFlight = useRef(false);
+  const [backBusy, setBackBusy] = useState(false);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const shareHandoffRef = useRef<string | null>(null);
   const shareMountedRef = useRef(false);
   const [shareRetryId, setShareRetryId] = useState<string | null>(null);
@@ -260,11 +277,44 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     queueRef.current = next;
     setQueue(next);
   };
+  const backToMessage = async (index: number): Promise<void> => {
+    if (backInFlight.current || pending || turnActiveRef.current || queueRef.current.length || !sessionId || restoredSession !== sessionId) return;
+    if (pendingAttachments.length) { toast.error('Remove attachments before restarting from a message.'); return; }
+    const snapshot = messagesRef.current;
+    const selected = snapshot[index];
+    if (!selected || selected.role !== 'user') return;
+    backInFlight.current = true;
+    setBackBusy(true);
+    try {
+      const original = await client.fetchJson<{ messages?: { role: string; content: unknown }[] }>(`/v1/sessions/store/${encodeURIComponent(sessionId)}?ifExists=1`);
+      if (!Array.isArray(original.messages)) throw new Error('Could not read the original conversation');
+      const storedUsers = original.messages.filter(m => m.role === 'user' && typeof m.content === 'string' && m.content.trim()).map(m => m.content);
+      const shownUsers = snapshot.filter(m => m.role === 'user').map(m => m.text);
+      if (JSON.stringify(storedUsers) !== JSON.stringify(shownUsers)) throw new Error('The conversation changed. Reload it before restarting.');
+      if (currentSessionRef.current !== sessionId || messagesRef.current !== snapshot || turnActiveRef.current) return;
+      const beforeUser = snapshot.slice(0, index + 1).filter(m => m.role === 'user').length;
+      if (!window.confirm(words('Start again from this message? The current input will be replaced. The original conversation remains in your history.'))) return;
+      const result = await new SessionsStoreApi(client).fork(sessionId, { beforeUser });
+      if (!result.ok || !result.id || typeof result.draft !== 'string' || result.draft !== selected.text) throw new Error('Could not prepare the selected message');
+      if (currentSessionRef.current !== sessionId || messagesRef.current !== snapshot || turnActiveRef.current) return;
+      // The page remounts this view for another conversation, which would lose the message put back in the input.
+      props.onSessionAdopt?.(result.id);
+      setSessionId(result.id);
+      setComposerPrefill(previous => ({ text: result.draft!, id: (previous?.id ?? 0) + 1, replace: true }));
+    } catch (error) {
+      if (currentSessionRef.current === sessionId) toast.error(error instanceof Error ? error.message : 'Could not restart the conversation');
+    } finally {
+      backInFlight.current = false;
+      setBackBusy(false);
+    }
+  };
   const [turnBusyBanner, setTurnBusyBanner] = useState<TurnBusyBanner | null>(null);
   // Phase B-3 (PWA chat streaming · 2026-05-06) — Stop button + Esc
   // abort wire. Holds the AbortController for the in-flight turn so
   // the user can cancel mid-stream; null when no turn is running.
   const [abortController, setAbortController] = useState<AbortController | null>(null);
+  const [observedTurnSession, setObservedTurnSession] = useState<string | null>(null);
+  const observingTurn = sessionId !== null && observedTurnSession === sessionId;
   // WT-N-1b/2b — attachment queue: each upload via Camera/File buttons
   // pushes its meta here; submit drains it into the user text and the
   // message body so the LLM sees both the path list and any caption.
@@ -419,6 +469,9 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   // routes via `runChatTurnAcp` (ACP `session/prompt` RPC + chunks
   // listener) instead of REST `/v1/prompt/stream`. cleanup nulls it.
   const acpRef = useRef<ReturnType<typeof client.connectAcp> | null>(null);
+  // CHAT-RECONNECTS-ITSELF — a lost connection is opened again: approval cards and other devices' answers come only through it.
+  const [acpRound, setAcpRound] = useState(0);
+  const lostRef = useRef<{ sessionId: string | null; attempt: number; cutOff: string | null }>({ sessionId: null, attempt: 0, cutOff: null });
   // M4 of PLAN-ask-user-question-cross-surface-2026-05-13 — mirror the
   // acpRef into state so the AskQuestion hook re-registers its handlers
   // when the connection is replaced (reconnect path). useAskQuestion is
@@ -529,24 +582,30 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   const handleSubmitRef = useRef<(text: string, queued?: boolean) => Promise<void>>(async () => {});
 
   const handleStop = useCallback((): void => {
-    abortController?.abort();
-    debugLog('webterm.chat.stop', { had: !!abortController });
-  }, [abortController]);
+    if (abortController) abortController.abort();
+    else if (observingTurn && sessionId && acpRef.current) {
+      void acpRef.current.send('session/cancel', { sessionId }).catch((error) => {
+        debugLog('webterm.chat.stop.failed', { reason: String(error) });
+        toast.error('Could not stop the answer. Try again.');
+      });
+    }
+    debugLog('webterm.chat.stop', { had: !!abortController, observingTurn });
+  }, [abortController, observingTurn, sessionId]);
 
   // DESKTOP-SIMPLE-MODE — Stop on the chat's browser widget and on the desktop browser's toolbar stops this same turn.
   useEffect(() => {
-    if (!abortController || typeof window === 'undefined') return;
+    if ((!abortController && !observingTurn) || typeof window === 'undefined') return;
     const onStop = (): void => handleStop();
     window.addEventListener(CHAT_STOP_EVENT, onStop);
     return () => window.removeEventListener(CHAT_STOP_EVENT, onStop);
-  }, [abortController, handleStop]);
+  }, [abortController, observingTurn, handleStop]);
 
   // Phase B-3 — global Esc binding. Only active while a turn is
   // running. Excludes Esc when typing in inputs/textareas so the
   // user can still clear typed text without aborting the turn (the
   // composer handles its own Esc semantics elsewhere).
   useEffect(() => {
-    if (!abortController) return;
+    if (!abortController && !observingTurn) return;
     const onKey = (ev: KeyboardEvent): void => {
       if (ev.key !== 'Escape') return;
       const target = ev.target as HTMLElement | null;
@@ -559,7 +618,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [abortController, handleStop]);
+  }, [abortController, observingTurn, handleStop]);
 
 
   const handleAttached = useCallback((entries: AttachmentMeta[]): void => {
@@ -698,7 +757,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
           // ⛔⭐ 선별은 `session-restore.ts` 가 한다 — 여기 인라인으로 두면 시험이 못 문다.
           //   📏 2026-08-22: 이 자리가 `[tool_use]`/`[tool_result]` 를 «그대로» 그려서
           //     복원된 화면의 **69%(472 중 327줄)** 가 그 글자였다.
-          if (prev.some((message) => !message.id.startsWith('m-card-resume-') && !message.id.startsWith('m-browser-rfp-'))) return prev; // 진행 중인 일반 턴 보존
+          if (prev.some((message) => !message.id.startsWith('m-card-resume-') && !message.id.startsWith('m-browser-rfp-') && !(message.id.startsWith('m-acp-') && message.streaming))) return prev; // 진행 중인 일반 턴 보존
           // The store has no card job/message ids. Equal text cannot prove that
           // a stored reply belongs to this poll, so preserve the entire history.
           return [...restorableChatMessages(r.messages!, Date.now()), ...prev];
@@ -713,6 +772,23 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     })();
     return () => { alive = false; };
   }, [sessionId, client]);
+
+  // The initial history request may race session/load. After recovery, merge only
+  // recovered rows so the existing live-turn and history behavior is unchanged.
+  useEffect(() => {
+    if (!sessionId || !acpForAsk || acpRound > 0) return; // a page that comes back reads the whole conversation once, below
+    let alive = true;
+    void (async () => {
+      try {
+        const loaded = await acpForAsk.ready;
+        if (!alive || loaded !== sessionId) return;
+        const result = await client.fetchJson<{ messages?: Array<{ role: string; content: string }> }>(`/v1/sessions/store/${encodeURIComponent(sessionId)}?ifExists=1`);
+        const recovered = restorableChatMessages(result.messages ?? [], Date.now()).filter(message => message.halfAnswer);
+        if (alive) setMessages(previous => [...previous, ...recovered.filter(row => !previous.some(existing => existing.halfAnswer?.turnId === row.halfAnswer?.turnId))]);
+      } catch { if (alive) toast.error('Could not read the half answer'); }
+    })();
+    return () => { alive = false; };
+  }, [sessionId, client, acpForAsk, acpRound]);
 
   const handleRemoveAttachment = useCallback((id: string): void => {
     setPendingAttachments((prev) => prev.filter((e) => e.id !== id));
@@ -956,6 +1032,28 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       return;
     }
 
+    const undone = attached.length === 0 ? undoWeaveEdit(messages, text) : null;
+    if (undone) {
+      append({ id: `weave-undo-${Date.now()}`, role: 'assistant', text: 'Undone. This is the draft before that change.', blocks: [undone], timestamp: Date.now() });
+      return;
+    }
+    const namedEdit = attached.length === 0 ? namedWeaveEdit(messages, text) : null;
+    if (namedEdit) {
+      setPending(true);
+      try {
+        const result = await client.fetchJson<unknown>('/v1/graphs/author/chat', { method: 'POST', body: JSON.stringify(namedEdit) });
+        const blocks: ChatBlock[] = [];
+        pushWeaveDraftBlock(blocks, 'author_weave', result);
+        append({ id: `weave-edit-${Date.now()}`, role: 'assistant', text: blocks.length ? '' : 'No draft came back.', blocks: blocks.map(block => block.kind === 'weave_draft' ? { ...block, edited: true as const } : block), timestamp: Date.now() });
+      } catch (error) {
+        append(newMetaMessage(`Could not edit the card: ${error instanceof Error ? error.message : String(error)}`));
+      } finally {
+        setPending(false);
+        setTurnBusyBanner((previous) => reduceTurnBusyBanner(previous, { kind: 'turn-end' }));
+      }
+      return;
+    }
+
     setPending(true);
     // DESKTOP-SIMPLE-MODE · Running — this conversation shows in the chat list's «Running» section until the turn ends.
     const runningAs = currentSessionRef.current;
@@ -997,6 +1095,9 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     // Keep the turn's own lease across the session-adoption effect cleanup.
     // The handshake may replace a stale stored id before session/prompt starts.
     let turnAcp: AcpConnection | null = null;
+    // CHAT-RECONNECTS-ITSELF — the page may still wait for its next try. A message sent now opens a connection for its own
+    // answer, and approval cards come through that one: the page takes the same connection at once.
+    if (useAcpPath && acpInst && isLost(acpInst)) setAcpRound((n) => n + 1);
     debugLog('webterm.chat.runturn.path', { useAcpPath, hasAcp: !!acpInst, hasSession: !!sessionId });
     const onPartial = (full: string, segmentStart?: number): void => {
       setMessages((prev) =>
@@ -1027,6 +1128,8 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
             conductor: conductorTurnMeta(),
             onPartial,
             onPartialBlocks,
+            // While this message waits, the answer of the other window is shown as that window's answer.
+            onWaiting: (waiting) => { localTurnInFlightRef.current = !waiting; },
           })
         : await runChatTurnStreaming(composedText, ctx, {
             signal: ac.signal,
@@ -1050,6 +1153,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       if (newSessionId && newSessionId !== sessionId && currentSessionRef.current === sessionId) {
         adoptedSessionRef.current = newSessionId;
         currentSessionRef.current = newSessionId;
+        takeGoalAlong(sessionId, newSessionId);
         setSessionId(newSessionId);
       }
     } catch (err) {
@@ -1069,10 +1173,12 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         );
         debugLog('webterm.chat.runturn.stream.abort', { reason: msg });
       } else {
+        const failure = failureKindOf(err);
+        if (turnAcp && isLost(turnAcp) && lostRef.current.sessionId === sessionId) lostRef.current.cutOff = placeholderId;
         // Preserve the partial answer for inspection without presenting it as final.
         setMessages((prev) => prev.map((m) => m.id === placeholderId
-          ? { ...m, streaming: false, incomplete: true, meta: { ...m.meta, stopReason: msg } } : m));
-        toast.error(`chat failed: ${msg}`);
+          ? { ...m, streaming: false, incomplete: true, meta: { ...m.meta, stopReason: msg, ...(failure ? { failure } : {}) } } : m));
+        toast.error(answerFailureWords(failure, korean));
         // ⛔⭐⭐⭐ **사용자가 보는 실패를 «관측에도» 남긴다.**
         //   📏 2026-08-22 실측(19차 `[F]` 라이브): 화면엔 `error: socket closed: 1006` 이 떴는데
         //   ***`elanous logs` 에는 이 갈래의 흔적이 «하나도» 없었다*** — 바로 위 중단 갈래는 내는데
@@ -1101,6 +1207,8 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         setComposerPrefill((previous) => ({ text, id: (previous?.id ?? 0) + 1 }));
       } else {
         updateQueue(result.queue);
+        // Only a message that was taken ends the wait; one sent back to the box leaves it running.
+        if (!queued && turnActiveRef.current) stopBrowserWaitForMessage(abortController);
       }
       return;
     }
@@ -1151,50 +1259,87 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   const [goalDraft, setGoalDraft] = useState<{ text: string; draft: Extract<DraftAnswer, { kind: 'goal' }>; projects: EntryProject[] } | null>(null);
   const [goalBusy, setGoalBusy] = useState(false);
   const [goalError, setGoalError] = useState('');
+  // CHAT-FIRST-LINE-SHOWS-AT-ONCE — while the conductor looks at the first line, the page already shows it, with «Thinking…» and Stop
+  const [goalDrafting, setGoalDrafting] = useState<{ shown: ChatMessage[]; stop: AbortController } | null>(null);
   // the conversation that already started a goal: its next lines are the chat (talking to the running work), never a new draft
   const goalStartedIn = useRef<string | null>(null);
+  // GOAL-RUN-SAYS — the goal this conversation started (kept on the device): its card says how it goes
+  const [goalRun, setGoalRun] = useState<{ sessionId: string; started: StartedGoal } | null>(null);
+  /** The conversation this page opened with (not one the person began on it). */
+  const arrivedIn = useRef(sessionId);
+  if (!arrivedIn.current) arrivedIn.current = sessionId;
+  useEffect(() => {
+    let started: StartedGoal | null = null;
+    try { started = goalRunOf(window.localStorage, sessionId); } catch { started = null; }
+    setGoalRun(started && sessionId ? { sessionId, started } : null);
+  }, [sessionId]);
   // ⊕ remembered on the device, so a reload does not turn the chat's next line into a second goal
   const goalStartedStored = (id: string | null | undefined): boolean => { try { return goalStartedOnDevice(window.localStorage, id); } catch { return false; } };
+  // the same conversation under the id the service gave it: its started goal (and «no second goal») goes with it
+  const takeGoalAlong = (from: string | null | undefined, to: string): void => {
+    if (goalStartedIn.current && goalStartedIn.current === from) goalStartedIn.current = to;
+    if (arrivedIn.current === from) arrivedIn.current = to;
+    try { moveGoal(window.localStorage, from, to); } catch { /* no storage: this page still holds the ref */ }
+  };
   // an open goal card belongs to its conversation: switching conversations closes it (its line was never sent anywhere else)
-  useEffect(() => { setGoalDraft(null); setGoalError(''); }, [sessionId]);
+  useEffect(() => { setGoalDraft(null); setGoalError(''); setGoalDrafting((drafting) => { drafting?.stop.abort(); return null; }); }, [sessionId]);
+  const sendQueued = (): void => setTurnCompleted({ generation: sessionGenerationRef.current, sessionId: currentSessionRef.current });
   const submitFromComposer = async (text: string): Promise<void> => {
     const line = text.trim();
-    // one goal at a time: while a draft is being made or its card is open, the line goes back to the box (nothing is lost)
+    // while the first line is looked at, the next one waits in the queue, as during any answer
+    if (turnActiveRef.current) return handleSubmit(text);
+    // one goal at a time: while its card is open or it is being started, the line goes back to the box (nothing is lost)
     if (goalBusy || goalDraft) { setComposerPrefill((previous) => ({ text, id: (previous?.id ?? 0) + 1 })); toast.info('Answer the goal card first'); return; }
     const entry = shell.desktop && messages.length === 0 && !pending && pendingAttachments.length === 0 && !!line && !/^[:/]/.test(line)
       && composerPrefill?.text !== text && goalStartedIn.current !== sessionId && !goalStartedStored(sessionId);
     if (!entry) return handleSubmit(text);
     setGoalBusy(true); setGoalError('');
+    const stop = new AbortController();
+    setGoalDrafting({ stop, shown: [newUserMessage(text), { id: 'm-goal-drafting', role: 'assistant', text: '', streaming: true, timestamp: Date.now(), meta: { provider: config.provider } }] });
+    setAbortController(stop);
+    turnActiveRef.current = true;
+    const drafted = (): void => { turnActiveRef.current = false; setGoalBusy(false); setGoalDrafting(null); setAbortController((c) => (c === stop ? null : c)); };
     // the draft belongs to the conversation it was asked in: an answer that arrives after a switch is dropped (the line goes
-    // back to that conversation's box only if it is still open — never into another conversation)
+    // back to that conversation's box only if it is still open — never into another conversation). A line sent in the new
+    // conversation meanwhile waited for this draft: every way out sends it.
     const askedIn = sessionId;
-    const draft = await draftGoal(client, line, livingProject);
-    if (currentSessionRef.current !== askedIn) { setGoalBusy(false); debugLog('desktop.goal-entry.dropped', { askedIn, now: currentSessionRef.current }); return; }
-    if (draft.kind !== 'goal') { setGoalBusy(false); return handleSubmit(text); }
+    const draft = await draftGoal(client, line, livingProject, stop.signal);
+    // Stopped before anything was sent: the words go back to the box. Sent again as they are, they are a chat line.
+    if (stop.signal.aborted && currentSessionRef.current === askedIn) { drafted(); setComposerPrefill((previous) => ({ text, id: (previous?.id ?? 0) + 1 })); sendQueued(); return; }
+    if (currentSessionRef.current !== askedIn) { drafted(); debugLog('desktop.goal-entry.dropped', { askedIn, now: currentSessionRef.current }); sendQueued(); return; }
+    if (draft.kind !== 'goal') { drafted(); return handleSubmit(text, true); }
     let projects: EntryProject[] = [];
     if (!livingProject) {
       try { projects = (await client.fetchJson<{ projects?: EntryProject[] }>('/v1/projects')).projects ?? []; } catch { projects = []; }
     }
-    setGoalBusy(false);
-    if (currentSessionRef.current !== askedIn) return;
+    drafted();
+    if (currentSessionRef.current !== askedIn) { sendQueued(); return; }
     setGoalDraft({ text: line, draft, projects });
   };
   const acceptGoal = async (goal: NonNullable<typeof goalDraft>, accepted: GoalDraftAccept): Promise<void> => {
     setGoalBusy(true); setGoalError('');
     const started = await startGoal(client, { goal: goal.text, projectId: accepted.projectId, doneWhen: accepted.doneWhen, deliverable: goal.draft.deliverable });
     setGoalBusy(false);
-    if (!started.ok) { setGoalError(`Not started: ${started.message}`); return; }
+    if (!started.ok) { setGoalError(started.message); return; }
     debugLog('desktop.goal-entry.start', { run: started.run, project: accepted.projectId, checks: accepted.doneWhen.length, picked: !livingProject });
     setGoalDraft(null);
     goalStartedIn.current = sessionId;
     try { markGoalStarted(window.localStorage, sessionId); } catch { /* the ref still holds it for this page */ }
+    const run: StartedGoal = { run: started.run, goal: goal.text, projectId: accepted.projectId, doneWhen: accepted.doneWhen, deliverable: goal.draft.deliverable };
     // The run belongs to the project: this chat's Elan stage blooms when its organ forms. A picked project opens its own chat.
-    if (accepted.projectId !== livingProject) {
-      const project = { id: accepted.projectId, name: goal.projects.find((p) => p.id === accepted.projectId)?.name ?? accepted.projectId };
+    if (accepted.projectId === livingProject) {
+      try { rememberGoalRun(window.localStorage, sessionId, run); } catch { /* shown on this page only */ }
+      setGoalRun({ sessionId, started: run });
+      sendQueued();
+    }
+    else {
+      // the page moves to the project's own chat: lines still waiting here go with it, in its box
+      if (queueRef.current.length) { try { window.sessionStorage.setItem(SHARE_PREFILL_KEY, queueRef.current.map((entry) => entry.text).join('\n')); } catch { /* no storage: the lines stay on this page */ } }
+      const project = { id: accepted.projectId, name: accepted.projectName ?? goal.projects.find((p) => p.id === accepted.projectId)?.name ?? accepted.projectId };
       let storage: Storage | null = null;
       try { storage = window.localStorage; } catch { storage = null; }
       // the project's fresh chat is where the goal runs: its next lines are chat (talk to the running work), not a new goal
-      await startInProject(client, project, { storage, newSessionId: () => { const id = generateSessionId(); markGoalStarted(storage, id); return id; }, go: (url) => window.location.assign(url) });
+      await startInProject(client, project, { storage, newSessionId: () => { const id = generateSessionId(); markGoalStarted(storage, id); rememberGoalRun(storage, id, run); return id; }, go: (url) => window.location.assign(url) });
     }
   };
 
@@ -1390,6 +1535,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
             adoptedSessionRef.current = issued;
             currentSessionRef.current = issued;
             props.onSessionAdopt?.(issued);
+            takeGoalAlong(sessionId, issued);
             setSessionId(issued);
           }
         },
@@ -1398,8 +1544,24 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       debugLog('webterm.chat.acp.connect-failed', { reason: String(e) });
       return;
     }
+    const opened = acp;
     acpRef.current = acp;
     setAcpForAsk(acp);
+    if (lostRef.current.sessionId !== sessionId) lostRef.current = { sessionId, attempt: 0, cutOff: null };
+    const lost = lostRef.current;
+    let current = true;
+    const stopWatching = reopenWhenLost(acp, lost.attempt, () => { lost.attempt += 1; setAcpRound((n) => n + 1); });
+    if (acpRound > 0) void (async () => {
+      if (!await opened.ready || !current) return;
+      lost.attempt = 0;
+      const r = await client.fetchJson<{ messages?: { role: string; content: string }[] }>(`/v1/sessions/store/${encodeURIComponent(sessionId)}?ifExists=1`);
+      if (!current || !r?.messages) return;
+      const { cutOff } = lost;
+      lost.cutOff = null;
+      const now = Date.now();
+      const stored = restorableChatMessages(r.messages, now).map((m) => ({ ...m, id: `back-${now}-${m.id}` }));
+      setMessages((prev) => catchUpMessages(prev, stored, cutOff));
+    })().catch((e) => { debugLog('webterm.chat.acp.catch-up-failed', { reason: String(e) }); });
     // ⛔⭐⭐⭐⭐ **관측의 «대체 통로»를 연다** — 19차 `[F]` · 2026-08-22 실측.
     //   HTTP 가 굶으면(SSE 가 커넥션 한도를 먹으면) `POST /v1/debug-logs/batch` 가 영영 큐에 서고
     //   ***관측이 통째로 사라진다.*** 그때 ***이 WebSocket 은 멀쩡히 돌고 있었다*** — 채팅이 됐다.
@@ -1414,6 +1576,9 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     const dispose = runAcpForeignTurnObserver(acp, sessionId, {
       isLocalTurnInFlight: () => localTurnInFlightRef.current,
       isRemoteSseTurnInFlight: () => remoteSseTurnPlaceholderRef.current !== null,
+      onAutomationLine: (text) => {
+        setMessages((prev) => [...prev, { id: `m-auto-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, role: 'user', text, timestamp: Date.now() }]);
+      },
       onPlaceholder: ({ sessionId: turnSessionId }) => {
         setTurnBusyBanner((previous) => reduceTurnBusyBanner(previous, { kind: 'turn-begin' }));
         const id = `m-acp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1426,7 +1591,11 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
           meta: { provider: config.provider },
         };
         debugLog('webterm.chat.acp.foreign-placeholder', { id, turnSessionId });
-        setMessages((prev) => [...prev, placeholder]);
+        setObservedTurnSession(turnSessionId);
+        // The answer that the lost connection cut off is still being written: its whole text so far comes with this one.
+        const { cutOff } = lost;
+        lost.cutOff = null;
+        setMessages((prev) => [...prev.filter((m) => m.id !== cutOff), placeholder]);
         return id;
       },
       onPartialBlocks: (placeholderId, blocks) => {
@@ -1464,18 +1633,23 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
               } : {}),
             }
           : message));
+        setObservedTurnSession((current) => current === sessionId ? null : current);
+        if (isLost(opened)) lost.cutOff = placeholderId;
         debugLog('webterm.chat.acp.foreign-finalize', { placeholderId });
       },
     });
     return () => {
+      current = false;
+      stopWatching();
       dispose();
+      setObservedTurnSession((current) => current === sessionId ? null : current);
       // ⛔ 연결이 죽은 뒤에도 폴백이 남아 있으면 «죽은 통로»로 보내며 조용히 실패한다.
       setDebugForwardFallback(null);
       try { acp?.close(); } catch { /* swallow */ }
       if (acpRef.current === acp) acpRef.current = null;
       setAcpForAsk(null);
     };
-  }, [client, sessionId, config.baseUrl, config.provider]);
+  }, [client, sessionId, config.baseUrl, config.provider, config.token, acpRound]);
 
   // An inbound AskUserQuestion's "Chat about this" action fills the
   // mounted composer as well as the shared one-shot handoff.
@@ -1559,7 +1733,14 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         </div> : <ElanStage project={livingProject ?? chatProjectId() ?? null}>
           {/* DESKTOP-ELAN-STAGE — when an organ works for this project the conversation blooms into Elan tiles (it continues
               inside the captain tile) and folds back when the organ dissolves. */}
-          <ChatHistory messages={messages} pending={pending} mobileSimple={!!(props.mobileSimple && compact)} />
+          <ChatHistory messages={goalDrafting ? [...messages, ...goalDrafting.shown] : messages} pending={pending || !!goalDrafting || observingTurn || backBusy} mobileSimple={!!(props.mobileSimple && compact)} onWeaveDraft={(id, choice, draft) => {
+            setMessages(previous => previous.map(message => message.id !== id ? message : {
+              ...message, blocks: message.blocks?.map(block => block.kind === 'weave_card_choice' && block.choice === choice ? { kind: 'weave_draft' as const, edited: true as const, draft } : block),
+            }));
+          }} onContinue={(message) => {
+            if (!message.halfAnswer) return;
+            void executeTurn(halfAnswerContinuation(message.halfAnswer.tools), true);
+          }} onBackToMessage={(index) => { void backToMessage(index); }} />
         </ElanStage>}
         <DashboardCardGrid messages={messages} />
         <MemberProposalCard api={memberBoardApi} />
@@ -1591,10 +1772,16 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
             </button>
           </div>
         )}
+        {/* «이 대화의 폴더» — 대화 열 바닥의 접힌 한 줄 (CHAT-PLACE-PANEL).
+            가로 flex 행에 두면 w-full이 컨테이너 폭을 다 가져가 대화 본문을 폭 0으로
+            밀어 채팅이 사라진다 — 대화 열 안 바닥에 둔다(r1 core). */}
+        {livingProject && (
+          <ChatPlacePanel sessionId={sessionId} client={client} projectId={livingProject} turn={pending || observingTurn} />
+        )}
       </div>
       {livingProject && <ProjectKnowledgeAside key={livingProject} projectId={livingProject} />}
       </div>
-      {pending && abortController && (
+      {(((pending || goalDrafting) && abortController) || observingTurn) && (
         <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-4 py-1.5 text-xs">
           <button
             type="button"
@@ -1608,16 +1795,21 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         </div>
       )}
       <ChatQueueChips
+        messages={queueSessionRef.current === sessionId || adoptedSessionRef.current === sessionId ? messages : []}
         queue={visibleQueue}
         onRemove={(id) => updateQueue(removeChat(queueRef.current, id))}
         onClear={() => updateQueue(clearChatQueue())}
       />
+      {goalRun && goalRun.sessionId === sessionId ? <ChatGoalRun key={goalRun.sessionId} client={client} sessionId={goalRun.sessionId} first={goalRun.started} />
+        // Back after the app was closed: an empty chat shows the project's newest run; the chat the app opens with, the last day's.
+        : shell.desktop && sessionId && messages.length === 0 && !pending && !goalDraft && !goalDrafting && restoredSession === sessionId && (livingProject || arrivedIn.current === sessionId)
+          && <ChatGoalRun key={`last-${sessionId}`} client={client} sessionId={sessionId} first={null} lookFor={{ project: livingProject }} />}
       {goalDraft && (
         <div className="mx-4 mb-2">
           <GoalDraftCard goal={goalDraft.text} draft={goalDraft.draft.doneWhen} deliverable={goalDraft.draft.deliverable} projectId={livingProject}
             projects={goalDraft.projects} desktop={shell.desktop} busy={goalBusy} error={goalError}
             onAccept={(accepted) => void acceptGoal(goalDraft, accepted)}
-            onChat={() => { const text = goalDraft.text; setGoalDraft(null); void handleSubmit(text); }} />
+            onChat={() => { const text = goalDraft.text; setGoalDraft(null); void handleSubmit(text, true); }} />
         </div>
       )}
       <ScreenStartCard
@@ -1629,6 +1821,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         onStop={() => { screenGate.escape(); screenGate.escape(); }}
       />
       <ChatInput
+        disabled={backBusy}
         responseActive={pending || goalBusy}
         screenGate={screenGate}
         onSubmit={submitFromComposer}
@@ -1706,6 +1899,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       />
       <ToolApprovalSheet
         request={toolApproval.pendingRequest}
+        onStop={abortController ? handleStop : undefined}
         receivedAt={toolApproval.receivedAt}
         onChoose={toolApproval.choose}
         onCancel={toolApproval.cancel}

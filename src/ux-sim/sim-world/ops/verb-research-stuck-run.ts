@@ -60,7 +60,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const bad = (diff: string) => simWorldFailure(diff, diff.split('\n')[0]);
       const expectEq = (label: string, got: unknown, want: unknown): string | null =>
-        canon(got) === canon(want) ? null : `${label}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`;
+        canon(got) === canon(want) ? null : `${label} is wrong: expected ${JSON.stringify(want)}, observed ${JSON.stringify(got)}.`;
       const world = (name: string) => { const root = join(ctx.universeRoot, name); mkdirSync(root, { recursive: true }); return root; };
       const seed = (name: string, ids: string[]): { root: string; error: string | null } => {
         const root = world(name);
@@ -84,6 +84,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         expectEq('repair-on record count', onRecord.length, 1),
         expectEq('repair-on record stuckRemains', onRecord[0]?.stuckRemains, false),
         expectEq('repair-on record finalStates', onRecord[0]?.finalStates, { 'stuck-a': 'done', 'stuck-b': 'done' }),
+        canon(onRecord[0]?.stopped) === canon(['stuck-a', 'stuck-b']) && canon(onRecord[0]?.resumed) === canon(['stuck-a', 'stuck-b'])
+          ? null : `The recovery record must show both runs stopped and resumed: expected ["stuck-a","stuck-b"] for each, observed stopped=${JSON.stringify(onRecord[0]?.stopped)} resumed=${JSON.stringify(onRecord[0]?.resumed)}.`,
       );
       if (onError) return bad(onError);
 
@@ -148,6 +150,31 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         expectEq('write-fail verdict', isGreen(reportFail), false),
       );
       if (failError) return bad(failError);
+
+      // E1: the actual atomic ledger write fails, while the recovery record remains writable.
+      const diskFail = seed('actual-write-fail', ['stuck-disk']);
+      if (diskFail.error) return bad(diskFail.error);
+      mkdirSync(`${ledgerPath(diskFail.root, 'stuck-disk')}.${process.pid}.tmp`);
+      const diskReport = await recoverStuckVerbRuns({ root: diskFail.root, repair: true, processStartMs: DEAD_OWNER, resume: resumeGrounded });
+      const diskRecord = records(diskFail.root)[0];
+      const diskError = check(
+        expectEq('E1 actual write failure phase', diskReport.failures.map((f) => [f.runId, f.phase]), [['stuck-disk', 'stop']]),
+        expectEq('E1 actual write failure error', diskReport.failures[0]?.error.includes('EISDIR'), true),
+        expectEq('E1 actual write failure remaining', [diskReport.stuckRemains, diskReport.stuckRemaining, ledger(diskFail.root, 'stuck-disk').status], [true, ['stuck-disk'], 'running']),
+        expectEq('E1 actual write failure record', [diskRecord?.stuckRemains, (diskRecord?.failures as { phase: string }[] | undefined)?.map((f) => f.phase)], [true, ['stop']]),
+      );
+      if (diskError) return bad(diskError);
+
+      // U1 grounding boundary: external search returns prose without citations; the product must reject it.
+      const ungrounded = await researchUnitOutput('Bun 1.4.3 release notes', async (topic) => ({
+        topic, skill: 'omni-crawl', startedAt: '2026-12-21T00:00:00.000Z', finishedAt: '2026-12-21T00:00:01.000Z', durationMs: 1000, ok: true,
+        output: 'Bun release notes without a citation.',
+      }));
+      const groundingError = check(
+        expectEq('U1 ungrounded outcome', ungrounded.outcome, 'failed'),
+        expectEq('U1 ungrounded evidence', [ungrounded.evidence.grounded, ungrounded.evidence.reason, ungrounded.evidence.citationCount], [false, 'missing-citations', 0]),
+      );
+      if (groundingError) return bad(groundingError);
 
       // 4b · the recovery record itself cannot be written: the run is still repaired and the record failure is reported.
       const recFail = seed('record-fail', ['stuck-g']);

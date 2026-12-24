@@ -4,7 +4,7 @@
 //            the files, the plan with the body per part and the retry, the handoff and the steer in Interactions, the artifacts
 //            with their preview copies (read through the preview door), and the done line.
 // Done when: a goal the folder cannot answer raises ONE Needs-you card with every question; answering it on the page goes through
-//            the decision door (POST /v1/decisions/<card>/decide {choice: answer, note: one line per question}) and the run ends done.
+//            the decision door (POST /v1/decisions/<card>/decide {choice: a, note: one line per question}) and the run ends done.
 // Done when: a daemon without the copilot door says so — no stand-in data.
 // Requires the PWA's dependencies: cd apps/pwa && bun install --frozen-lockfile.
 import { createRequire } from 'node:module';
@@ -48,8 +48,10 @@ function fakeDaemon(stateRoot: string, worlds: Map<string, SimWorld>, cardWaiter
     const card = /^\/v1\/decisions\/([^/]+)\/decide$/.exec(path)?.[1];
     if (card && req.method === 'POST') {
       const body = await req.json() as { choice?: string; note?: string };
+      // the ledger refuses a key the card does not have (live.ts raises it with a = answer · b = not now)
+      if (body.choice !== 'a' && body.choice !== 'b') return new Response(JSON.stringify({ error: `no option ${body.choice}` }), { status: 400, headers: { 'content-type': 'application/json' } });
       decided.push({ card: decodeURIComponent(card), body });
-      cardWaiters.get(decodeURIComponent(card))?.(body.choice === 'answer' ? body.note ?? '' : '');
+      cardWaiters.get(decodeURIComponent(card))?.(body.choice === 'a' ? body.note ?? '' : '');
       return new Response(JSON.stringify({ id: card }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return new Response('Not Found', { status: 404 });
@@ -69,7 +71,7 @@ function waitingCard(world: SimWorld, cardWaiters: Map<string, (note: string) =>
     ...world.ports,
     askHuman: (card, onRaised) => new Promise((resolve) => {
       world.cards.push(card);
-      const id = 'card-launch';
+      const id = `card-${cardWaiters.size ? 'later' : 'launch'}`;
       cardWaiters.set(id, (note) => {
         const lines = note.split('\n').map((l) => l.replace(/^\s*\d+\)\s*/, '').trim()).filter(Boolean);
         resolve(note ? { answered: true, card: id, answers: Object.fromEntries(card.questions.map((q, i) => [q, lines[i] ?? ''])) } : { answered: false, card: id, answers: {} });
@@ -95,6 +97,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     worlds.set(realpathSync(convert.dir), convert);
     const launch = waitingCard(createSimWorld(root, ASKING, policy, {}), cardWaiters);
     worlds.set(realpathSync(launch.dir), launch);
+    const later = waitingCard(createSimWorld(root, { ...ASKING, id: 'G5' }, policy, {}), cardWaiters);
+    worlds.set(realpathSync(later.dir), later);
     const client = fakeDaemon(stateRoot, worlds, cardWaiters, decided);
 
     // PWA modules by a variable path: the root type check does not follow them (no React types at the root)
@@ -167,10 +171,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await until('the asking run to end', () => doc.querySelector('[data-elanous-copilot-done]') !== null);
       checks.push({ name: 'one card with every question, answered through the decision door, then done',
         ok: asks === 1 && JSON.stringify(questions) === JSON.stringify(QUESTIONS)
-          && JSON.stringify(decided) === JSON.stringify([{ card: 'card-launch', body: { choice: 'answer', note: '1) Solar 1.0\n2) Jan 4' } }])
+          && JSON.stringify(decided) === JSON.stringify([{ card: 'card-launch', body: { choice: 'a', note: '1) Solar 1.0\n2) Jan 4' } }])
           && doc.querySelector('[data-elanous-copilot-done="done"]') !== null && doc.querySelector('[data-elanous-copilot-needs]') === null
           && launch.runParts[0]?.brief.includes('Which product is launching? → Solar 1.0') === true,
         observed: { asks, questions, decided, done: text('[data-elanous-copilot-done]') } });
+
+      // 2b · the same card set aside: «Not now» closes it and the run stops and waits
+      await type(doc.querySelector('textarea[aria-label="Goal"]'), ASKING.goal);
+      await type(doc.querySelector('input[aria-label="Folder"]'), later.dir);
+      await submit();
+      await until('the second card', () => doc.querySelector('[data-elanous-copilot-ask="card-later"]') !== null);
+      const notNow = [...doc.querySelectorAll('[data-elanous-copilot-ask] button')].find((b) => b.textContent?.trim() === 'Not now') as HTMLButtonElement | undefined;
+      await act(async () => { notNow?.click(); });
+      await until('the set-aside run to end', () => doc.querySelector('[data-elanous-copilot-done="needs-you"]') !== null);
+      checks.push({ name: 'Not now: the card has no buttons left and the run stops, waiting for the person',
+        ok: JSON.stringify(decided[1]) === JSON.stringify({ card: 'card-later', body: { choice: 'b' } })
+          && ![...doc.querySelectorAll('[data-elanous-copilot-ask="card-later"] button')].some((b) => b.textContent?.trim() === 'Not now'),
+        observed: { decided, done: text('[data-elanous-copilot-done]') } });
       await act(async () => page.unmount());
 
       // 3 · an older daemon without the door

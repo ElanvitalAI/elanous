@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESK-LEAVES-A-BUSY-HOST": {
+      "expect": "green",
+      "reason": "A host that refused a check as busy rests for that check for ten minutes while another host can take it.",
+      "greenSince": "2026-12-24 DESK-LEAVES-A-BUSY-HOST"
+    }
+  }
+}

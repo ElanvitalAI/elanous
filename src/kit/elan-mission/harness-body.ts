@@ -18,7 +18,8 @@
 //          derail-repair inside the graph · needs-human ends the body with the world question the Elan asks once.
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { stringify as stringifyYaml } from 'yaml';
+import { graphDocument } from '../../graph-v2/graph-document.js';
 import type { InProcessHandler, InProcessHandlerRegistry } from '../../graph-runner/in-process-registry.js';
 import type { GraphRunOptions } from '../../graph-runner/runner-types.js';
 
@@ -86,8 +87,8 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const AUTOPSY_CALL = /^autopsy@\d+$/u; // not-policy: the death-classification unit keeps running for real in a world body
 
 /** The harness graph with its unit nodes answered by the world (topology · edges · max_visits · supervisors kept). */
-export function worldBodyYaml(text: string, acting: string | null): { yaml: string; graphId: string; units: string[] } {
-  const doc = parseYaml(text) as GraphDoc;
+export function worldBodyYaml(text: string, file: string, acting: string | null): { yaml: string; graphId: string; units: string[] } {
+  const doc = graphDocument(text, file) as GraphDoc;
   const units: string[] = [];
   doc.nodes = doc.nodes.map((n) => {
     if (typeof n.call !== 'string' || AUTOPSY_CALL.test(n.call)) return n;
@@ -104,7 +105,7 @@ export async function runHarnessBody(w: HarnessBodyInput): Promise<HarnessBodyRe
   const { createClassifyFailureHandler } = await import('../../graph-runner/classify-failure-handler.js');
   const src = harnessBodyPath(w.graph ?? HARNESS_BODY_DEFAULT);
   const text = readFileSync(src, 'utf8');
-  const doc = parseYaml(text) as GraphDoc;
+  const doc = graphDocument(text, src) as GraphDoc;
   const declared = doc.supervisors?.[0]?.ref ?? 'none';
   const captain = `loop:${w.elan}-captain@1`;
   const acting = w.supervisorUp ? declared : captain;
@@ -113,7 +114,7 @@ export async function runHarnessBody(w: HarnessBodyInput): Promise<HarnessBodyRe
   if (w.world || !w.supervisorUp) {
     const dir = join(w.root, 'elan-bodies');
     mkdirSync(dir, { recursive: true });
-    const rewritten = w.world ? worldBodyYaml(text, w.supervisorUp ? null : captain)
+    const rewritten = w.world ? worldBodyYaml(text, src, w.supervisorUp ? null : captain)
       : { yaml: stringifyYaml({ ...doc, supervisors: (doc.supervisors ?? []).map((s, i) => (i === 0 ? { ...s, ref: captain } : s)) }), graphId: doc.graph_id, units: [] };
     graphId = rewritten.graphId;
     path = join(dir, `${graphId}.yaml`);
@@ -121,10 +122,11 @@ export async function runHarnessBody(w: HarnessBodyInput): Promise<HarnessBodyRe
     writeFileSync(join(dir, 'recipes.yaml'), '{}\n');
     // ELAN-CODE-BODY-PLACEMENT (12-06 dev-mission rehearsal: «unit not found: author@1»): the rewritten graph lives here, but its
     // unit calls resolve next to the caller (graph-unit-resolver: <caller dir>/units) — the source graph's own units dir is linked
-    // in so ta-journey's author@1 · author-dialogue@1 resolve exactly as they do from graphs/journey/
+    // in (a junction: Windows refuses a plain link to a person without the right to make one; elsewhere the kind is ignored)
+    // so ta-journey's author@1 · author-dialogue@1 resolve exactly as they do from graphs/journey/
     const srcUnits = join(dirname(src), 'units');
     const here = join(dir, 'units');
-    if (existsSync(srcUnits) && !existsSync(here)) symlinkSync(resolve(srcUnits), here, 'dir');
+    if (existsSync(srcUnits) && !existsSync(here)) symlinkSync(resolve(srcUnits), here, 'junction');
   }
   const autopsies: string[] = [];
   let lastFailure: { node: string; death: BodyNodeAnswer['death'] | null } = { node: 'unknown', death: null };

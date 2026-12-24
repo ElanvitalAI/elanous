@@ -3,9 +3,10 @@
 import type { ExecutionPath, GoalOutcome } from './execution-yield.js';
 
 /** What became of a run. `empty` = its task named no failure to work on, so any brain would end the same way. `environment`, `returned` and `lost` say nothing about the body: it never got to work, or its host went away. */
-export type RunResult = 'done' | 'failed' | 'nothing' | 'empty' | 'environment' | 'returned' | 'lost';
+export type RunResult = 'done' | 'continue' | 'failed' | 'nothing' | 'empty' | 'environment' | 'returned' | 'lost';
 export interface RunBrain { readonly payer: string; readonly model: string | null; /** the receipt names it (false = only what was asked for) */ readonly proven: boolean }
 export interface BodyRun {
+  readonly graphRunId?: string; readonly stageTimings?: readonly import('../../worker/child-harness-graph.js').CapsuleStageTiming[];
   readonly goal: string; readonly batch: string; readonly host: string; readonly body: ExecutionPath; readonly brain: RunBrain | null;
   /** the subscription's short name, never a mail or an id */ readonly account: string | null;
   readonly version: string | null; readonly at: string; readonly endedAt: string; readonly minutes: number | null; readonly peakRssMb: number | 'unmeasured';
@@ -31,6 +32,7 @@ function resultOf(o: GoalOutcome, batchState: string, f: BodyRecordFacts): RunRe
   if (!DONE.has(o.class) && f.environment?.(o.reason)) return 'environment';   // rows older than the harvest that tells them apart
   // Nothing committed by a body that says it did not finish is a failed run, not «nothing to do» (12-22: 24 subagent rows).
   if (o.class === 'no-change' && o.reason.startsWith('incomplete')) return 'failed';
+  if (o.class === 'continue' || o.class === 'handed-over') return 'continue';
   if (DONE.has(o.class)) return 'done';
   if (NOTHING.has(o.class)) return 'nothing';
   if (o.class === 'lost') return batchState === 'refused' ? 'returned' : 'lost';
@@ -60,7 +62,7 @@ export function bodyRuns(batches: readonly RecordedBatch[], since: string, f: Bo
       const files = pr !== null && landed ? f.files(pr) : null;
       // A PR on record is a finished run, whatever the autopsy read in its last words (12-22: 14 finished runs were filed as refusals).
       const measuredAs = pr !== null ? 'done' : resultOf(o, b.state, f); const result = measuredAs === 'failed' && f.emptyTask?.(o.goal) ? 'empty' : measuredAs;
-      out.push({ goal: o.goal, batch: b.id, host: b.host, body: b.executionPath, brain: brainOf(b, o, f), account: b.brain?.account ?? b.account ?? null, version: b.version?.sha ?? null,
+      out.push({ ...(o.graphRunId ? { graphRunId: o.graphRunId } : {}), ...(o.stageTimings ? { stageTimings: o.stageTimings } : {}), goal: o.goal, batch: b.id, host: b.host, body: b.executionPath, brain: brainOf(b, o, f), account: b.brain?.account ?? b.account ?? null, version: b.version?.sha ?? null,
         at: b.at, endedAt: b.finishedAt, minutes: o.wallMin, peakRssMb: typeof o.peakRssMb === 'number' && Number.isFinite(o.peakRssMb) && o.peakRssMb >= 0 ? o.peakRssMb : 'unmeasured', work: f.kindOf(o.goal) === 'sim-scene' || (files && scenesOnly(files)) ? 'scene' : 'implement',
         result, cause: o.failureClass ?? o.class, why: o.reason, pr, landed, after, evidence: `${b.host}:fleet-work/${b.id}/` });
     }
@@ -88,7 +90,7 @@ export function bodyTable(runs: readonly BodyRun[]): BodyRow[] {
   const groups = new Map<string, BodyRun[]>();
   for (const r of runs) { const k = JSON.stringify([r.body, r.brain?.payer ?? '', r.brain?.model ?? '', r.work]); groups.set(k, [...groups.get(k) ?? [], r]); }
   return [...groups.values()].map(rs => {
-    const results: Record<RunResult, number> = { done: 0, failed: 0, nothing: 0, empty: 0, environment: 0, returned: 0, lost: 0 };
+    const results: Record<RunResult, number> = { done: 0, continue: 0, failed: 0, nothing: 0, empty: 0, environment: 0, returned: 0, lost: 0 };
     const causes: Record<string, number> = {};
     for (const r of rs) { results[r.result]++; if (r.result === 'failed') causes[r.cause] = (causes[r.cause] ?? 0) + 1; }
     const prs = new Set(rs.flatMap(r => r.pr ?? [])); const read = rs.filter(r => r.pr !== null).every(r => r.landed !== null);

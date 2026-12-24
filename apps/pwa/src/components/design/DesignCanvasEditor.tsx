@@ -12,6 +12,7 @@
 // Out of scope here: the «디자인 엘란» chat box under the panel (follow-up).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { useUnsavedEdit } from '@/lib/unsaved-edit';
 import { buildDesignSourceMap, DESIGN_DEVICES, DESIGN_DEVICE_SPECS, switchDesignDevice, type DesignBoard, type DesignDevice, type DesignFrame, type DesignLayer } from '../../../../../src/design/design-model';
 import {
   applyLayerStyleEdit,
@@ -39,8 +40,9 @@ import {
   type SplitModeStorage,
 } from '../../../../../src/design/browser-split';
 
-import { exportDesignFrame, requestDesignEdit, rereadDesignLayer, type DesignApplyClient } from '../../lib/design/design-boards-client';
+import { exportDesignFrame, requestDesignEdit, rereadDesignLayer, undoDesignBoard, type DesignApplyClient } from '../../lib/design/design-boards-client';
 import { applyProposedEdits, parseProposal, type ProposedEdit } from '../../../../../src/design/propose-edit';
+import { useKorean } from '../../lib/screen-words';
 import { DesignApplyCard } from './DesignApplyCard';
 import {
   designBrowserTarget, designBrowserTargets, designLayerForBrowserPick, readDesignBrowserLayout,
@@ -73,11 +75,34 @@ type SaveState = 'clean' | 'dirty' | 'saving' | 'saved' | 'error';
 const FIELDS: ReadonlyArray<{ prop: LayerStyleProp; label: string; placeholder: string }> = [
   { prop: 'text', label: 'Text content', placeholder: 'Visible text' },
   { prop: 'fill', label: '채우기', placeholder: '예: --accent' },
+  { prop: 'color', label: '글자색', placeholder: '예: #2563EB' },
   { prop: 'radius', label: '모서리', placeholder: '예: 8' },
   { prop: 'padding', label: '패딩', placeholder: '예: 16 · 24' },
   { prop: 'font', label: '글꼴', placeholder: '예: Pretendard SemiBold 14' },
   { prop: 'variant', label: '변형', placeholder: '예: primary' },
 ];
+
+const editNames: Readonly<Record<string, readonly [en: string, ko: string]>> = {
+  color: ['text colour', '글자색'], fill: ['background', '바탕색'], radius: ['corners', '모서리'], font: ['font', '글꼴'], variant: ['variant', '변형'],
+};
+
+/** The colour on the canvas now, when it comes from the theme and not from the layer itself. */
+function shownNow(board: DesignBoard, frameId: string, edit: ProposedEdit): string | null {
+  const layers = board.frames.find(f => f.id === frameId)?.layers;
+  const layer = layers && findDesignLayer(layers, edit.layerId);
+  return layer && (edit.property === 'color' || edit.property === 'fill') ? layerPaint(board, layer)[edit.property] ?? null : null;
+}
+
+/** What the person reads when a change in words did not work: never the checker's own text. */
+export function editTroubleWords(why: string, korean: boolean): string {
+  if (why === 'Describe a change') return korean ? '바꿀 것을 적어 주세요. 예: 제목 색을 파랑으로' : 'Say what to change, for example: make the title blue.';
+  if (why === 'Could not get a proposal') return korean ? 'AI 에 연결하지 못했습니다. 잠시 뒤 다시 하거나, 설정에서 AI 연결을 확인하세요.' : 'The AI could not be reached. Try again in a moment, or check the AI connection in Settings.';
+  if (why.startsWith('The board changed')) return korean ? '그 사이 보드가 바뀌었습니다. 다시 미리 보세요.' : 'The board has changed since. Preview the change again.';
+  if (why === 'Nothing to undo') return korean ? '되돌릴 변경이 없습니다.' : 'There is nothing to undo.';
+  if (why === 'Could not undo') return korean ? '되돌리지 못했습니다. 잠시 뒤 다시 하세요.' : 'The change could not be undone. Try again in a moment.';
+  if (why.startsWith('Resolve the current edit')) return korean ? '아래의 잘못된 값을 먼저 고쳐 주세요.' : 'Fix the value below first.';
+  return korean ? '이 부탁대로 바꾸지 못했습니다. 색, 글자색, 모서리, 글꼴 가운데 무엇을 어떻게 바꿀지 다시 적어 주세요.' : 'That change could not be made. Say it again with what to change: background, text colour, corners or font.';
+}
 
 const SAVE_LABEL: Record<SaveState, string> = {
   clean: '저장됨',
@@ -138,6 +163,7 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
   // null = follow the selected layer (HEX mode when its fill is a stored HEX override); true/false = the person ticked it.
   const [hexChoice, setHexChoice] = useState<boolean | null>(null);
   const [saveState, setSaveState] = useState<SaveState>('clean');
+  useUnsavedEdit(saveState !== 'clean' && saveState !== 'saved');
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState('');
   const [rereading, setRereading] = useState(false);
@@ -146,6 +172,7 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
   const chatInput = useRef<HTMLInputElement | null>(null);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatNote, setChatNote] = useState('');
+  const korean = useKorean();
   const [proposal, setProposal] = useState<{ frameId: string; edits: ProposedEdit[]; line: string } | null>(null);
   const inputs = useRef<Partial<Record<LayerStyleProp, HTMLInputElement | null>>>({});
   const onSaveRef = useRef(onSave);
@@ -153,12 +180,21 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
 
   const saverRef = useRef<LatestWinsSaver<DesignBoard> | null>(null);
   if (!saverRef.current) {
-    saverRef.current = createLatestWinsSaver<DesignBoard>((b) => onSaveRef.current(b), {
+    saverRef.current = createLatestWinsSaver<DesignBoard>(async (b) => {
+      const saved = await onSaveRef.current(b);
+      const revision = (saved as (DesignBoard & { revision?: string }) | void)?.revision;
+      if (revision !== undefined) setBoard((current) => current.id === b.id && (current as DesignBoard & { revision?: string }).revision === (b as DesignBoard & { revision?: string }).revision ? { ...current, revision } : current);
+      return saved;
+    }, {
       rebasePending: (pending, saved) => {
         const revision = (saved as DesignBoard & { revision?: string }).revision;
         return revision === undefined ? pending : { ...pending, revision };
       },
       onAccepted: (saved) => { setBoard(saved); setSaveState('saved'); },
+      onSuperseded: (saved) => {
+        const revision = (saved as DesignBoard & { revision?: string }).revision;
+        if (revision !== undefined) setBoard((current) => ({ ...current, revision }));
+      },
       onError: () => setSaveState('error'),
     });
   }
@@ -289,6 +325,22 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
     } catch (error) { setChatNote(error instanceof Error ? error.message : 'Could not get a proposal'); }
     finally { setChatBusy(false); }
   };
+  /** The store keeps the versions of a board in its file, so this also works after a restart. Only a saved board can go back. */
+  const undoSaved = async () => {
+    if (!applyClient || saveState === 'dirty' || saveState === 'saving') return;
+    const asked = boardRef.current as DesignBoard & { revision?: string };
+    setProposal(null); setChatNote(''); setSaveState('saving');
+    try {
+      const previous: DesignBoard & { revision?: string } = await undoDesignBoard(applyClient, boardId, asked.revision);
+      if (boardRef.current !== asked) { // changed by hand while the answer was on its way: that work stays, and it can be saved
+        setBoard({ ...boardRef.current, ...(previous.revision ? { revision: previous.revision } : {}) } as DesignBoard);
+        setChatNote('The board changed since');
+        return;
+      }
+      boardRef.current = previous;
+      setBoard(previous); setRefusal(null); setSaveState('saved');
+    } catch (error) { setChatNote(error instanceof Error ? error.message : ''); setSaveState('clean'); }
+  };
   const applyProposal = () => {
     if (!proposal || proposal.frameId !== frameId || refusal) { setChatNote('Resolve the current edit before applying'); return; }
     const result = applyProposedEdits(boardRef.current, frameId, proposal.edits, now?.() ?? new Date().toISOString());
@@ -345,18 +397,19 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
       )}
 
       <aside data-el="design.canvas.props" aria-label="속성" className="space-y-3 overflow-auto border-l border-border p-4">
-        {applyClient && <section aria-label="Edit with chat" className="space-y-2">
+        {applyClient && <section aria-label={korean ? '말로 고치기' : 'Edit with chat'} className="space-y-2">
           <form onSubmit={propose} className="space-y-2">
-            <label htmlFor="design-chat-edit">Describe a change</label>
+            <label htmlFor="design-chat-edit">{korean ? '바꿀 것을 적어 주세요' : 'Describe a change'}</label>
             <input id="design-chat-edit" data-el="design.chat.input" ref={chatInput} className="w-full border border-border bg-background p-2" />
-            <button type="submit" data-el="design.chat.propose" disabled={chatBusy} className="rounded border border-border px-2 py-1">{chatBusy ? 'Thinking…' : 'Preview change'}</button>
+            <button type="submit" data-el="design.chat.propose" disabled={chatBusy} className="rounded border border-border px-2 py-1">{chatBusy ? (korean ? '생각하는 중…' : 'Thinking…') : korean ? '바뀔 모습 보기' : 'Preview change'}</button>
           </form>
-          {chatNote && <p role="alert">{chatNote}</p>}
+          {chatNote && <p role="alert">{editTroubleWords(chatNote, korean)}</p>}
+          <button type="button" data-el="design.chat.undo" disabled={saveState === 'dirty' || saveState === 'saving'} onClick={() => void undoSaved()} className="rounded border border-border px-2 py-1 disabled:opacity-50">{korean ? '마지막 변경 되돌리기' : 'Undo the last change'}</button>
           {proposal && proposal.frameId === frameId && <div data-el="design.chat.preview" className="space-y-2">
-            {proposal.edits.map((edit) => <p key={`${edit.layerId}:${edit.property}`}>{edit.layerId} · {edit.property}: {String(edit.before ?? 'unset')} → {String(edit.after)}</p>)}
+            {proposal.edits.map((edit) => <p key={`${edit.layerId}:${edit.property}`}>{(frame && findDesignLayer(frame.layers, edit.layerId)?.name) ?? edit.layerId} · {editNames[edit.property]?.[korean ? 1 : 0] ?? edit.property}: {String(edit.before ?? shownNow(board, frameId, edit) ?? (korean ? '없음' : 'unset'))} → {String(edit.after)}</p>)}
             <p role="status">{proposal.line}</p>
-            <button type="button" data-el="design.chat.apply" onClick={applyProposal} className="rounded border border-border px-2 py-1">Apply</button>{' '}
-            <button type="button" data-el="design.chat.cancel" onClick={() => { setProposal(null); setChatNote(''); }} className="rounded border border-border px-2 py-1">Cancel</button>
+            <button type="button" data-el="design.chat.apply" onClick={applyProposal} className="rounded border border-border px-2 py-1">{korean ? '바꾸기' : 'Apply'}</button>{' '}
+            <button type="button" data-el="design.chat.cancel" onClick={() => { setProposal(null); setChatNote(''); }} className="rounded border border-border px-2 py-1">{korean ? '취소' : 'Cancel'}</button>
           </div>}
         </section>}
         <h2 className="text-sm font-semibold" data-el="design.canvas.props.title">
@@ -523,6 +576,7 @@ function LayerTree({ layers, depth, selectedId, onSelect }: {
 
 const CSS_PROPS_BY_STYLE_PROP: Partial<Record<LayerStyleProp, readonly string[]>> = {
   fill: ['background'],
+  color: ['color'],
   radius: ['border-radius'],
   padding: ['padding'],
   font: ['font-family'],
@@ -552,6 +606,7 @@ function layerCss(board: DesignBoard, layer: DesignLayer): CSSProperties {
   const v = resolveLayerVisual(board, layer);
   return {
     ...(v.fill ? { background: v.fill } : {}),
+    ...(layer.style?.color ? { color: layer.style.color } : {}),
     ...(v.radius !== null ? { borderRadius: v.radius } : {}),
     ...(v.padding ? { padding: `${v.padding[0]}px ${v.padding[1]}px` } : {}),
     ...(v.fontFamily ? { fontFamily: v.fontFamily } : {}),

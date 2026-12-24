@@ -28,7 +28,7 @@ async function boot(pin: Record<string, string>, credential = true, fake = false
     const mirror = join(home, '.elanous', 'remote-parent-credentials/cli-mirror/auth.json');
     mkdirSync(dirname(mirror), { recursive: true });
     writeFileSync(mirror, JSON.stringify({ version: 1, providers: {
-      'openai-codex': { authMode: 'chatgpt', accountUuid: 'synthetic-account', tokens: { accessToken: 'synthetic-access', refreshToken: '', refresh_token: '',
+      'openai-codex:team': { authMode: 'chatgpt', accountUuid: 'synthetic-account', codexHome: join(home, 'synthetic-codex'), tokens: { accessToken: 'synthetic-access', refreshToken: '', refresh_token: '',
         expiresAt: Date.now() + 86_400_000 } }, // Fixture lease: one day, beyond refresh window.
     } }));
   }
@@ -37,10 +37,11 @@ async function boot(pin: Record<string, string>, credential = true, fake = false
       env: { PATH: process.env.PATH, HOME: home, NODE_ENV: 'production',
         ELANOUS_KEY_CACHE_DIR: join(home, '.cache'),
         ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness', ELANOUS_STATE_DIR: root,
-        ELANOUS_STATE_DIR_SOURCE: 'derived', ...pin, ...(fake ? { ELANOUS_LLM_MODE: 'fake' } : {}) },
+        ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_CODEX_ACCOUNT: 'team', ...pin, ...(fake ? { ELANOUS_LLM_MODE: 'fake' } : {}) },
       stdout: 'pipe', stderr: 'pipe',
     });
     const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    if (code !== 0) throw Error(`Boot exited ${code}: ${err.slice(-700)}`);
     const row = out.trim().split('\n').reverse().find(line => line.startsWith('{"mode"') || line.startsWith('{"class"'));
     if (!row) throw Error(`No boot receipt: ${code} ${err.slice(-700)}`);
     return JSON.parse(row);
@@ -55,8 +56,9 @@ async function scene(id: string) {
   if (id.endsWith('-LOGIN-LOSS')) {
     // The brain door asks the worker about each route in its order; a worker that lost the first login gets the next one.
     const attempts: string[] = [];
+    const probeErrors: string[] = [];
     const candidate = (route: string, provider: string): BrainCandidate => ({ id: route, provider, accounts: [], billing: 'subscription', model: resolveBrain(route)!.model, signin: null });
-    const chain = [candidate(available.find(b => b.provider === 'grok')!.name, 'grok'), candidate(keyed.name, 'zai')];
+    const chain = [candidate(available.find(b => b.provider === 'grok')!.name, 'grok'), candidate(keyed.name, 'glm')];
     const facts = { book: new Map(), usage: [], caps: {}, defaultCapPct: 100, pace: {} };
     const door = { policy: () => loadBrainDoorPolicy(), candidatesFor: () => chain, signin: () => {},
       ask: (a: Omit<BrainAsk, 'nowMs'>) => brainFor({ ...a, nowMs: Date.now() }, facts, loadBrainDoorPolicy().policy!) } as unknown as Parameters<typeof missionBrainFor>[0];
@@ -76,6 +78,7 @@ async function scene(id: string) {
           ELANOUS_KEY_CACHE_DIR: join(probeHome, '.cache'), ELANOUS_LLM_MODE: 'real' },
         stdout: 'pipe', stderr: 'pipe',
       });
+      probeErrors.push(`exit ${res.exitCode}: out=${res.stdout.toString().slice(-700)} err=${res.stderr.toString().slice(-700)}`);
       return res.exitCode === 0 ? res.stdout.toString() : null;
     };
     try {
@@ -85,7 +88,7 @@ async function scene(id: string) {
       check(capsuleRouteProbe({}, true, '', () => '{"ready":true}') === false, 'A missing mission login marker must refuse an account pin');
       check(capsuleRouteProbe({}, false, '', () => '{"ready":false}') === false, 'A failed worker probe must refuse the route');
       check(capsuleRouteProbe({}, false, '', () => null) === null, 'No answer is no readiness');
-      check(attempts.length === 2 && pin.env?.ELANOUS_LLM_MODEL === keyed.model, 'Unavailable first route must fall to next fit');
+      check(attempts.length === 2 && pin.env?.ELANOUS_LLM_MODEL === keyed.model, `Unavailable first route must fall to next fit: ${JSON.stringify({ attempts, pin, probeErrors, expected: keyed.model })}`);
       check((await boot(capsuleLaunchEnv(policy, pin, false))).mode === 'real', 'Fallback must boot live');
     } finally { rmSync(probeHome, { recursive: true, force: true }); }
     return;

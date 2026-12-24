@@ -28,6 +28,16 @@ foreach($name in @('codex','claude','agy')) { $v='missing'; if(Tool $name){$v='o
 $r=''; foreach($rel in @(${paths})){ $d=Join-Path $env:USERPROFILE $rel; if(Test-Path (Join-Path $d '.git')){ $r=$d; break } }
 Emit repo $r
 if($r -and $git){Emit head_epoch (& $git -C $r show -s --format=%ct HEAD)}
+$pty='failed'
+$node=Tool node
+if($r -and $node){
+  Push-Location $r
+  try {
+    & $node -e 'try { require("node-pty").spawn("cmd.exe", ["/c", "exit 0"]).onExit(e => process.exit(e.signal ? 1 : e.exitCode)); } catch (_) { process.exit(1); }' 2>$null
+    if($LASTEXITCODE -eq 0){$pty='ok'}
+  } finally { Pop-Location }
+}
+Emit pty_spawn $pty
 $drive=Get-PSDrive ($env:USERPROFILE.Substring(0,1))
 Emit disk_free_kb ([math]::Floor($drive.Free/1024))
 Emit mem_total_kb (Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize

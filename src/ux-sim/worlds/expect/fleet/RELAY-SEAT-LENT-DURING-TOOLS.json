@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RELAY-SEAT-LENT-DURING-TOOLS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The shipped relay serves new bodies while long tools run, and a returning body is first, on its own account."
+    }
+  }
+}

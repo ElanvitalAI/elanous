@@ -68,6 +68,12 @@ export function loadReviewHostCapsPolicy(file = REVIEW_HOST_CAPS_POLICY_FILE, ga
   return parseReviewHostCapsPolicy(withOpsValues('review-host-caps.yaml', parse(readFileSync(file, 'utf8'))), loadOfficialReviewCapRange(gateFile));   // CAPACITY-OPS-VALUES overlay
 }
 
+/** Cores per heavy slot a new server starts with (bounds.new_server_cores_per_slot). */
+export function newServerCoresPerSlot(file = REVIEW_HOST_CAPS_POLICY_FILE): number {
+  const doc = withOpsValues('review-host-caps.yaml', parse(readFileSync(file, 'utf8'))) as { bounds?: Record<string, unknown> };
+  return num(doc.bounds?.new_server_cores_per_slot, 'bounds.new_server_cores_per_slot', 1);
+}
+
 /** One routable host as the plan sees it (null = not measured / not known — never guessed). */
 export interface ReviewHostIn {
   readonly preemptible?: boolean;

@@ -76,14 +76,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       deepStrictEqual([moved.asked, moved.why, moved.said.includes('source branch agree')], [0, 'current-pr-head-unavailable', true]);
       const goneFork = await round('gone-fork', REFUSED, said({ ...pull, head: { ...pull.head, repo: null } }));
       deepStrictEqual([goneFork.asked, goneFork.why], [0, 'current-pr-head-unavailable']);
-      // GitHub's own error is not a spent budget: nothing is read a second way.
-      // Unless its error is the GraphQL limit alone: REST still answers. A burst limit is not that.
-      const limited = await round('github-graphql-limit', { status: 1, stdout: '', stderr: 'GraphQL: API rate limit already exceeded for user ID 101.\n' }, said(pull));
-      deepStrictEqual([limited.asked, limited.reviewed, limited.savedHead], [1, true, HEAD]);
-      const burst = await round('github-burst-limit', { status: 1, stdout: '', stderr: 'GraphQL: You have exceeded a secondary rate limit.' }, said(pull));
-      deepStrictEqual([burst.asked, burst.restReads], [0, 0]);
-      const failed = await round('failed', { status: 1, stdout: '', stderr: 'HTTP 502' }, said(pull));
-      deepStrictEqual([failed.asked, failed.restReads, failed.why], [0, 0, 'current-pr-head-unavailable']);
+      // REST answers first: a review leaves the shared GraphQL budget alone, whatever GraphQL would have said.
+      for (const [name, view] of Object.entries({ healthy: said({}), limited: { status: 1, stdout: '', stderr: 'GraphQL: API rate limit already exceeded for user ID 101.\n' }, burst: { status: 1, stdout: '', stderr: 'GraphQL: You have exceeded a secondary rate limit.' } })) {
+        const r = await round(`rest-first-${name}`, view, said(pull));
+        says(name, [r.asked, r.reviewed, r.savedHead, r.views], [1, true, HEAD, 0]);
+      }
+      // GitHub failing on both roads is not a spent budget.
+      const failed = await round('failed', down, down);
+      says('failed', [failed.asked, failed.why, failed.refusal], [0, 'current-pr-head-unavailable', 'stale-head']);
       // One question for the whole review; the machine that sent the review can have asked it already. A push after that is asked for again.
       const facts = Object.fromEntries(PR_VIEW_FIELDS.map(f => [f, null])), live = { ...facts, number: 5503, title: 'Fix', body: 'src/a.ts:1', state: 'OPEN', url: pull.html_url, headRefOid: HEAD, headRefName: 'feature',
         baseRefOid: 'd'.repeat(40), baseRefName: 'main', isCrossRepository: false, headRepository: { name: 'elanous-agent' }, headRepositoryOwner: { login: 'joosung80' } };
@@ -93,7 +93,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const each = await round('asks-each-time', said(live), REFUSED);
       ok(each.views > own.views + 1, `without it: ${each.views}`);
       const sent = await round('handed', said(live), REFUSED, HEAD, false, { at: Date.now(), view: live });
-      says('handed', [sent.asked, sent.reviewed, sent.views, sent.restReads], [1, true, 1, 0]);
+      // One live question, for the head after the diff: REST first, refused here, then GraphQL.
+      says('handed', [sent.asked, sent.reviewed, sent.views, sent.restReads], [1, true, 1, 1]);
       const pushed = await round('handed-then-push', said(live), REFUSED, HEAD, false, { at: Date.now(), view: { ...live, headRefOid: 'b'.repeat(40) } });
       says('pushed', [pushed.asked, pushed.reviewed, pushed.views], [1, true, 2]);
       const old = await round('handed-too-old', said(live), REFUSED, HEAD, false, { at: Date.now() - 11 * 60_000, view: live });

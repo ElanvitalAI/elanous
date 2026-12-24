@@ -16,8 +16,11 @@
 //          split · measured) / 판단 근거 = policy.yaml hot_file_split (window · levels · bounds · owner · priority) / 수복과 인계 =
 //          the registered cell (owner TC · the board's door · `eln work next` picks it up) · a failure receipt (no row written).
 // Pure except the ports: `hotSplitTick(io, policy, now)` does no I/O of its own (live.ts / the train manager fill the io).
-import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import { acquireTickLock } from '../tick-lock/index.js';
+import { StringDecoder } from 'node:string_decoder';
 import { basename, dirname, extname, join, posix } from 'node:path';
 import { parse } from 'yaml';
 import { OVERLAP_POLICY_PATH, type HotFileSplitPolicy, type OverlapMap } from './index.js';
@@ -38,15 +41,82 @@ export type HotSplitRow =
 
 export const hotSplitLedgerPath = (stateRoot: string): string => join(stateRoot, 'feature-overlap', 'hot-split.jsonl');
 /** Throws when the ledger exists and cannot be read (a judgment on a half-read ledger would be a guess). Bad lines are skipped. */
-export function readHotSplitRows(stateRoot: string): HotSplitRow[] {
+export function readHotSplitRows(stateRoot: string, window?: { nowMs: number; windowDays: number }): HotSplitRow[] {
   const p = hotSplitLedgerPath(stateRoot);
   if (!existsSync(p)) return [];
-  return readFileSync(p, 'utf8').split('\n').flatMap(l => { if (!l.trim()) return []; try { return [JSON.parse(l) as HotSplitRow]; } catch { return []; } });
+  // Stream instead of materializing the ledger as one enormous string. A second pass
+  // keeps old heat for every split that still needs its after-window measurement.
+  const fd = openSync(p, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const scan = (visit: (row: HotSplitRow) => void) => {
+      const decoder = new StringDecoder('utf8'); const buf = Buffer.alloc(64 * 1024); let tail = '', offset = 0;
+      const line = (s: string) => {
+        if (!s.trim()) return;
+        let row: HotSplitRow | { kind: 'heat-fold'; data: string };
+        try { row = JSON.parse(s); } catch { return; } // torn line
+        if (row.kind === 'heat-fold') {
+          const samples = JSON.parse(gunzipSync(Buffer.from(row.data, 'base64')).toString('utf8')) as HotSplitRow[];
+          if (!Array.isArray(samples) || samples.some(r => r.kind !== 'heat')) throw new Error('invalid folded heat');
+          for (const sample of samples) visit(sample);
+        } else visit(row);
+      };
+      while (offset < size) {
+        const n = readSync(fd, buf, 0, Math.min(buf.length, size - offset), offset);
+        if (!n) throw new Error('hot split ledger truncated during read');
+        offset += n;
+        const parts = (tail + decoder.write(buf.subarray(0, n))).split('\n'); tail = parts.pop()!;
+        for (const part of parts) line(part);
+      }
+      line(tail + decoder.end());
+    };
+    let from = window ? window.nowMs - window.windowDays * DAY_MS : Number.NEGATIVE_INFINITY;
+    if (window) {
+      const events: HotSplitRow[] = [];
+      scan(r => { if (r.kind === 'split' || r.kind === 'measured') events.push(r); });
+      for (const s of events) if (s.kind === 'split' && !events.some(m => m.kind === 'measured' && m.file === s.file && m.at >= s.at)) from = Math.min(from, Date.parse(s.at));
+    }
+    const rows: HotSplitRow[] = [];
+    scan(r => { if (r.kind !== 'heat' || Date.parse(r.at) > from) rows.push(r); });
+    return rows;
+  } finally { closeSync(fd); }
 }
 export function appendHotSplitRow(stateRoot: string, row: HotSplitRow): void {
   const p = hotSplitLedgerPath(stateRoot);
   mkdirSync(dirname(p), { recursive: true });
-  appendFileSync(p, `${JSON.stringify(row)}\n`);
+  const lock = acquireTickLock(dirname(p), new Date(), { fileName: 'hot-split.lock' });
+  if (lock.held) throw new Error('hot split ledger busy');
+  try { appendFileSync(p, `${JSON.stringify(row)}\n`); } finally { lock.release(); }
+}
+
+/** Fold heat by file/day while retaining samples inside each row: window and split
+ * boundaries can fall in the middle of a day, so a daily maximum alone is lossy. */
+export function foldHotSplitLedger(stateRoot: string, limitBytes: number): boolean {
+  const p = hotSplitLedgerPath(stateRoot);
+  if (!existsSync(p) || statSync(p).size <= limitBytes) return false;
+  const lock = acquireTickLock(dirname(p), new Date(), { fileName: 'hot-split.lock' });
+  if (lock.held) return false;
+  const temp = `${p}.${randomUUID()}.tmp`;
+  try {
+    const rows = readHotSplitRows(stateRoot);
+    const groups = new Map<string, HotSplitRow[]>(); const events: HotSplitRow[] = [];
+    for (const row of rows) {
+      if (row.kind !== 'heat') { events.push(row); continue; }
+      const key = JSON.stringify([row.file, row.at.slice(0, 10)]);
+      const group = groups.get(key) ?? []; group.push(row); groups.set(key, group);
+    }
+    const lines = events.map(row => JSON.stringify(row));
+    for (const [key, samples] of groups) {
+      const [file, day] = JSON.parse(key) as string[];
+      lines.push(JSON.stringify({ kind: 'heat-fold', file, day, data: gzipSync(JSON.stringify(samples)).toString('base64') }));
+    }
+    writeFileSync(temp, lines.map(line => line + '\n').join(''), { flag: 'wx', mode: 0o600 });
+    renameSync(temp, p);
+    return true;
+  } finally {
+    try { unlinkSync(temp); } catch { /* renamed or not created */ }
+    lock.release();
+  }
 }
 
 // ── heat (pure) ───────────────────────────────────────────────────────────────────────────────────────────────────────

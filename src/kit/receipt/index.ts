@@ -11,6 +11,7 @@
 //   관측 = typed PregateReceipt · PregateSummaryRow · RecentPregateReceipt · JSONL receipt rows
 //   판단 근거 = single receipt.json / SUMMARY.json schema validation (fail-closed null on malformed/mismatched PR)
 //   수복과 인계 = atomic writePregateReceipt + appendReceiptRow for isolated test universes & live writers
+import { mainReceiptFieldsWhy, type RawMainReceiptFields } from '../../land-graph/receipt-rules.js';
 import { customerNameRefusal } from './customer-name.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -63,7 +64,7 @@ export interface RecentPregateReceipt {
   readonly unreadable: boolean;
 }
 
-interface RawPregateReceipt {
+interface RawPregateReceipt extends RawMainReceiptFields {
   readonly delta?: unknown;
   readonly measuredMain?: unknown;
   pr?: unknown;
@@ -190,6 +191,7 @@ export function readPregateReceipt(
     const file = join(dir, 'receipt.json');
     const r = JSON.parse(verifiedSource ?? readFileSync(file, 'utf8')) as RawPregateReceipt;
     if (typeof r.head !== 'string' || (opts.expectedPr !== undefined && r.pr !== opts.expectedPr)) return null;
+    if (mainReceiptFieldsWhy(r)) return null;
     const unmeasured = typeof r.failure === 'string' && r.failure.startsWith('FOCUSED_BASELINE_UNMEASURED_');
     if (!opts.red && unmeasured) return null;
     if (!opts.red && typeof r.pr === 'number' && basename(dirname(dir)) === 'PREGATE-GREEN'
@@ -216,6 +218,9 @@ export function readPregateReceipt(
       dir,
       ...(deltaDepth !== undefined ? { deltaDepth } : {}),
       head: r.head,
+      ...(typeof r.measuredOn === 'string' ? { measuredOn: r.measuredOn, servers: r.servers as string[],
+        tests: Array.isArray(r.tests) ? r.tests.filter((f): f is string => typeof f === 'string') : [],
+        scenes: Array.isArray(r.scenes) ? r.scenes.filter((f): f is string => typeof f === 'string') : [] } : {}),
       ...(!r.host && opts.defaultHost ? { inferredHost: true } : {}),
       ...(typeof r.retryOfHost === 'string' ? { retryOfHost: r.retryOfHost } : {}),
       passedSteps: steps.flatMap(s => s?.exit === 0 && typeof s.name === 'string' ? [s.name] : []),

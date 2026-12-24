@@ -9,6 +9,24 @@ import { fedSeat, turnOpenerOf } from './turn-writer.js';
 const at = (m: number) => new Date(Date.UTC(2026, 10, 25, 20, m)).toISOString();
 
 describe('fed-state ledger + KPI', () => {
+  test('Git snapshot does not double count the same unreferenced ledger landing', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fed-duplicate-'));
+    const oldRoot = process.env.ELANOUS_STATE_DIR;
+    const oldSource = process.env.ELANOUS_STATE_DIR_SOURCE;
+    process.env.ELANOUS_STATE_DIR = root;
+    process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
+    try {
+      const ts = at(30);
+      expect(recordFact({ ts, type: 'land', source: 'ledger' }, join(root, 'fed-state', 'facts.jsonl'))).toBe(true);
+      expect(fedKpi({ now: new Date(at(60)), gitLands: false }).landed).toBe(1);
+      const result = fedKpi({ now: new Date(at(60)), gitLands: false, extraLands: [{ ts, type: 'land', source: 'git:main' }] });
+      expect(result.landed).toBe(1);
+      expect(result.landedPerHour).toBe(1);
+    } finally {
+      if (oldRoot === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = oldRoot;
+      if (oldSource === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE; else process.env.ELANOUS_STATE_DIR_SOURCE = oldSource;
+    }
+  });
   test('synthetic hour → hand-computed KPIs', () => {
     const p = join(mkdtempSync(join(tmpdir(), 'fed-')), 'facts.jsonl');
     // hands: TC idle+work (still idle at end), UX idle+work then busy, MK idle no work, RES idle+work before window

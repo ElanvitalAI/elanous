@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-AD4446BABB03E8FD255C-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-AD4446BABB03E8FD255C",
+      "reason": "The original host-loss test runs and removing the upload fixture in an isolated copy reproduces the missing-case assertion."
+    }
+  }
+}

@@ -18,7 +18,7 @@
 import { codexRefusedAccount } from '../resource-facts/codex-account-refusal.js';
 import { classifyFailure } from '../../llm-route/router.js';
 import { parseResetAt } from '../../llm/quota-reset.js';
-import { ALL_MODELS, cellKey, runsWithoutResult, successRates, UNREAD_LOGIN, type BrainBook, type BrainCell, type LoginUsage } from './ledger.js';
+import { ALL_MODELS, cellKey, brainFaults, successRates, UNREAD_LOGIN, type BrainBook, type BrainCell, type LoginUsage } from './ledger.js';
 import { curveFactorFor, loadMix, type MixPolicy } from '../resource-facts/llm-mix.js';
 import type { BrainDoorPolicy, HoldClass, PaceOrderState } from './policy.js';
 
@@ -91,7 +91,7 @@ export interface BrainAsk {
   readonly needs?: BrainNeeds;
   /** `<usage provider>:<account>` → runs already sent there whose use the snapshot does not show yet (one tick places many). */
   readonly running?: Readonly<Record<string, number>>;
-  /** `<usage provider>` → its goals running now in the body asked for (`needs.body`), on every host */
+  /** `<usage provider>` → its goals running now in the body asked for (`needs.body`), on every host · `<usage provider>@<host>` → those on that host */
   readonly inBody?: Readonly<Record<string, number>>;
   /** The caller's last check on the brain about to be picked (its binary, login and door on the host) — a reason = the next one.
    *  Asked in order and only until one passes. */
@@ -124,6 +124,24 @@ export function classifyBrainError(text: string, policy: BrainDoorPolicy, now: D
   if (cls === 'unusable' && /not signed in|sign[ -]?in required|not logged in/iu.test(text)) cls = 'auth';
   const reset = cls === 'quota' || cls === 'overload' ? parseResetAt(text, now) ?? null : null;
   return { class: cls, resetAt: reset };
+}
+
+// The words a brain call itself ends with: a status, a refusal, a sign-in or a broken line, as our clients and the vendors' CLIs write them.
+const CALL_ENDS = [
+  '(?:LLM|Codex) API [45]\\d\\d\\b', '(?:HTTP )?(?:401 Unauthorized|402 Payment Required|403 Forbidden|429 Too Many Requests|5\\d\\d (?:Internal|Bad Gateway|Service|Gateway|Overloaded))',
+  // The status alone in front, as a vendor writes it: «529 overloaded_error: …», «429 rate limit». «429 tokens» is about the work.
+  '(?:API Error: )?(?:401|402|403|429|5\\d\\d)[ :]+(?:\\{|[Tt]oo many requests|[Ss]ervice unavailable|Service Unavailable|[\\w-]*(?:_error|[Oo]verloaded|unavailable|[Uu]nauthori[sz]ed|[Ff]orbidden|[Rr]ate[ _-]?limit)\\b)', '(?:overloaded|rate_limit|authentication|permission|billing|api)_error\\b',
+  'Codex account refused: ', '(?:brain supply: )?no brain supplied for ', '(?:supervisor )?brain-call-failed(?:: | \\()', 'brain relay (?:payer-at-cap|saturated|cooling-down|draining|unreachable|relay-down|session-lost|stream-broken)\\b',
+  '[A-Z][\\w ]{0,30} (?:is not signed in on this machine|sign-in expired)', "You've hit your (?:usage )?limit", 'insufficient_quota', 'server_is_overloaded',
+  'stream idle timeout after', 'fetch failed', 'socket hang up', 'The socket connection was closed', '(?:getaddrinfo|connect|read) E[A-Z]+\\b',
+  'tools? (?:unavailable|(?:is|are) not available)', 'produced no artifacts?\\b', 'empty (?:reply|answer|response)\\b',
+].join('|');
+const CALL_END = new RegExp(`(?:^| · |\\n|(?:last reply|Error|aborted|stopped|failed): )((?:${CALL_ENDS})[\\s\\S]*)$`, 'u');
+
+/** Pure: the part of a body's report that is the answer of its brain call, or null. A report also holds the body's own words and the names of
+ *  tests, and those say «refuses», «limit reached» or «overload» about the work (12-24: a test name held an account for the whole fleet). */
+export function brainCallError(report: string): string | null {
+  return CALL_END.exec(report.replace(/«[^»]*(?:»|$)/gu, '«…»'))?.[1]?.trim() ?? null;
 }
 
 /** Pure: is this (provider, account) held on this host now, and why. */
@@ -334,7 +352,7 @@ export function brainFor(ask: BrainAsk, facts: DoorFacts, policy: BrainDoorPolic
   }
   const triedIds = new Set(tried.map(t => t.id));
   const ruleOf = policy.roles[role];
-  type Live = { c: BrainCandidate; idx: number; account: string | null; pace: number; endMs: number; ratio: number | null; /** the pace once the runs already sent have used their share */ load: number | null; /** too full for a long job, and how full */ nearFull: number | null };
+  type Live = { c: BrainCandidate; idx: number; account: string | null; pace: number; endMs: number; ratio: number | null; /** the pace once the runs already sent have used their share */ load: number | null; /** too full for a long job, and how full */ nearFull: number | null; /** no result lately: only when no other brain can take the work */ braked: string | null };
   const live: Live[] = [];
   const suspects = paidSuspects(facts, policy, nowMs);
   // How much more of the window is spoken for than the snapshot says (1 = nothing sent since).
@@ -349,10 +367,13 @@ export function brainFor(ask: BrainAsk, facts: DoorFacts, policy: BrainDoorPolic
     if (c.relayOnly && !c.host) { skipped.push({ id: c.id, why: 'thinks only through the HQ relay (its login stays on HQ)' }); return; }
     const unfit = unfitFor(c, ask.needs, role, policy);
     if (unfit) { skipped.push({ id: c.id, why: unfit }); return; }
-    const after = policy.fit?.success.oneAtATimeAfter, out = ask.inBody?.[c.provider] ?? 0;
+    let braked: string | null = null;
+    // BRAKE-COUNTS-BRAIN-FAULTS (12-24: 135 runs without a result, none of them the fault of a login or a limit, held every server back 43 times).
+    const after = policy.fit?.success.oneAtATimeAfter, out = ask.inBody?.[c.provider] ?? 0, here = ask.inBody?.[`${c.provider}@${host}`] ?? 0;
     if (ruleOf?.fit && after && out && ask.needs?.work && ask.needs.body) {
-      const lost = runsWithoutResult(facts.book, ask.needs.work, c.provider, ask.needs.body, nowMs - policy.fit!.success.windowDays * 86_400_000);
-      if (lost >= after) { skipped.push({ id: c.id, why: `its last ${lost} ${ask.needs.body} runs gave no result: one goal at a time until one does, and ${out} is running` }); return; }
+      const lost = brainFaults(facts.book, ask.needs.work, c.provider, ask.needs.body, nowMs - policy.fit!.success.windowDays * 86_400_000, host);
+      if (here && lost.here >= after) { skipped.push({ id: c.id, why: `it gave no answer in ${lost.here} ${ask.needs.body} runs on this server: one goal at a time here until one gives a result, and ${here} is running` }); return; }
+      if (lost.servers >= after) braked = `it gave no answer on ${lost.servers} servers since its last ${ask.needs.body} result: one goal at a time until one gives a result, and ${out} is running`;
     }
     const down = facts.routeDown?.(c.route ?? c.id) ?? null;
     if (down) { skipped.push({ id: c.id, why: `route health: ${down}` }); return; }
@@ -392,7 +413,7 @@ export function brainFor(ask: BrainAsk, facts: DoorFacts, policy: BrainDoorPolic
     if (vetoed) { skipped.push({ id: c.id, why: `account policy: ${vetoed}` }); return; }
     const state = w.order[0] ?? 'unknown';
     const rank = policy.paceOrder.indexOf(state);
-    live.push({ c, idx, account: w.account, pace: rank < 0 ? policy.paceOrder.length : rank, endMs: w.endMs, ratio: w.ratio, load: w.ratio === null ? null : w.ratio * reserved(c.provider, w.account), nearFull: ruleOf?.long && w.used !== null && w.used >= (policy.nearFullPercent ?? Infinity) ? w.used : null });
+    live.push({ c, idx, account: w.account, pace: rank < 0 ? policy.paceOrder.length : rank, endMs: w.endMs, ratio: w.ratio, load: w.ratio === null ? null : w.ratio * reserved(c.provider, w.account), nearFull: ruleOf?.long && w.used !== null && w.used >= (policy.nearFullPercent ?? Infinity) ? w.used : null, braked });
   });
   const over = (l: Live): boolean => overPace(l.load);
   // rotation: inside a group (same provider ⊕ model) the window to spend first takes the group's first slot
@@ -423,27 +444,32 @@ export function brainFor(ask: BrainAsk, facts: DoorFacts, policy: BrainDoorPolic
     const ra = rate(a), rb = rate(b);
     return ra !== null && rb !== null && Math.abs(ra - rb) >= fit.success.gapPct ? rb - ra : 0;
   };
-  const ordered = slotted.map((l, i) => ({ l, i })).sort((a, b) => billRank(a.l.c.billing) - billRank(b.l.c.billing) || Number(a.l.nearFull !== null) - Number(b.l.nearFull !== null) || (ruleOf?.overPaceLast ? Number(over(a.l)) - Number(over(b.l)) : 0) || byFit(a.l, b.l) || a.i - b.i).map(x => x.l);
+  const ordered = slotted.map((l, i) => ({ l, i })).sort((a, b) => Number(a.l.braked !== null) - Number(b.l.braked !== null) || billRank(a.l.c.billing) - billRank(b.l.c.billing) || Number(a.l.nearFull !== null) - Number(b.l.nearFull !== null) || (ruleOf?.overPaceLast ? Number(over(a.l)) - Number(over(b.l)) : 0) || byFit(a.l, b.l) || a.i - b.i).map(x => x.l);
   while (ask.admit && ordered[0]) {
     const refused = ask.admit(ordered[0].c);
     if (!refused) break;
     skipped.push({ id: ordered.shift()!.c.id, why: refused });
   }
+  // Every brain that can work here is on the brake: it goes on with some at once, so a broken one does not take every goal and a sound one is no stop.
+  const max = policy.fit?.success.aloneMax ?? 1;
+  while (ordered[0]?.braked && (ask.inBody?.[ordered[0].c.provider] ?? 0) >= max) { const l = ordered.shift()!; skipped.push({ id: l.c.id, why: `${l.braked} · no other brain can take this work, so ${max} at once` }); }
   const pick = ordered[0];
   if (!pick) {
     const supply = skipped.filter(s => s.why !== 'already tried in this run').length;
     return { ok: false, role, host, refused: `no brain can think on ${host} for ${role}: ${skipped.map(s => `${s.id} — ${s.why}`).join(' · ') || 'no candidates'}`, skipped, allOut: supply > 0, ...(ask.needs ? { needs: ask.needs } : {}) };
   }
-  for (const l of ordered.slice(1)) skipped.push({ id: l.c.id, why: l.nearFull !== null && pick.nearFull === null ? `ranked after ${pick.c.id} (${l.nearFull}% used: long work goes to an emptier account)` : `ranked after ${pick.c.id}${policy.paceOrder[l.pace] && policy.paceOrder[l.pace] !== 'unknown' ? ` (${policy.paceOrder[l.pace]}${l.ratio !== null ? `, pace ${l.ratio}` : ''})` : ''}` });
+  // 12-24 04:40: every other subscription was used up, the brake held the one that was left, and 13 servers with room stood still for 20 minutes.
+  for (const l of ordered.slice(1)) skipped.push({ id: l.c.id, why: l.braked && !pick.braked ? l.braked : l.nearFull !== null && pick.nearFull === null ? `ranked after ${pick.c.id} (${l.nearFull}% used: long work goes to an emptier account)` : `ranked after ${pick.c.id}${policy.paceOrder[l.pace] && policy.paceOrder[l.pace] !== 'unknown' ? ` (${policy.paceOrder[l.pace]}${l.ratio !== null ? `, pace ${l.ratio}` : ''})` : ''}` });
   const rotated = live.some(l => l !== pick && l.idx < pick.idx && l.c.provider === pick.c.provider && l.c.model === pick.c.model && ordered.includes(l));
   const why = [
     `${pick.c.id} (${pick.c.provider}${pick.account ? `:${pick.account}` : ''} · ${pick.c.billing}) on ${host}`,
     fit ? [slotted[0] !== pick && live.length > 1 ? 'ranked by fit' : null, spareSoon(pick) ? `spare window resets ${iso(pick.endMs)}` : null,
       rate(pick) !== null ? `${Math.round(rate(pick)!)}% of ${rates!.get(pick.c.provider)!.runs} ${ask.needs!.work} runs` : null].filter(Boolean).join(' · ') || null : null,
+    pick.braked ? `no other brain can take this work (${pick.braked})` : null,
     pick.nearFull !== null ? `${pick.nearFull}% used, and no other subscription can take this long job` : null,
     rotated ? `rotation: ${policy.paceOrder[pick.pace] ?? 'unknown'} window${pick.ratio !== null ? ` at pace ${pick.ratio}` : ''}${Number.isFinite(pick.endMs) ? ` (resets ${iso(pick.endMs)})` : ''} spent first` : null,
     skipped.filter(s => !s.why.startsWith('ranked after')).length ? `${skipped.filter(s => !s.why.startsWith('ranked after')).length} skipped` : null,
   ].filter(Boolean).join(' · ');
   return { ok: true, role, host, id: pick.c.id, provider: pick.c.provider, model: pick.c.model, billing: pick.c.billing, account: pick.account,
-    why, skipped, failoverLeft: policy.failoverMaxPerRun - tried.length - 1, next: ordered.slice(1).map(l => l.c.id), pace: pick.ratio, ...(ask.needs ? { needs: ask.needs } : {}) };
+    why, skipped, failoverLeft: policy.failoverMaxPerRun - tried.length - 1, next: ordered.slice(1).filter(l => !l.braked || pick.braked).map(l => l.c.id), pace: pick.ratio, ...(ask.needs ? { needs: ask.needs } : {}) };
 }

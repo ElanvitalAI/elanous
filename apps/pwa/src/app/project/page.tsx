@@ -4,6 +4,7 @@
 // this project draws on (retrieved passages with citations). Route: /app/project?id=<projectId> (desktop: one project
 // per folder). Logic lives in lib/project-knowledge.ts; this file renders.
 import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { useUnsavedEdit } from '@/lib/unsaved-edit';
 import Link from 'next/link';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import {
@@ -178,6 +179,7 @@ export default function ProjectPage() {
   };
 
   const dirty = view !== null && draft !== view.instructions;
+  useUnsavedEdit(dirty);
 
   return <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-5 py-8" data-project-knowledge-panel="">
     <header className="flex flex-wrap items-center justify-between gap-3">

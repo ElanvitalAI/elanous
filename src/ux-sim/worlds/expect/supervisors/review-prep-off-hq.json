@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-PREP-OFF-HQ": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A registry-candidate remote review body is preferred to the HQ local lane and the no-candidate case retains the HQ lane; other paths and the CPU reduction remain unproven."
+    }
+  }
+}

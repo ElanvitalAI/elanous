@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BODY-TMP-CLEANED": {
+      "expect": "green",
+      "greenSince": "2026-12-24 BODY-TMP-CLEANED",
+      "reason": "An ended body's test folders are cleaned after listing, while receipts, results, live runs and GitHub repositories stay; unreadable processes stop removal."
+    }
+  }
+}

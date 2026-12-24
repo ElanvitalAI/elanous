@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-BACKUP-CHAIN-EDGE-HARDEN": {
+      "expect": "green",
+      "reason": "The real backup chain survives injected copy and alert failures in isolated worlds.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "reason": "HQ behavior rows are linted and asserted by real agent simulation ticks.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

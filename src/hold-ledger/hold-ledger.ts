@@ -60,6 +60,8 @@ export interface Hold {
   /** JUD-LOOP-STANDARDS: the policy row a loop agent added it under (graphs/policies/judge-standards.yaml veto) — only such a
    *  HOLD may be added and lifted by a propose-only loop agent, and only by the agent that added it. */
   readonly policy?: string;
+  /** HOLD-SAYS-WHAT-IT-STOPS: only the green signature waits. Assignment, hand recovery and supply go on. Absent = it stops everything. */
+  readonly stops?: 'signature';
   readonly narrowed: number;
   readonly closedAt?: string;
   readonly closedBy?: string;
@@ -67,8 +69,8 @@ export interface Hold {
 }
 
 export type HoldEvent =
-  | { readonly at: string; readonly by: string; readonly op: 'add'; readonly id: string; readonly owner: string; readonly cells: readonly string[]; readonly reason: string; readonly unlock: string; readonly expiresAt: string; readonly sourceMsg?: number; readonly policy?: string }
-  | { readonly at: string; readonly by: string; readonly op: 'narrow'; readonly id: string; readonly cells?: readonly string[]; readonly expiresAt?: string; readonly reason?: string }
+  | { readonly at: string; readonly by: string; readonly op: 'add'; readonly id: string; readonly owner: string; readonly cells: readonly string[]; readonly reason: string; readonly unlock: string; readonly expiresAt: string; readonly sourceMsg?: number; readonly policy?: string; readonly stops?: 'signature' }
+  | { readonly at: string; readonly by: string; readonly op: 'narrow'; readonly id: string; readonly stops?: 'signature'; readonly cells?: readonly string[]; readonly expiresAt?: string; readonly reason?: string }
   | { readonly at: string; readonly by: string; readonly op: 'lift' | 'expire'; readonly id: string; readonly reason: string };
 
 const up = (s: string): string => s.trim().toUpperCase();
@@ -84,12 +86,12 @@ export function foldHolds(events: readonly HoldEvent[], now?: Date): Hold[] {
     if (e.op === 'add') {
       if (byId.has(e.id)) continue;
       byId.set(e.id, { id: e.id, owner: up(e.owner), cells: normCells(e.cells), reason: e.reason, unlock: e.unlock, createdAt: e.at, createdBy: up(e.by),
-        expiresAt: e.expiresAt, state: 'active', narrowed: 0, ...(e.sourceMsg ? { sourceMsg: e.sourceMsg } : {}), ...(e.policy ? { policy: e.policy } : {}) });
+        expiresAt: e.expiresAt, state: 'active', narrowed: 0, ...(e.sourceMsg ? { sourceMsg: e.sourceMsg } : {}), ...(e.policy ? { policy: e.policy } : {}), ...(e.stops ? { stops: e.stops } : {}) });
       continue;
     }
     const h = byId.get(e.id);
     if (!h || h.state !== 'active') continue;
-    if (e.op === 'narrow') byId.set(e.id, { ...h, ...(e.cells ? { cells: normCells(e.cells) } : {}), ...(e.expiresAt ? { expiresAt: e.expiresAt } : {}), narrowed: h.narrowed + 1 });
+    if (e.op === 'narrow') byId.set(e.id, { ...h, ...(e.cells ? { cells: normCells(e.cells) } : {}), ...(e.expiresAt ? { expiresAt: e.expiresAt } : {}), ...(e.stops ? { stops: e.stops } : {}), narrowed: h.narrowed + 1 });
     else byId.set(e.id, { ...h, state: e.op === 'lift' ? 'lifted' : 'expired', closedAt: e.at, closedBy: up(e.by), closeReason: e.reason });
   }
   const t = now?.getTime();
@@ -111,18 +113,20 @@ export function holdsCovering(holds: readonly Hold[], cell: string, now: Date): 
 }
 
 /** SUPERVISORS-EXECUTE-NOT-PROPOSE: the HOLD a loop agent's own act on `target` waits for — a wildcard HOLD, or one naming the
- *  target's cell («<CELL>» · «<CELL>@<SEAT>»; a lane / PR target names no cell, so only a wildcard holds it) · null = free. */
+ *  target's cell («<CELL>» · «<CELL>@<SEAT>»; a lane / PR target names no cell, so only a wildcard holds it) · null = free.
+ *  A HOLD that stops only the signature is not one of them: the judge reads it through {@link holdsCovering}. */
 export function holdOverTarget(holds: readonly Hold[], target: string, now: Date): Hold | null {
   const cell = /^([A-Z0-9][A-Z0-9._-]*)(?:@[A-Za-z0-9._-]+)?$/u.exec(target.trim())?.[1] ?? null;
-  return activeHolds(holds, now).find(h => h.cells.includes(WILDCARD) || (cell !== null && h.cells.includes(cell))) ?? null;
+  return activeHolds(holds, now).find(h => h.stops !== 'signature' && (h.cells.includes(WILDCARD) || (cell !== null && h.cells.includes(cell)))) ?? null;
 }
 
 // ── unlock conditions (structured; anything else is free text and only the expiry lifts it) ─────────────────────────
 
-export type Unlock = { kind: 'merged'; pr: number } | { kind: 'green'; cell: string } | { kind: 'text'; text: string };
-/** `merged:#40324` · `green:JUD-BUTLER` — else free text. */
+export type Unlock = { kind: 'merged'; pr: number } | { kind: 'green'; cell: string } | { kind: 'stamped' } | { kind: 'text'; text: string };
+/** Recognize merged, green and stamped conditions; other text waits for expiry. */
 export function parseUnlock(raw: string): Unlock {
   const t = raw.trim();
+  if (t === 'stamped') return { kind: 'stamped' };
   const m = /^merged:#?(\d{1,7})$/iu.exec(t);
   if (m) return { kind: 'merged', pr: Number(m[1]) };
   const g = /^green:([A-Za-z0-9][\w.-]*)$/u.exec(t);
@@ -240,6 +244,12 @@ export const HOLD_PROPOSE_ONLY = new Set(['JUDGE-BUTLER']);
 export const HOLD_SUCCESSOR_OF: Readonly<Record<string, string>> = { 'JUDGE-BUTLER': 'JUD' };
 /** A security HOLD — the veto policy row (judge-standards.yaml#veto) or a reason that names security-4 / 보안. */
 export const isSecurityHold = (hold: Pick<Hold, 'policy' | 'reason'>): boolean => (hold.policy ?? '').endsWith('#veto') || /보안|security/iu.test(hold.reason);
+/** A HOLD on money, seats, keys, security or a person's word stops more than a signature, so it never takes the mark. */
+export const maySignatureOnly = (hold: Pick<Hold, 'cells' | 'reason' | 'unlock' | 'policy'>): boolean =>
+  !hold.cells.includes(WILDCARD) && !isSecurityHold(hold)
+  && !/보안|security|돈|비용|결제|예산|좌석|열쇠|(?<![가-힣])키|비밀|사람|대표|👑|\bCEO\b|\bkeys?\b|money|budget|spend|payment|seat|secret|credential|password|person|human/iu.test(`${hold.reason} ${hold.unlock}`);
+const mayEndWhenStamped = (hold: Hold): boolean => maySignatureOnly(hold)
+  && !/삭제|고객|delete|delet|destroy|purge|wipe|customer|client/iu.test(`${hold.reason} ${hold.unlock}`);
 export const mayChange = (hold: Hold, by: string, coordinatorsOf?: (owner: string) => readonly string[]): boolean => HOLD_PROPOSE_ONLY.has(up(by))
   ? (Boolean(hold.policy) && hold.createdBy === up(by)) || (HOLD_SUCCESSOR_OF[up(by)] === hold.owner && !isSecurityHold(hold))
   : (up(by) === hold.owner || HOLD_L0.has(up(by)) || inScope(hold, by, coordinatorsOf));
@@ -256,7 +266,9 @@ export function parseTtl(raw: string): number {
 
 export interface AddInput { owner: string; cells: readonly string[]; reason: string; unlock: string; ttlMs?: number; sourceMsg?: number; by: string;
   /** JUD-LOOP-STANDARDS: the policy row (file#row) a propose-only loop agent adds it under — required for that agent, never a wildcard. */
-  policy?: string }
+  policy?: string;
+  /** Only the signature waits. Kept off (the HOLD stops everything) where {@link maySignatureOnly} says no. */
+  stops?: 'signature' }
 export function addHold(stateRoot: string, input: AddInput, opts: HoldWriteOpts = {}): Hold {
   const now = opts.now ?? new Date();
   const cells = normCells(input.cells);
@@ -274,7 +286,8 @@ export function addHold(stateRoot: string, input: AddInput, opts: HoldWriteOpts 
     const n = events.filter(e => e.op === 'add').length + 1;
     const id = `H-${n}`;
     const e: HoldEvent = { at: now.toISOString(), by: up(input.by), op: 'add', id, owner: up(input.owner), cells, reason: input.reason.trim(), unlock: input.unlock.trim(),
-      expiresAt: new Date(now.getTime() + ttl).toISOString(), ...(input.sourceMsg ? { sourceMsg: input.sourceMsg } : {}), ...(input.policy?.trim() ? { policy: input.policy.trim() } : {}) };
+      expiresAt: new Date(now.getTime() + ttl).toISOString(), ...(input.sourceMsg ? { sourceMsg: input.sourceMsg } : {}), ...(input.policy?.trim() ? { policy: input.policy.trim() } : {}),
+      ...(input.stops && maySignatureOnly({ cells, reason: input.reason, unlock: input.unlock, policy: input.policy }) ? { stops: input.stops } : {}) };
     append(stateRoot, e, factOf(opts));
     return foldHolds([...events, e], now).find(h => h.id === id)!;
   });
@@ -287,8 +300,8 @@ function current(stateRoot: string, id: string, now: Date): Hold {
   return h;
 }
 
-/** Narrow scope and/or expiry. Only narrows: cells ⊆ old (a wildcard narrows to anything) · expiry ≤ old. */
-export function narrowHold(stateRoot: string, id: string, input: { cells?: readonly string[]; ttlMs?: number; by: string; reason?: string }, opts: HoldWriteOpts = {}): Hold {
+/** Narrow scope, expiry and/or what it stops. Only narrows: cells ⊆ old (a wildcard narrows to anything) · expiry ≤ old · everything → the signature. */
+export function narrowHold(stateRoot: string, id: string, input: { cells?: readonly string[]; ttlMs?: number; stops?: 'signature'; by: string; reason?: string }, opts: HoldWriteOpts = {}): Hold {
   const now = opts.now ?? new Date();
   return withLock(stateRoot, () => {
     const h = current(stateRoot, id, now);
@@ -298,8 +311,9 @@ export function narrowHold(stateRoot: string, id: string, input: { cells?: reado
     if (cells && !h.cells.includes(WILDCARD) && (cells.includes(WILDCARD) || cells.some(c => !h.cells.includes(c)))) throw new Error(`narrow only narrows — ${cells.join(',')} is not inside ${h.cells.join(',')} (widening = a new HOLD)`);
     const expiresAt = input.ttlMs !== undefined ? new Date(now.getTime() + input.ttlMs).toISOString() : undefined;
     if (expiresAt && Date.parse(expiresAt) > Date.parse(h.expiresAt)) throw new Error(`narrow only shortens — ${expiresAt} is after ${h.expiresAt}`);
-    if (!cells && !expiresAt) throw new Error('narrow needs --cells and/or --expires');
-    const e: HoldEvent = { at: now.toISOString(), by: up(input.by), op: 'narrow', id: h.id, ...(cells ? { cells } : {}), ...(expiresAt ? { expiresAt } : {}), ...(input.reason ? { reason: input.reason } : {}) };
+    if (input.stops && !maySignatureOnly(h)) throw new Error(`HOLD ${h.id} is about everything, money, keys, security or a person's word — it stops more than a signature`);
+    if (!cells && !expiresAt && !input.stops) throw new Error('narrow needs --cells, --expires or --stops signature');
+    const e: HoldEvent = { at: now.toISOString(), by: up(input.by), op: 'narrow', id: h.id, ...(cells ? { cells } : {}), ...(expiresAt ? { expiresAt } : {}), ...(input.stops ? { stops: input.stops } : {}), ...(input.reason ? { reason: input.reason } : {}) };
     append(stateRoot, e, factOf(opts));
     return foldHolds([...readHoldEvents(stateRoot)], now).find(x => x.id === h.id)!;
   });
@@ -326,10 +340,10 @@ export function reviveTriggersOf(unlock: string): string[] {
   return m ? m[1]!.split(',') : [];
 }
 /**
- * The sweep: every HOLD whose expiry passed (or whose structured unlock condition is met) gets one `expire` row with the
- * audit line. Idempotent — an already-closed HOLD is skipped. `dryRun` reports without writing.
+ * Expire due holds and release individually stamped cells with ledger events.
+ * Already-closed holds are skipped; `dryRun` reports without writing.
  */
-export function expireDue(stateRoot: string, input: { by: string; unlockFacts?: { merged: ReadonlySet<number>; green: ReadonlySet<string> }; dryRun?: boolean }, opts: HoldWriteOpts = {}): ExpireRow[] {
+export function expireDue(stateRoot: string, input: { by: string; unlockFacts?: { merged: ReadonlySet<number>; green: ReadonlySet<string>; stamped?: ReadonlyMap<string, number> }; dryRun?: boolean }, opts: HoldWriteOpts = {}): ExpireRow[] {
   const now = opts.now ?? new Date();
   const run = (): ExpireRow[] => {
     const raw = foldHolds(readHoldEvents(stateRoot)); // no `now`: still-open rows whose time passed are what we close
@@ -337,6 +351,19 @@ export function expireDue(stateRoot: string, input: { by: string; unlockFacts?: 
     for (const h of raw) {
       if (h.state !== 'active') continue;
       const why = Date.parse(h.expiresAt) <= now.getTime() ? `expiry ${h.expiresAt} passed` : input.unlockFacts ? unlockMet(h, input.unlockFacts) : null;
+      if (!why && parseUnlock(h.unlock).kind === 'stamped' && mayEndWhenStamped(h)) {
+        let cells = [...h.cells];
+        for (const cell of h.cells) {
+          const count = input.unlockFacts?.stamped?.get(cell);
+          if (!count || !Number.isSafeInteger(count) || count < 1) continue;
+          cells = cells.filter(c => c !== cell);
+          const reason = `stamped: ${cell}, ${count} rows answered`;
+          const op = cells.length ? 'narrow' : 'lift';
+          if (!input.dryRun) append(stateRoot, { at: now.toISOString(), by: up(input.by), op, id: h.id, ...(op === 'narrow' ? { cells } : {}), reason } as HoldEvent, factOf(opts));
+          out.push({ id: h.id, owner: h.owner, reason, audit: `${now.toISOString()} hold ${h.id} ${op}: ${reason}` });
+        }
+        continue;
+      }
       if (!why) continue;
       const audit = `${now.toISOString()} hold ${h.id} (${h.owner} · ${h.cells.join(',')}) auto-lifted by ${up(input.by)} — ${why}`;
       if (!input.dryRun) append(stateRoot, { at: now.toISOString(), by: up(input.by), op: 'expire', id: h.id, reason: why }, factOf(opts));
@@ -365,5 +392,5 @@ export function unregisteredCards(broadcasts: readonly BroadcastIn[], holds: rea
 export function renderHold(h: Hold, now: Date): string {
   const left = Math.round((Date.parse(h.expiresAt) - now.getTime()) / 60_000);
   const life = h.state === 'active' ? `expires ${h.expiresAt} (${left}m)` : `${h.state} ${h.closedAt ?? ''} by ${h.closedBy ?? '?'} — ${h.closeReason ?? ''}`;
-  return `${h.id}\t${h.owner}\t${h.cells.join(',')}\t${life}\tunlock: ${h.unlock}\treason: ${h.reason}${h.sourceMsg ? `\tfrom #${h.sourceMsg}` : ''}`;
+  return `${h.id}\t${h.owner}\t${h.cells.join(',')}\t${life}${h.stops ? '\tstops: signature only' : ''}\tunlock: ${h.unlock}\treason: ${h.reason}${h.sourceMsg ? `\tfrom #${h.sourceMsg}` : ''}`;
 }

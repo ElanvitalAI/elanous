@@ -7,8 +7,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseLivenessPolicy } from '../pin-liveness/index.js';
+import { acquireTickLock } from '../tick-lock/index.js';
 import { buildOverlapMap, loadOverlapPolicy, parseOverlapPolicy, type FeatureNode, type OverlapMap } from './index.js';
-import { fileHeat, heatRows, hotSplitCandidates, hotSplitCellId, hotSplitEvent, hotSplitTick, loadSplitReceiptPolicy, parseSplitReceiptPolicy, readHotSplitRows, splitStructureReceipt, type HotSplitCell, type HotSplitIo, type HotSplitRow } from './hot-split.js';
+import { appendHotSplitRow, fileHeat, foldHotSplitLedger, heatRows, hotSplitCandidates, hotSplitCellId, hotSplitEvent, hotSplitTick, loadSplitReceiptPolicy, parseSplitReceiptPolicy, readHotSplitRows, splitStructureReceipt, windowHeat, type HotSplitCell, type HotSplitIo, type HotSplitRow } from './hot-split.js';
 import { readSimWorldExpectTable } from '../../ux-sim/sim-world/expect-load.js';
 import { liveHotSplitIo } from './live.js';
 
@@ -41,6 +42,49 @@ const PIECE = 'src/kit/mail-route/digest-fold.ts';
 const T0 = Date.parse('2026-11-20T00:00:00.000Z');
 const DAY = 24 * 60 * 60_000;
 const HOUR = 60 * 60_000;
+
+test('fold preserves decisions at intra-day boundaries and all event rows', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hot-fold-'));
+  try {
+    const heat = (hours: number, weight: number, pair: string): HotSplitRow => ({ kind: 'heat', at: new Date(T0 + hours * HOUR).toISOString(), file: HOT, weight, pairs: [pair] });
+    const events: HotSplitRow[] = [
+      { kind: 'registered', at: new Date(T0).toISOString(), file: HOT, cell: 'c', owner: 'TC', weight: 3, days: 2, pairs: ['x'] },
+      { kind: 'split', at: new Date(T0 + 2 * HOUR).toISOString(), file: HOT, cell: 'c', before: 3, why: 'test' },
+      { kind: 'measured', at: new Date(T0 + 8 * DAY).toISOString(), file: HOT, cell: 'c', before: 3, after: 2, decreased: true },
+    ];
+    for (const row of [heat(1, 9, 'x'), heat(3, 1, 'y'), heat(5, 2, 'z'), ...events]) appendHotSplitRow(root, row);
+    const before = readHotSplitRows(root);
+    const lock = acquireTickLock(join(root, 'feature-overlap'), new Date(), { fileName: 'hot-split.lock' });
+    if (lock.held) throw new Error('test could not acquire lock');
+    try {
+      expect(foldHotSplitLedger(root, 1)).toBe(false);
+      expect(() => appendHotSplitRow(root, events[0]!)).toThrow('ledger busy');
+      expect(readHotSplitRows(root)).toEqual(before);
+    } finally { lock.release(); }
+    expect(foldHotSplitLedger(root, 1)).toBe(true);
+    const after = readHotSplitRows(root);
+    const kept: HotSplitRow[] = after.filter(r => r.kind !== 'heat');
+    expect(kept).toEqual(events);
+    expect(windowHeat(after, HOT, T0 + 2 * HOUR, T0 + 4 * HOUR)).toEqual(windowHeat(before, HOT, T0 + 2 * HOUR, T0 + 4 * HOUR));
+    expect(hotSplitCandidates(after, HS, T0 + 5 * HOUR)).toEqual(hotSplitCandidates(before, HS, T0 + 5 * HOUR));
+    const lines = readFileSync(join(root, 'feature-overlap', 'hot-split.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x));
+    expect(lines.filter(x => x.kind === 'heat-fold')).toHaveLength(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('windowed ledger retains pending split measurements and preserves candidates', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hot-window-'));
+  try {
+    const heat = (d: number, file = HOT): HotSplitRow => ({ kind: 'heat', at: new Date(T0 + d * DAY).toISOString(), file, weight: 2, pairs: ['a', 'b'] });
+    const split: HotSplitRow = { kind: 'split', at: new Date(T0 + DAY).toISOString(), file: COLD, cell: 'c', before: 3, why: 'test' };
+    for (const row of [heat(0), split, heat(2, COLD), heat(8), heat(9), heat(10)]) appendHotSplitRow(root, row);
+    const nowMs = T0 + 11 * DAY;
+    const full = readHotSplitRows(root), window = readHotSplitRows(root, { nowMs, windowDays: 7 });
+    expect(window).not.toContainEqual(heat(0));
+    expect(window).toContainEqual(heat(2, COLD));
+    expect(hotSplitCandidates(window, HS, nowMs)).toEqual(hotSplitCandidates(full, HS, nowMs));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 const node = (n: number, stage: FeatureNode['stage'], files: string[], atMs: number): FeatureNode =>
   ({ id: `pr:${n}`, stage, pr: n, head: `h${n}`, files, evidence: [{ source: 'push', atMs }] });

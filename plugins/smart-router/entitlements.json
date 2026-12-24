@@ -22,6 +22,7 @@
     {
       "key": "router.strong_three_moments",
       "description": "강 모델 세 순간 개입 — 계획 직전·같은 오류 2회·완료 직전(HARNESS-ADVISOR-CHECKPOINTS ①②③)",
+      "spendsElanousCredit": true,
       "grant": { "free": false, "pro": true, "advanced": true }
     },
     {

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: FIRST-ASK-MAKES-A-PAGE
+    module: src/ux-sim/sim-world/ops/first-ask-makes-a-page.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-491489": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-491489",
+      "reason": "The hand proof is registered, E4 resumes, and the pinned mail is filed."
+    }
+  }
+}

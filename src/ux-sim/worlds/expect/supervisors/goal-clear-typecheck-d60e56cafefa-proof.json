@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-TYPECHECK-D60E56CAFEFA-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Chat watch declarations stay named and the next four-hour sweep checks the pinned main again."
+    }
+  }
+}

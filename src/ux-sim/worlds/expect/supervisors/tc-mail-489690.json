@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-489690": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-489690",
+      "reason": "Synthetic intake files the request once and the failed head is held; this does not establish resolution of the real review."
+    }
+  }
+}

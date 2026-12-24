@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-MOTION-PROVENANCE": {
+      "expect": "green",
+      "greenSince": "ATELIER-MOTION-PROVENANCE",
+      "reason": "Rendered motion artifacts write sidecar provenance (provider, model, prompt, seed, cost, source, music license manifest) and refuse git add on generated video paths, missing/unreadable provenance, and customer names."
+    }
+  }
+}

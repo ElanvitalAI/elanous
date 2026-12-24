@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-IMMUNE-FU-RECOVERY-BACKLOG-SWEEP-LIFECYCLE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A synthetic failure retains its identity through repair landing and closes its linked cell and card."
+    }
+  }
+}

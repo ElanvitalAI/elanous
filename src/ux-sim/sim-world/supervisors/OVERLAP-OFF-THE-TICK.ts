@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createBody, liveDeps } from '../../../loop-agent/bodies/train-manager.js';
+import { loadCard } from '../../../loop-agent/card.js';
+import { withPolicies } from '../../../loop-agent/policy-context.js';
+import { overlapPaths } from '../../../kit/feature-overlap/train-overlap-process.js';
+import type { SimWorldScenario } from '../types.js';
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'OVERLAP-OFF-THE-TICK', title: 'A slow overlap child does not block the train manager', async run(world) {
+    const root = world.universeRoot, card = loadCard('train-manager');
+    const prs = [1, 2].map(number => ({ number, head: 'a'.repeat(40), base: 'main', draft: false, state: 'OPEN' as const, title: 'fixture', author: 'fixture', files: ['src/shared.ts'] }));
+    const openPrs = prs.map(p => ({ number: p.number, headRefOid: p.head, files: p.files.map(path => ({ path })) }));
+    const deps = liveDeps(root, card, { snapshot: () => ({ repo: root, prs, openPrs, complete: true, gitSnapshot: null }), overlapWorkerBin: join(import.meta.dir, 'overlap-off-the-tick-worker.ts') });
+    deps.readLedger = () => []; deps.policy = () => null; deps.refusals = undefined; deps.registerDevTaskGap = undefined; deps.trainStall = undefined;
+    let checks = 0; deps.mainRed = async () => { checks++; return { sweep: { line: 'synthetic failure sweep' } }; };
+    const body = createBody({ stateRoot: root, card }, deps);
+    const ctx = { now: new Date(), card, state: { acted: {}, lastHeartbeatAt: null, lostTicks: 0 } } as never;
+    const observe = () => withPolicies(card.policies, async () => body.observe(ctx));
+    const started = Date.now(); const first = await observe();
+    assert(Date.now() - started < 1000, 'round waited for slow overlap');
+    assert(first.facts?.some(x => x.includes('child started')), 'child was not launched');
+    const p = overlapPaths(root), job = JSON.parse(readFileSync(p.job, 'utf8'));
+    const second = await observe();
+    assert.equal(JSON.parse(readFileSync(p.job, 'utf8')).id, job.id, 'second round launched another child');
+    assert(second.facts?.some(x => x.includes('child running')));
+    assert.equal(checks, 2);
+    const until = Date.now() + 8000;
+    while (!existsSync(p.result) && Date.now() < until) await Bun.sleep(25);
+    assert(existsSync(p.result), 'child did not publish a result');
+    const third = await observe();
+    assert(third.subjects.some(x => x.kind === 'serialize-pair'), 'finished map not planned');
+    assert.equal(checks, 3);
+    const result = JSON.parse(readFileSync(p.result, 'utf8'));
+    writeFileSync(p.result, JSON.stringify({ ...result, at: 0 }));
+    const stale = await observe();
+    assert(stale.facts?.some(x => x.includes('stale')), 'stale map not named');
+    assert(!stale.subjects.some(x => x.kind === 'serialize-pair'), 'stale map planned');
+    writeFileSync(p.result, JSON.stringify({ id: result.id, fingerprint: result.fingerprint, at: Date.now(), error: 'synthetic failure' }));
+    const failed = await observe();
+    assert(failed.facts?.some(x => x.includes('synthetic failure')), 'failure not named');
+    assert(!failed.subjects.some(x => x.kind === 'serialize-pair'), 'failed map planned');
+    writeFileSync(p.job, JSON.stringify({ ...job, id: 'dead-child', at: 0 }));
+    const dead = await observe();
+    assert(dead.facts?.some(x => x.includes('child died')), 'dead child not named');
+    assert(!dead.subjects.some(x => x.kind === 'serialize-pair'), 'dead child map planned');
+    assert.equal(checks, 6);
+    world.recorder.event('overlap-off-tick', { checks, singleChild: true });
+    return { ok: true };
+  },
+}];

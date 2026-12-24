@@ -49,11 +49,11 @@ export function loadMemoryPolicy(dir = resolve(import.meta.dir, '../../../graphs
 export const ledgerPath = (stateRoot: string) => join(agentHome(stateRoot, 'guardian'), 'immune', 'memory.jsonl');
 
 export function recordMemory(row: MemoryRow, stateRoot = effectiveInstanceRoot()): void {
-  // A graded case is keyed by signature + grade. Repeated pulses must not
+  // Compare the latest graded case by signature and evidence. Repeated pulses must not
   // rewrite unchanged evidence; distinct receipts still count as new outcomes.
   if (row.kind === 't-memory' && row.body.grade) {
     const previous = readMemory(stateRoot).reverse().find(candidate =>
-      candidate.kind === row.kind && candidate.key === row.key && candidate.body.grade === row.body.grade);
+      candidate.kind === row.kind && candidate.key === row.key && candidate.body.eventId === row.body.eventId);
     if (previous?.at === row.at && isDeepStrictEqual(previous.body, row.body)) return;
   }
   const line = JSON.stringify(row);

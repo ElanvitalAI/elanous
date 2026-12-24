@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-487348": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "WATCH reroutes the failed recovery and verifies a fresh PR count."
+    }
+  }
+}

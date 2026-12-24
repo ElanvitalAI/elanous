@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-COVER-FROM-FLEET-FACTS
+    module: src/ux-sim/sim-world/supervisors/JUDGE-COVER-FROM-FLEET-FACTS.ts

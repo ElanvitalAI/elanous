@@ -139,6 +139,8 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
     - "재시도를 기다리는 TA 런 주인"
 # supervises (LOOP-AGENT-DEMOTE · D18) — the run-health graphs this supervisor owns (they name loop:run-doctor@1 back)
 supervises:
+  - { graph: immune-ladder-daily, file: triggers/immune-ladder-daily.yaml, kpis: [] }
+  - { graph: job-overrun-reaper, file: triggers/job-overrun-reaper.yaml, kpis: [] }
   - { graph: op-ceo-tick, kpis: [] }
   - { graph: land-stage-organ, kpis: [] }
   - { graph: op-landing-auditor, kpis: [] }

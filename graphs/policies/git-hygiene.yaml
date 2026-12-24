@@ -12,20 +12,44 @@ fetch:
   forge_host: github.com
 gate_refs:
   prefix: refs/elanous/gate/
-  ttl_days: 7
+  ttl_days: 7       # then only when the commit stays without this name: in a pull request, or under a lasting name here; else it stays, listed in elanous-git-hygiene-only-here.json
 cut_turn_refs:
   prefix: refs/elanous/cut-turn/
-  ttl_days: 7
-  delete: false
+  ttl_days: 5
+  delete: true      # only when the forge keeps the commit; what a cut turn left and nobody pushed stays, and is listed
 # 12-22: the rules before this block would have deleted 20,210 of the HQ's 32,961 names in one pass, one of them a tag made that afternoon.
+# 12-23 (CEO): the HQ had 56,826 names and every fetch, push and listing read them all. A name nobody changed for five days goes, once a day.
 deletion:
-  min_age_days: 7
-  max_per_run: 500
-  keep_prefixes: [refs/heads/salvage/]   # also every remote's copy (refs/remotes/<remote>/salvage/) · refs/salvage/ itself is never touched
+  min_age_days: 5
+  first_run: 500       # a day, until one day's deletions were looked at again and the forge still had every commit; one wrong and this is the limit again
+  max_per_run: 5000
+  every_hours: 20      # one pass a day …
+  retry_hours: 1       # a host that did not answer is asked again after this, the others are not
+  from_hour_kst: 9     # … after the cut and the release (04:00-07:00 KST)
+  # Names our own tools make beside branches. Only these, and only when the forge holds their commit; any other family is left alone.
+  scratch_prefixes: [refs/land-train/, refs/fleet-ship/, refs/scan/, refs/op-cr/, refs/op-shared/pr/, refs/dayshep/, refs/dayshep2/, refs/pmshep/, refs/tri/]
+  keep_prefixes: [refs/op-keep/, refs/op-audit/, refs/op-capfleet/, refs/salvage/, refs/heads/salvage/, refs/tags/]   # never, whatever the age; also every remote's copy of salvage/
   permanent_refs: 'refs/pull/*/head'                            # GitHub never deletes these, so the commit can be fetched again
+# 12-23 (CEO): the forge's own branches, in the same pass. Deleted only when every pull request that ends at this exact commit ended this long ago.
+forge_branches:
+  delete: true
+  ended_days: 5
+  first_run: 200       # a day, until one day's deletions were looked at again: every way back is there and nobody put a branch back
+  max_per_run: 1000    # about 300 end each day
+  batch: 200
+  min_quota: 1500      # landings and installs come first
+  min_branches: 100    # a shorter list is a broken answer
+  # 12-23: 559 branches were deleted although a comment of their pull request said that the branch stays. A wrong match only keeps a branch.
+  keep_said: '(가지|브랜치|branch|\bref\b)[^\n]{0,60}?(보존|지우지|삭제하지|삭제 안|남[겨아았긴깁김음는]|유지|그대로|preserv|kept|keep|retain|untouched|intact|stay|remain|not delet|no delet)|(preserv|keep|kept|retain|\bno\b|\bnot\b|without)[^\n]{0,40}?branch|(보존|유지)[^\n]{0,10}(가지|브랜치)'
+  keep: '^(main|master|develop|gh-pages)$|(^|/)release([/-]|$)|canary|(^|/)(salvage|rescue)[/-]|op-keep'   # here and at the forge
+  # A branch without a pull request goes only when git proves main has its work (forge-proven.ts), after the same number of days here unchanged.
+  judge_per_run: 500   # the longest unjudged first; the rest tomorrow
+  # Proven or not, a person looks at these: security, secrets, money, customers, deletion, real input.
+  sensitive: '(^|[/_.-])(secrets?|credentials?|vaults?|tokens?|passwords?|auth|authz|oauth|security4?|billing|payments?|wallets?|customers?|delet(e|es|ed|ion)|purge|approvals?|permissions?|input)([/_.-]|$)'
 transport:
-  command_timeout_ms: 20000
-  host_timeout_ms: 90000
+  command_timeout_ms: 60000   # the HQ fetch of every open pull request took 7 to 12 seconds at a load of 98 (12-24)
+  host_timeout_ms: 90000      # a host begins no repository after half of it; the next try begins with that one
+  hq_max_load: 70             # above it the HQ does no pass of its own (12-24: load 72, cut off at 90 s)
   connect_timeout_sec: 8
   max_output_bytes: 33554432
 repos:
@@ -48,3 +72,6 @@ repos:
 git_lock_stale_min: 60
 git_lock_names: [shallow.lock, index.lock, HEAD.lock, config.lock, packed-refs.lock]
 git_lock_worktree_names: [index.lock, HEAD.lock, config.worktree.lock]
+# A stale lock is removed at headquarters, on machines rented from these clouds, and on an own machine whose ledger row has this tag.
+# Any other machine may hold a person's folders: its locks are only listed (12-23).
+git_lock_remove_tags: ['cloud:aws', 'cloud:gcp', 'cleanup:git-locks']

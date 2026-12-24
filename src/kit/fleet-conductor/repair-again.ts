@@ -26,7 +26,7 @@ export function newFailureNames(pr: number, head: string, seatState: string): st
 }
 
 export interface RepairAsk { readonly pr: number; readonly head: string; readonly by: string; readonly why: string; readonly failures: readonly string[] }
-export type RepairAgain = { readonly outcome: 'routed' | 'in-line'; readonly goal: string; readonly why: string } | { readonly outcome: 'refused'; readonly why: string };
+export type RepairAgain = { readonly outcome: 'routed' | 'in-line'; readonly goal: string; readonly why: string } | { readonly outcome: 'merged'; readonly why: string } | { readonly outcome: 'refused'; readonly why: string };
 const refused = (why: string): RepairAgain => ({ outcome: 'refused', why });
 
 type Ledger = ReturnType<typeof readLedger>;
@@ -99,6 +99,7 @@ export async function repairAgainManyDoor(d: ConductorDeps, rs: readonly Omit<Re
   const out: (RepairAgain | null)[] = [], asks: RepairAsk[] = [], slot: number[] = [];
   for (const r of rs) {
     const now = d.ports.prView(r.pr);
+    if (now?.state === 'MERGED') { out.push({ outcome: 'merged', why: `PR #${r.pr} is MERGED` }); continue; }
     const why = !now ? `PR #${r.pr} could not be read` : now.state !== 'OPEN' ? `PR #${r.pr} is ${now.state}` : now.head !== r.head ? `PR #${r.pr} moved to ${now.head.slice(0, 12)}` : '';
     if (why) { out.push(refused(why)); continue; }
     slot.push(out.length); out.push(null); asks.push({ ...r, failures: newFailureNames(r.pr, r.head, seatState) });
@@ -112,6 +113,7 @@ export async function repairAgainManyDoor(d: ConductorDeps, rs: readonly Omit<Re
 export async function repairAgainDoor(d: ConductorDeps, r: Omit<RepairAsk, 'failures'>, seatState: string, waitMs: number): Promise<RepairAgain> {
   const now = d.ports.prView(r.pr);
   if (!now) return refused(`PR #${r.pr} could not be read`);
+  if (now.state === 'MERGED') return { outcome: 'merged', why: `PR #${r.pr} is MERGED` };
   if (now.state !== 'OPEN') return refused(`PR #${r.pr} is ${now.state}`);
   if (now.head !== r.head) return refused(`PR #${r.pr} moved to ${now.head.slice(0, 12)}`);
   return repairAgain(d, { ...r, failures: newFailureNames(r.pr, r.head, seatState) }, waitMs);

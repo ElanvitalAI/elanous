@@ -19,12 +19,15 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, constants, ftruncateSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { foldersInUse, personalPath, plainPath, seenPath } from './seen-path.js';
 
 export interface WorktreeFact {
   readonly path: string; readonly head: string | null; readonly branch: string | null; readonly locked: boolean;
   readonly mtimeMs: number | null; readonly dirty: boolean | null; readonly merged: boolean | null; readonly inUse: boolean | null;
 }
-export interface WorktreeReclaimPolicy { readonly minAgeH: number; readonly maxPerRun: number; readonly keepPrefixes: readonly string[]; readonly countMax: number }
+export interface WorktreeReclaimPolicy { readonly minAgeH: number; readonly maxPerRun: number; readonly keepPrefixes: readonly string[]; readonly countMax: number;
+  /** With apply and a `load1` reader: no removal while the one-minute load is at or above this. Absent = no limit. */ readonly load1Max?: number;
+  /** One pass stops after this long; the next one goes on with the tree it stopped at. Absent = no limit. */ readonly maxRunSec?: number }
 export type WorktreeVerdict = { readonly reclaim: true } | { readonly reclaim: false; readonly why: string };
 
 /** Pure: may this tree go back now? Unknown facts (null) keep the tree. */
@@ -73,11 +76,12 @@ export function listWorktrees(repoGit: string): Array<Pick<WorktreeFact, 'path' 
 export const commandPaths = (ps: string): string[] => [...new Set(ps.split(/[\s="']+/u).filter(t => t.startsWith('/') && t.length > 1))];
 /** Every place a process of this host stands in or has a file open (lsof), or runs from (ps command line) · null = unknown (then nothing is reclaimed). */
 export function processCwds(_strict = false): string[] | null {
-  const ps = spawnSync('ps', ['-axww', '-o', 'command='], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  const ps = spawnSync('ps', ['-axww', '-o', 'pid=', '-o', 'command='], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
   if (ps.status !== 0 || !ps.stdout) return null;
   const r = spawnSync('lsof', ['-nP', '-Fn'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
   if (r.status !== 0 || r.error) return null;
-  return [...String(r.stdout ?? '').split('\n').filter(l => l.startsWith('n/')).map(l => l.slice(1)), ...commandPaths(ps.stdout)];
+  const otherCommands = ps.stdout.split('\n').filter(line => Number(/^\s*(\d+)\s/u.exec(line)?.[1]) !== process.pid).join('\n');
+  return [...String(r.stdout ?? '').split('\n').filter(l => l.startsWith('n/')).map(l => l.slice(1)), ...commandPaths(otherCommands).map(p => seenPath(p))]; // lsof names real places already; a command line may name a link
 }
 /** Is the tree's work already in origin/main? An ancestor — or (squash landing) every file the branch changed since its merge base
  *  is byte-identical in origin/main now. A file main changed again after the landing differs → «not merged» (the tree is kept). */
@@ -107,7 +111,8 @@ export function isMergedWorktree(
 }
 
 interface WorktreeSalvage { readonly head: string; readonly bundle: string; readonly shallow?: string }
-export interface ReclaimRun { readonly repoGit?: string; readonly salvaged?: readonly WorktreeSalvage[]; readonly at: string; readonly total: number; readonly judged: number; readonly removed: readonly string[]; readonly kept: Readonly<Record<string, number>>; readonly apply: boolean }
+export interface ReclaimRun { readonly repoGit?: string; readonly salvaged?: readonly WorktreeSalvage[]; readonly at: string; readonly total: number; readonly judged: number; readonly removed: readonly string[]; readonly kept: Readonly<Record<string, number>>; readonly apply: boolean;
+  /** The tree the next pass begins with: this one stopped before it. */ readonly next?: string }
 // WORKTREE-RECLAIM-NEVER-REMOVED: git calls a tree with ignored files clean and `worktree remove` deletes them without a word. Only what a
 // build or a debug run writes again may go that way; anything else keeps the tree until someone looks.
 const REGENERABLE = new Set(['node_modules', 'dist', '.next', '__pycache__', '.elanous-test']);
@@ -138,6 +143,10 @@ export interface ReclaimWorktreesInput {
   readonly policy: WorktreeReclaimPolicy;
   readonly apply: boolean;
   readonly nowMs: number;
+  /** The one-minute load now. The guardian's command gives it; without it nothing waits. */
+  readonly load1?: () => number;
+  /** The running clock of one pass (tests pass their own). */
+  readonly clock?: () => number;
   /** Producer allowlist and verified open PR heads for the off-HQ pass. Null protection fails closed. */
   readonly source?: {
     readonly home: string;
@@ -148,6 +157,8 @@ export interface ReclaimWorktreesInput {
   };
   /** Optional merged PR head SHAs (`PR head ⊂ merged`) in addition to `origin/main` ancestry/content. */
   readonly mergedHeads?: ReadonlySet<string>;
+  /** Explicit listing-only proof that HEAD is on a GitHub branch or PR; never used for apply. */
+  readonly githubList?: boolean;
   /** Optional live-cwd reader override (defaults to host-wide `processCwds`). */
   readonly cwds?: () => readonly string[] | null;
   /** Optional remover override for testing write/remove failure paths (defaults to `git worktree remove`). */
@@ -236,28 +247,46 @@ function reclaimLock(repoGit: string): () => void {
 
 /** Judge the oldest trees (≤ max_per_run removals) and, with apply, `git worktree remove` each one that may go. One ledger row per run. */
 export function reclaimWorktrees(i: ReclaimWorktreesInput): ReclaimRun {
+  if (i.githubList && (i.apply || i.source)) throw new Error('GitHub worktree proof is listing only');
   const release = reclaimLock(i.repoGit);
   try { return reclaimWorktreesLocked(i); } finally { release(); }
 }
 
 function reclaimWorktreesLocked(i: ReclaimWorktreesInput): ReclaimRun {
   const trees = listWorktrees(i.repoGit);
+  // RECLAIM-WAITS-FOR-CALM: judging and removing 30,000 files a tree is work the machine can do later. Read at the start and before each tree.
+  const tooBusy = (): boolean => i.apply && i.policy.load1Max !== undefined && i.load1 !== undefined && i.load1() >= i.policy.load1Max;
+  const busyKept = `load ${i.policy.load1Max} or more`;
+  const goesOnAt = i.apply && !i.source ? lastRun(i.stateRoot)?.next : undefined;
+  if (tooBusy()) return recordRun(i, { at: new Date(i.nowMs).toISOString(), total: trees.length, judged: 0, removed: [], kept: { [busyKept]: trees.length }, apply: true, ...(goesOnAt ? { next: goesOnAt } : {}), ...(i.source ? { repoGit: i.repoGit, salvaged: [] } : {}) });
   const source = i.source;
   const home = source ? canonicalPath(source.home) : '';
   const producerPatterns = source?.pathPatterns.map(pattern => new Bun.Glob(pattern)) ?? [];
   const repoRoot = source ? canonicalPath(basename(i.repoGit) === '.git' ? dirname(i.repoGit) : i.repoGit) : '';
-  const registered = source ? trees.filter(t => {
+  // A tree in a personal folder, also by a link to it, is never entered: not judged, not removed, only counted.
+  const own = new Set(trees.filter(t => personalPath(seenPath(t.path))).map(t => t.path));
+  const personal = trees.filter(t => own.has(t.path)
+    && (!source || producerPatterns.some(pattern => pattern.match(relative(resolve(source.home), resolve(t.path)))))).length;
+  const registered = trees.filter(t => !own.has(t.path)).filter(t => {
+    if (!source) return true;
     const path = canonicalPath(t.path);
     const name = relative(home, path);
     const registeredName = relative(resolve(source.home), resolve(t.path));
     return path !== repoRoot && name === registeredName && !name.startsWith('../')
       && producerPatterns.some(pattern => pattern.match(name));
-  }) : trees;
+  });
   const readCwds = i.cwds ?? (() => processCwds(Boolean(source)));
-  const rawCwds = readCwds();
-  const cwds = rawCwds === null ? null : rawCwds.map(canonicalPath);
+  // RECLAIM-OPENS-NO-PHOTOS: every path here is another process's own file. They are compared by their letters and never opened.
+  const inUse = (seen: readonly string[] | null, t: { readonly path: string; readonly named: string }): boolean | null => {
+    if (seen === null) return null;
+    return foldersInUse([t.path, t.named], seen).size > 0;
+  };
+  const cwds = readCwds();
+  const usedNow = cwds === null ? null : foldersInUse(registered.flatMap(t => [t.path, canonicalPath(t.path)]), cwds);
   const keepPrefixes = i.policy.keepPrefixes.map(canonicalPath);
-  const policy: WorktreeReclaimPolicy = { ...i.policy, keepPrefixes };
+  const policy: WorktreeReclaimPolicy = { ...i.policy, keepPrefixes, minAgeH: i.githubList ? Math.max(6, i.policy.minAgeH) : i.policy.minAgeH };
+  const github = i.githubList ? require('../hand-workspace/job-worktree.js') as typeof import('../hand-workspace/job-worktree.js') : null;
+  const tips = github ? github.githubTips(i.repoGit) : null;
   const mainRoot = basename(i.repoGit) === '.git' ? canonicalPath(dirname(i.repoGit)) : null;
   // last touch = the newest of the tree root and its git admin dir's index / HEAD (a commit, checkout or add moves them — an edit deep in
   // the tree with no git op does not, which is why the dirty and merged checks below still decide)
@@ -271,16 +300,24 @@ function reclaimWorktreesLocked(i: ReclaimWorktreesInput): ReclaimRun {
     } catch { /* a main checkout */ }
     return Math.max(...ts);
   };
-  const withTime = registered.map(t => ({ ...t, path: canonicalPath(t.path), mtimeMs: touched(t.path) }))
+  const withTime = registered.map(t => ({ ...t, named: t.path, path: canonicalPath(t.path), mtimeMs: touched(t.path) }))
     .filter(t => t.mtimeMs !== null).sort((a, b) => a.mtimeMs! - b.mtimeMs!);
+  // A pass that stopped early goes on where it stopped: at HQ 251 old trees that may never go stand first, and a pass from the top spends its whole
+  // time on them (12-24: 294 judged in 539 s of a 600 s limit, 20 removed).
+  const from = goesOnAt ? withTime.findIndex(t => t.path === goesOnAt) : -1;
+  if (from > 0) withTime.push(...withTime.splice(0, from));
+  const clock = i.clock ?? Date.now, startedMs = clock();
+  let next: string | undefined;
   const salvaged: WorktreeSalvage[] = [];
   const removed: string[] = []; const kept: Record<string, number> = {}; let judged = 0;
+  if (personal) kept['in a personal folder'] = personal; // never entered, so never judged
   for (const t of withTime) {
-    if (removed.length >= policy.maxPerRun) break;
+    if (removed.length >= policy.maxPerRun) { next = t.path; break; }
+    if (i.apply && policy.maxRunSec !== undefined && clock() - startedMs >= policy.maxRunSec * 1000) { kept['no time left in this pass'] = withTime.length - judged; next = t.path; break; }
     judged++;
     if (mainRoot && t.path === mainRoot) { kept['main checkout'] = (kept['main checkout'] ?? 0) + 1; continue; }
     // cheap checks first — git is asked only for a tree that is old, unlocked and idle
-    const pre = judgeWorktree({ ...t, inUse: cwds === null ? null : cwdInside(cwds, t.path), dirty: false, merged: true }, i.nowMs, policy);
+    const pre = judgeWorktree({ ...t, inUse: usedNow === null ? null : usedNow.has(plainPath(t.path)) || usedNow.has(plainPath(t.named)), dirty: false, merged: true }, i.nowMs, policy);
     if (!pre.reclaim) { kept[pre.why] = (kept[pre.why] ?? 0) + 1; continue; }
     if (i.source && !i.source.openHeads) { kept['open PRs unknown'] = withTime.length; break; }
     if (i.source) {
@@ -293,7 +330,11 @@ function reclaimWorktreesLocked(i: ReclaimWorktreesInput): ReclaimRun {
       }
     }
     const st = git(t.path, ['status', '--porcelain'], source?.gitTimeoutMs ?? 20_000, true);
-    const merged = i.source ? true : t.head ? isMergedWorktree(i.repoGit, t.head, i.originMain, i.mergedHeads) : null;
+    let merged = i.source ? true : t.head ? isMergedWorktree(i.repoGit, t.head, i.originMain, i.mergedHeads) : null;
+    if (i.githubList && merged !== true && t.head) {
+      merged = github!.githubContains(t.path, t.head, tips);
+    }
+    if (i.githubList && github!.hiddenIndex(t.path) !== false) { kept['hidden index or unknown'] = (kept['hidden index or unknown'] ?? 0) + 1; continue; }
     const v = judgeWorktree({ ...t, inUse: false, dirty: st.ok ? st.out.trim() !== '' : null, merged }, i.nowMs, policy);
     if (!v.reclaim) { kept[v.why] = (kept[v.why] ?? 0) + 1; continue; }
     if (!i.source) {
@@ -301,8 +342,7 @@ function reclaimWorktreesLocked(i: ReclaimWorktreesInput): ReclaimRun {
       const work = ig.ok ? ignoredWork(t.path, ig.out) : null;
       if (work === null || work.length) { kept['ignored files to look at'] = (kept['ignored files to look at'] ?? 0) + 1; continue; }
       // read again just before the removal: a process can enter a tree while the trees before it are judged
-      const cur = readCwds();
-      const now = judgeWorktree({ ...t, inUse: cur === null ? null : cwdInside(cur.map(canonicalPath), t.path), dirty: false, merged: true }, i.nowMs, policy);
+      const now = judgeWorktree({ ...t, inUse: inUse(readCwds(), t), dirty: false, merged: true }, i.nowMs, policy);
       if (!now.reclaim) { kept[now.why] = (kept[now.why] ?? 0) + 1; continue; }
     }
     const listed = !i.list || i.list.named(t.path);
@@ -316,14 +356,25 @@ function reclaimWorktreesLocked(i: ReclaimWorktreesInput): ReclaimRun {
       const branch = git(t.path, ['symbolic-ref', '-q', 'HEAD'], i.source.gitTimeoutMs, true);
       const latestCwds = readCwds();
       if (!head.ok || head.out.trim() !== t.head || (branch.out.trim() || null) !== t.branch
-        || touched(t.path) !== t.mtimeMs || latestCwds === null || cwdInside(latestCwds.map(canonicalPath), t.path)) {
+        || touched(t.path) !== t.mtimeMs || inUse(latestCwds, t) !== false) {
         kept['changed during salvage'] = (kept['changed during salvage'] ?? 0) + 1; continue;
       }
     }
+    if (tooBusy()) { kept[busyKept] = withTime.length - judged + 1; next = t.path; break; }
     const ok = i.removeWorktree ? i.removeWorktree(i.repoGit, t.path) : git(i.repoGit, ['worktree', 'remove', t.path], source?.gitTimeoutMs ?? 60_000).ok;   // never --force: git refuses a dirty tree on its own
     if (ok) removed.push(t.path); else kept['remove refused'] = (kept['remove refused'] ?? 0) + 1;
   }
-  const run: ReclaimRun = { at: new Date(i.nowMs).toISOString(), total: trees.length, judged, removed, kept, apply: i.apply, ...(i.source ? { repoGit: i.repoGit, salvaged } : {}) };
+  const run: ReclaimRun = { at: new Date(i.nowMs).toISOString(), total: trees.length, judged, removed, kept, apply: i.apply, ...(next && !i.source ? { next } : {}), ...(i.source ? { repoGit: i.repoGit, salvaged } : {}) };
+  return recordRun(i, run);
+}
+
+/** The newest applied row of the ledger, or null. */
+function lastRun(stateRoot: string): ReclaimRun | null {
+  try { return readFileSync(worktreeReclaimLedger(stateRoot), 'utf8').trim().split('\n').reverse().map(l => JSON.parse(l) as ReclaimRun).find(r => r.apply && !r.repoGit) ?? null; } catch { return null; }
+}
+
+function recordRun(i: ReclaimWorktreesInput, run: ReclaimRun): ReclaimRun {
+  if (i.source && !i.apply) return run; // PREVIEW-WRITES-NOTHING: `gc --worktrees` without --apply leaves no line (the guardian's own trial tick does)
   try { mkdirSync(dirname(worktreeReclaimLedger(i.stateRoot)), { recursive: true }); appendFileSync(worktreeReclaimLedger(i.stateRoot), `${JSON.stringify(run)}\n`); } catch { /* the run line is observation */ }
   return run;
 }

@@ -255,3 +255,16 @@ test('a PR triage that never reads every PR, or sorts none, is heard by WATCH; o
   expect(heard({}, 130, 1)).toEqual([]);                 // nothing waits
   for (const state of ['kept', 'failed', 'deferred']) expect(heard({}, 5, 3, state)).toEqual([['RECOVERY', '0 runs in a row left 0 open PRs unread · 3 waiting to be sorted · last one sorted never']]);
 });
+
+test('host disagreement requires the same train batch and check phase', () => {
+  const s = scene();
+  const carsKey = JSON.stringify([[7, head]]);
+  s.event('shard-attempt', { shard: 'tsc', carsKey, main: head, host: 'left', verdict: 'green' });
+  s.event('shard-attempt', { shard: 'tsc', carsKey, main: head, host: 'right', verdict: 'red', pretsc: true });
+  s.event('shard-attempt', { shard: 'tsc', carsKey: JSON.stringify([[7, head], [8, head]]), main: head, host: 'right', verdict: 'red' });
+  s.tick();
+  expect(s.episodes().filter(e => e.line === 'Host environment suspected')).toEqual([]);
+  s.event('shard-attempt', { shard: 'tsc', carsKey, main: head, host: 'right', verdict: 'red' });
+  s.tick(1);
+  expect(s.episodes().filter(e => e.line === 'Host environment suspected').map(e => e.ref)).toEqual(['7@' + head + '/tsc']);
+});

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-SUBKPI-MISJUDGE-RUN-DOCTOR": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-SUBKPI-MISJUDGE-RUN-DOCTOR",
+      "reason": "The RUN-DOCTOR real tick records the primary flow verdict and TC watch agrees for the reported measurement."
+    }
+  }
+}

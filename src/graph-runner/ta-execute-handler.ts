@@ -1,5 +1,6 @@
 // VERB-EXECUTE-OPS-HANDLER (0.4.12 P1): production `handler:ta-execute` for graphs/units/verbs/execute.yaml.
 // Enforces pre-effect guardrails:
+//   0. Only a run of our own graphs gets past the door (`ourRun`, set by the runner; shipped-graph.ts).
 //   1. Non-empty action (context.action or ask) is required.
 //   2. Explicit non-empty compensation/rollback plan (`context.undo`) is required BEFORE any effect.
 //   3. Operations marked `requiresApproval: true` without `approvedBy` pause on `needs-human` before executing.
@@ -67,6 +68,19 @@ export function createTaExecuteHandler(deps: TaExecuteHandlerDeps = {}): InProce
     const dryRun = ctx.dryRun === true;
     const requiresApproval = ctx.requiresApproval === true;
     const approvedBy = typeof ctx.approvedBy === 'string' && ctx.approvedBy.trim() ? ctx.approvedBy.trim() : undefined;
+
+    // The door, not the action: whatever is registered later is closed to other graphs as well. The approval of a person does not open it.
+    if (context.ourRun !== true) {
+      const reason = 'ta-execute runs its actions only for graphs that come with Elanous: this graph, or one that called it, is a plugin\'s, a member\'s or a changed copy';
+      return {
+        ok: false,
+        outcome: 'failed',
+        error: reason,
+        result: { executed: false, action },
+        evidence: { handler: 'ta-execute', action, executedAt, reason },
+        undo: 'none',
+      };
+    }
 
     if (!action) {
       return {

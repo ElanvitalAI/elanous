@@ -28,3 +28,20 @@ test('release clears the hand owner, never assigning its coordinator; a concurre
     expect(row.writer).toBeNull();
   }
 });
+
+test('previous owner and printed claim line after release', () => {
+  for (const [previous, expected] of [['UX', 'UX'], ['ALICE', 'ALICE'], ['HAND-2', null], ['', null], ['HAND-1', null], ['OP', null], [null, null]] as const) {
+    let row: HandClaim = { cell: 'CELL-A', status: 'yellow', owner: 'HAND-1', writer: null, previousOwner: previous };
+    const deps: HandReleaseDeps = {
+      now: () => new Date(0), claim: () => row, clearWriter: () => 'missing',
+      returnOwner: (_claim, to) => { row = { ...row, owner: to }; return 'swapped'; },
+      heldCells: () => [], coordinatorOf: () => 'OP', seatDir: () => '', worktrees: () => [],
+      archive: () => '', removeWorktree: () => {}, processesUnder: () => [], stop: () => true,
+      unreadMail: () => [], forwardMail: () => 0, runtimeOf: () => undefined, requestReset: () => true,
+      listDir: () => [], record: () => {},
+    };
+    const report = releaseHand({ seat: 'HAND-1', cell: 'CELL-A', event: 'released' }, policy, deps);
+    expect(row.owner).toBe(expected);
+    expect(formatReleaseClaim(report)).toContain(`owner=${expected ?? 'cleared'} ·`);
+  }
+});

@@ -166,6 +166,16 @@ describe('every body in one list — Elan · harness child · hand tab deduped',
 });
 
 describe('the ONE stall signal — stale heartbeat signals once per episode', () => {
+  test('a working seat-tab pane silent past heartbeat_stale_min does not stall unless explicitly reported stalled', () => {
+    const pane = row({ id: 'worker-pa49', owner: 'OP', actualState: 'working', updatedAt: new Date(NOW - 21 * 60_000).toISOString() });
+    const [working] = workerProfiles({ now: NOW, policy, hands: [], registry: [pane] });
+    expect(working).toMatchObject({ body: 'seat-tab', state: 'working', stalled: false });
+    const [stalled] = workerProfiles({ now: NOW, policy, hands: [], registry: [{ ...pane, actualState: 'stalled' }] });
+    expect(stalled).toMatchObject({ body: 'seat-tab', state: 'stalled', stalled: true });
+    const first = stallSignals([stalled], new Set());
+    expect(first.signals.map((p) => p.id)).toEqual(['worker-pa49']);
+    expect(stallSignals([stalled], first.seen).signals).toEqual([]);
+  });
   test('a working registry row 21 min silent stalls (policy 20); a 19-min one does not; a done one never does', () => {
     const profiles = workerProfiles({ now: NOW, policy, hands: [], registry: [
       row({ id: 'capsule-A', updatedAt: new Date(NOW - 21 * 60_000).toISOString() }),

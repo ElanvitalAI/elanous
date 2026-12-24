@@ -44,6 +44,20 @@ describe('plugin installation', () => {
     expect(listInstalledPlugins(root)).toEqual([]);
   });
 
+  test('removal preserves work written inside an installed package', async () => {
+    const root = fixture();
+    const installed = await installPlugin(packageAt(join(root, 'source')), { root, yes: true });
+    const work = join(installed.path, 'person-work.bin');
+    writeFileSync(work, Buffer.from([0, 1, 255, 42]));
+    expect(removePlugin('sample-plugin', root)).toBe(1);
+    const archive = join(root, 'plugins', '.removed');
+    const batches = readdirSync(archive);
+    expect(batches).toHaveLength(1);
+    expect(readFileSync(join(archive, batches[0]!, '0', 'person-work.bin'))).toEqual(Buffer.from([0, 1, 255, 42]));
+    expect(removePlugin('sample-plugin', root)).toBe(0);
+    expect(readdirSync(archive)).toEqual(batches);
+  });
+
   test('declared plugin dependency requires an installed exact version before the candidate is committed', async () => {
     const root = fixture();
     const base = packageAt(join(root, 'base'), 'base-plugin', '1.0.0');

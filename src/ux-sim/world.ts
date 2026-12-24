@@ -2238,11 +2238,14 @@ export const SIM_PROXY_BLOCK_ENV: Readonly<Record<string, string>> = Object.free
 function linuxOsSandbox(testRoot: string, cwd: string): SimSandboxCommand | null {
   const probeOptions = { cwd, encoding: 'utf8' as const, env: process.env, timeout: 10_000 };
   const unshare = executableOnPath('unshare');
-  if (unshare) {
-    // A new Linux network namespace starts with `lo` DOWN; bring it up so 127.0.0.1 loopback bridges work (matching darwinNetworkZeroProfile localhost:*).
-    const loopUp = '(ip link set lo up || /sbin/ip link set lo up) 2>/dev/null || true; exec "$0" "$@"';
-    const probe = childProcess.spawnSync(unshare, ['-rn', '/bin/sh', '-c', loopUp, process.execPath, '-e', 'process.exit(0)'], probeOptions);
-    if (!probe.error && probe.status === 0) return { command: unshare, args: ['-rn', '/bin/sh', '-c', loopUp, process.execPath], isolation: 'os' };
+  const setpriv = executableOnPath('setpriv');
+  if (unshare && setpriv) {
+    // Namespace root otherwise bypasses the host owner's read-only dependency permissions.
+    // Bring loopback up first, then drop DAC bypass capabilities before running any scene.
+    const loopUp = '(ip link set lo up || /sbin/ip link set lo up) 2>/dev/null || true; exec "$0" --bounding-set=-dac_override,-dac_read_search "$@"';
+    const args = ['-rn', '/bin/sh', '-c', loopUp, setpriv, process.execPath];
+    const probe = childProcess.spawnSync(unshare, [...args, '-e', 'process.exit(0)'], probeOptions);
+    if (!probe.error && probe.status === 0) return { command: unshare, args, isolation: 'os' };
   }
 
   const bwrap = executableOnPath('bwrap');

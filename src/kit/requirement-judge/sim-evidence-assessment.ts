@@ -69,6 +69,8 @@ export type SimCarry = (receiptHead: string, pr: number, head: string) => { read
 
 /** Pure: does the cell carry the sim / synthetic-event receipt its criterion asks for? */
 export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: readonly SimSummaryIn[]; index?: ReadonlyMap<string, string>; policy?: SimEvidencePolicy; carries?: SimCarry;
+  /** Collected main commit; undefined retains the legacy behavior for non-butler callers. */
+  mainHead?: string | null;
   /** JUDGE-MAIN-RED-NOT-BLOCKING: does main commit `main12` NOT carry PR `pr`@`head` (src/kit/smart-merge/delta.ts landedIn)? Only
    *  such a main run is a baseline for this PR · absent = no main baseline is read (registered xfail still is). */
   mainIndependent?: (main12: string, pr: number, head: string) => boolean;
@@ -128,9 +130,10 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     return hs.length ? hs : null;
   };
   const homeOf = (ref: string): SimPrIn | undefined => homesOf(ref)?.[0] ?? first;
+  const selectedHome = new Map<string, SimPrIn>();
   const fill = (t: string, ref: string) => {
     const { world, scene } = sceneScope(ref);
-    const at = ref ? homeOf(ref) : first;
+    const at = ref ? selectedHome.get(ref) ?? homeOf(ref) : first;
     return t.replaceAll('{world}', world ?? '<world>').replaceAll('{scene}', scene).replaceAll('{cell}', input.cellId)
       .replaceAll('{pr}', String(at?.pr ?? '<pr>')).replaceAll('{head12}', at?.head?.slice(0, 12) ?? '<head12>').replaceAll('{seed}', '1..' + policy.minSeeds);
   };
@@ -158,13 +161,14 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       // no reader / no module path / an unfetchable head = keep.
       const mod = moduleOf(world, scene);
       const absentAt = new Map<string, boolean>();
+      const sourceAt = new Map<string, string | null>();
       let readFailure: string | null = null;
       const absent = (h: string, pr: number): boolean => {
         if (!mod || !deps.sourceAt) return false;
         const key = `${pr}\0${h}`;
         if (!absentAt.has(key)) {
-          try { absentAt.set(key, deps.sourceAt(h, mod, pr) === null); }
-          catch (e) { readFailure = e instanceof Error ? e.message : String(e); absentAt.set(key, false); }
+          try { const source = deps.sourceAt(h, mod, pr); sourceAt.set(key, source); absentAt.set(key, source === null); }
+          catch (e) { readFailure = `PR #${pr}: ${e instanceof Error ? e.message : String(e)}`; absentAt.set(key, false); }
         }
         return absentAt.get(key)!;
       };
@@ -176,6 +180,44 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
         supplyRefs.push(ref);
         gapAt(ref, `Scene ${scene} is missing at all cited PR heads — supply the scene in a PR`);
         continue;
+      }
+      // Only differing landed texts need arbitration. The receipt must independently pass at one
+      // landing with main's exact bytes; combining seeds across different landings is not enough.
+      if (input.requiredScenes && mod && deps.sourceAt && deps.mainHead !== undefined) {
+        const texts = candidates.map(p => sourceAt.get(`${p.pr}\0${p.head}`) ?? null);
+        if (new Set(texts.filter((s): s is string => s !== null)).size > 1) { // source: #54762
+          const prs = candidates.map(p => `#${p.pr}`).join(' · ');
+          let current: string | null;
+          try { current = deps.mainHead ? deps.sourceAt(deps.mainHead, mod, 0) : null; }
+          catch { gapAt(ref, `Scene ${scene}: main cannot be read; measure ${prs}`); continue; }
+          if (!deps.mainHead) { gapAt(ref, `Scene ${scene}: main cannot be read; measure ${prs}`); continue; }
+          if (current === null || current.length === 0) { gapAt(ref, `Scene ${scene}: scene is gone from main; measure ${prs}`); continue; }
+          const matching = candidates.filter((_, i) => texts[i] === current);
+          if (!matching.length) { gapAt(ref, `Scene ${scene}: no cited landing holds main's text; measure ${prs}`); continue; }
+          selectedHome.set(ref, matching[0]!);
+          let success: Extract<SimEvidenceResult, { need: 'met' }> | undefined;
+          const failures: string[] = [];
+          const unavailable: NonNullable<Extract<SimEvidenceResult, { need: 'missing' }>['infra']>[] = [];
+          for (const landing of matching) {
+            const carries: SimCarry | undefined = deps.carries && ((receiptHead, pr, head) => {
+              const carried = deps.carries!(receiptHead, pr, head);
+              if (!carried.ok) return carried;
+              try { return deps.sourceAt!(receiptHead, mod, pr) === current ? carried : { ok: false, reason: 'receipt scene text differs from main' }; }
+              catch { return { ok: false, reason: 'receipt scene text cannot be read' }; }
+            });
+            const result = assessSimEvidence({ ...input, prs: [landing], requiredScenes: [ref] }, { ...deps, mainHead: undefined, carries });
+            if (result.need === 'met') { success = result; break; }
+            if (result.need === 'missing') { failures.push(result.why); if (result.infra) unavailable.push(result.infra); }
+          }
+          if (!success) {
+            const older = anywhere.some(x => !matching.some(p => p.pr === x.pr) && policy.passVerdicts.includes(x.r.verdict));
+            gapAt(ref, `Scene ${scene}: no green run of main's text at ${matching.map(p => `#${p.pr}`).join(' · ')}${older ? ' — older text has passing results' : ''} — ${failures.join(' / ')}`);
+            if (unavailable.length === matching.length) { infraScenes.push(ref); for (const infra of unavailable) { infraRecords += infra.records; for (const said of infra.said ?? []) infraSaid.add(said); } }
+            continue;
+          }
+          rows.push(...success.rows); notes.push(success.note);
+          continue;
+        }
       }
       const all = anywhere.filter(x => !absent(x.head, x.pr));
       if (all.length < anywhere.length) offHome.push(`${scene} 장면 없는 head 영수 ${anywhere.length - all.length} 제외(#${[...new Set(anywhere.filter(x => !all.includes(x)).map(x => x.pr))].join('·#')}${homes ? ` · 장면은 #${homes.map(h => h.pr).join('·#')}` : ''})`);
@@ -274,8 +316,9 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     const infraOnly = gaps.length > 0 && infraScenes.length === gaps.length;
     // runs: the PR that homes the first gap scene · only the scenes homed there (the rest follow on a later tick)
     const runnableRefs = supplyRefs.length ? gapRefs.filter(ref => !supplyRefs.includes(ref)) : (infraOnly ? infraScenes : named);
-    const target = homeOf(runnableRefs[0] ?? gapRefs[0] ?? named[0]!);
-    const homedAt = (ref: string): boolean => { const hs = homesOf(ref); return !hs || !target || hs.some(h => h.pr === target.pr); };
+    const targetRef = runnableRefs[0] ?? gapRefs[0] ?? named[0]!;
+    const target = selectedHome.get(targetRef) ?? homeOf(targetRef);
+    const homedAt = (ref: string): boolean => { const selected = selectedHome.get(ref); const hs = homesOf(ref); return selected ? selected.pr === target?.pr : !hs || !target || hs.some(h => h.pr === target.pr); };
     const offNote = offHome.length ? ` · ${offHome.join(' · ')}` : '';
     if (gaps.length) return { need: 'missing', why: `${infraOnly ? '시뮬 인프라 오류(측정 없음)' : '시뮬 영수 미충족'}${via} — ${gaps.join(' · ')}${offNote}`, request: supplyRefs.length ? `Supply the missing scene in a PR: ${supplyRefs.join(' · ')}` : named.map(s => fill(policy.request.scene, s)).join(' · '),
       ...(input.requiredScenes ? { passedRows: rows } : {}),

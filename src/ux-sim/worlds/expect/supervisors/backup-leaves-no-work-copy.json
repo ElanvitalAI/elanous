@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BACKUP-LEAVES-NO-WORK-COPY": {
+      "expect": "green",
+      "reason": "Stale work is removed while young and unrelated entries survive",
+      "greenSince": "0.4.27"
+    }
+  }
+}

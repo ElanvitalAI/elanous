@@ -1,5 +1,5 @@
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { evaluateOverlayCondition, type OverlayConditionVerdict } from '../self-implement/graph-overlay-condition.js';
+import { evaluateOverlayCondition, type OverlayConditionVerdict } from '../self-implement/graph-condition-eval.js';
 import type { GraphEdgeSpec, GraphNodeSpec, GraphTemplateSpec } from '../self-implement/graph-yaml.js';
 import type { DecisionNodeEvaluation } from './decision-node.js';
 

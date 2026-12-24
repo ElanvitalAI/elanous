@@ -499,6 +499,27 @@ export function weaveDraftFromOutput(raw: unknown): import('../../../../src/grap
   return visit(raw, 0);
 }
 
+/** An ambiguous card name is a choice, not an authored draft. */
+export function weaveChoiceFromOutput(raw: unknown): import('../../../../src/graph-v2/author/chat-weave-types').WeaveCardChoice | null {
+  const visit = (value: unknown, depth: number): import('../../../../src/graph-v2/author/chat-weave-types').WeaveCardChoice | null => {
+    if (depth > 5) return null;
+    if (typeof value === 'string') { try { return visit(JSON.parse(value), depth + 1); } catch { return null; } }
+    if (!value || typeof value !== 'object') return null;
+    if (Array.isArray(value)) { for (const item of value) { const result = visit(item, depth + 1); if (result) return result; } return null; }
+    const record = value as Record<string, unknown>;
+    const choice = record.choice as Record<string, unknown> | undefined;
+    if (choice && typeof choice.draftId === 'string' && /^[a-f0-9]{20}$/.test(choice.draftId)
+      && typeof choice.request === 'string' && typeof choice.cardName === 'string' && Array.isArray(choice.nodes)
+      && choice.nodes.length > 1 && choice.nodes.every((node: unknown) => !!node && typeof node === 'object'
+        && typeof (node as { id?: unknown }).id === 'string' && typeof (node as { type?: unknown }).type === 'string'
+        && ((node as { label?: unknown }).label === undefined || typeof (node as { label?: unknown }).label === 'string')))
+      return choice as unknown as import('../../../../src/graph-v2/author/chat-weave-types').WeaveCardChoice;
+    for (const item of Object.values(record)) { const result = visit(item, depth + 1); if (result) return result; }
+    return null;
+  };
+  return visit(raw, 0);
+}
+
 /** The chat tool's own name (a bridged MCP name ends with it). */
 export function isAuthorWeaveTool(name: string): boolean {
   return name === 'author_weave' || name.endsWith('__author_weave');

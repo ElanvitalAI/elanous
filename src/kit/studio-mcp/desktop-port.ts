@@ -180,7 +180,7 @@ export function createElanousStudioPort(
       if (rows?.length !== 1 || !existsSync(ledger)) return 'disconnected';
       const [row] = rows;
       const record = JSON.parse(readFileSync(ledger, 'utf8'));
-      if (record.key !== studioServerKey || !isDeepStrictEqual(record.server, { ...row, enabled: true })) return 'disconnected';
+      if (record.key !== studioServerKey || ![record.server, record.previous].some(own => isDeepStrictEqual(own, { ...row, enabled: true }))) return 'disconnected';
       return row.enabled === false ? 'disabled' : 'connected';
     } catch { return disconnectFailed ? 'disconnectFailed' : 'disconnected'; } // The writer validates strictly and supplies localized guidance.
   }

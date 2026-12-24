@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48746-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The review proof has one owner and the landing tick rejects missing, stale, conflicting, and red receipts while accepting a same-head green receipt."
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { browserChatApproval } from '../browser-shared/browser-chat-approval.js';
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -420,4 +421,14 @@ describe('ACP session tool approval policy', () => {
       await server;
     }
   });
+});
+
+
+// The desktop chat's own turns carry no input source (apps/pwa/src/lib/chat-runtime.ts): they are the person's.
+test('form preview permission is a person\'s chat turn and never a scheduled or tool-made one',async()=>{
+  for(const [kind,expected] of [['keyboard',true],['pwa',true],['scheduled',false],['llm-tool',false],[undefined,true]] as const){
+    const turn={isAborted:()=>false,requestApproval:async()=>({decision:'approved'}),promptMeta:kind?{input_source:{kind}}:undefined} as unknown as AcpTurnContext;
+    const dispatch=acpApprovalGatedDispatch(turn,async()=>browserChatApproval.getStore()?.interactive,new AbortController().signal);
+    expect(await dispatch('desktop_browser_fill_form',{interactive:true})).toBe(expected);
+  }
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CONTRACT-QUEUE-HAS-ONLY-WHAT-INTAKE-TAKES": {
+      "expect": "green",
+      "reason": "The conductor queue matches the real contract intake across both ticks.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

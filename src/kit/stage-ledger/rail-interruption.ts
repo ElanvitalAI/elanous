@@ -53,6 +53,21 @@ export async function interruptionCanary(root: string, sha: string, since: numbe
   }
 }
 
+export const LATE_LAND_WORKER = 'land-worker-late:';
+/** Did a worker of one of these builds (this install or a later one) take over the landing after `since`? */
+function landWorkerCame(rows: readonly Event[], shas: readonly string[], since: number): boolean {
+  const of = (text: unknown) => shas.some(sha => String(text ?? '').includes(sha.slice(0, 12)));
+  return rows.some(e => Date.parse(String(e.at)) >= since && (e.event === 'train.upgrade-handoff' ? of(e.to) : e.event !== 'train.upgrade-worker-ready' && of(e.rev)));
+}
+/** One line: how long the new land worker is waited for, and what the old one did last. */
+export function landWorkerLate(root: string, sha: string, since: number, now: Date): string {
+  const rows = readJsonlTail<Event>(join(root, 'land-graph/train.jsonl'), opsNumber('serve-upgrade-watch.yaml#receipt_rows', root));
+  const at = (e: Event | undefined) => e ? String(e.at).slice(11, 19) + 'Z' : 'none';
+  const ready = rows.find(e => Date.parse(String(e.at)) >= since && e.event === 'train.upgrade-worker-ready' && String(e.identity).endsWith('@' + sha.slice(0, 12)));
+  const last = rows.filter(e => !String(e.rev ?? '').startsWith(sha.slice(0, 12)) && !/^train\.(upgrade-|shard)/u.test(String(e.event))).at(-1);
+  return `새 착지 일꾼이 아직 일을 넘겨받지 않았습니다 · ${sha.slice(0, 12)} · 기다린 시간 ${Math.round((+now - since) / 60_000)}분 · 새 일꾼 준비 ${at(ready)} · 옛 일꾼의 마지막 일 ${last ? `${String(last.event)} ${at(last)}${last.rev ? '' : ' (어느 판의 일인지 모름)'}` : '없음'}`;
+}
+
 // RAIL-INTERRUPTION-LEDGER — one row per install: what it stopped. The door's own measurement ends with the install, but the train changes
 // over 12 minutes later and the fleet places again after 10, so the row is written once those have had their time.
 
@@ -98,16 +113,15 @@ export async function settleInterruptions(io: import('./rail.js').RailIo, now: D
   const rows = readRailRows(io.stateRoot), known = new Set(rows.filter(r => r.phase === 'event' && r.meta?.interruption).map(r => (r.meta!.interruption as InstallInterruption).install));
   const rails = projectRail(rows).entries.filter(e => e.kind === 'rail' && e.outcome !== 'refused' && e.outcome !== 'up-to-date' && Date.parse(e.requestedAt) >= oldest);
   const written: InstallInterruption[] = [];
-  let ticks: number[] | undefined, trainRows: Event[] | undefined;
+  let ticks: number[] | undefined, trainAll: Event[] | undefined;
   for (const [i, e] of rails.entries()) {
     const from = Date.parse(e.requestedAt), next = rails[i + 1], settled = Date.parse(e.endedAt ?? e.requestedAt) + settle, to = Math.min(settled, next ? Date.parse(next.requestedAt) : Infinity);
     // A rail that is still running (59 min at most) is measured once it ended; one that died without an end row, later.
     if (known.has(e.id) || to > +now || (!e.endedAt && !next && +now - from < 4 * settle)) continue;
     ticks ??= readJsonlTail<Event>(join(io.stateRoot, 'loop-agents/fleet-conductor/events.jsonl'), opsNumber('serve-upgrade-watch.yaml#receipt_rows', io.stateRoot))
       .filter(t => t.kind === 'place-tick').map(t => Date.parse(String(t.ts)));
-    trainRows ??= readJsonlTail<Event>(join(io.stateRoot, 'land-graph/train.jsonl'), opsNumber('serve-upgrade-watch.yaml#receipt_rows', io.stateRoot))
-      .filter(t => /^train\.(upgrade-|check-ended)/.test(String(t.event)));
-    const train = trainRows.filter(t => Date.parse(String(t.at)) >= from), target = e.target ?? e.hq?.target;
+    trainAll ??= readJsonlTail<Event>(join(io.stateRoot, 'land-graph/train.jsonl'), opsNumber('serve-upgrade-watch.yaml#receipt_rows', io.stateRoot));
+    const train = trainAll.filter(t => /^train\.(upgrade-|check-ended)/.test(String(t.event))).filter(t => Date.parse(String(t.at)) >= from), target = e.target ?? e.hq?.target;
     const switched = train.filter(t => t.event === 'train.upgrade-handoff' && Date.parse(String(t.at)) < to && typeof t.gapSec === 'number');
     const owed = train.filter(t => t.event === 'train.upgrade-checks' && Date.parse(String(t.at)) < to).flatMap(t => Array.isArray(t.checks) ? t.checks : []);
     const ended = new Set(train.filter(t => t.event === 'train.check-ended').map(t => t.check));
@@ -126,6 +140,12 @@ export async function settleInterruptions(io: import('./rail.js').RailIo, now: D
     written.push(row);
     // The first tick after this ships fills in the last day: only an install that just settled is news.
     if (+now - to < 2 * settle && ((row.runsCut ?? 0) + (row.handTurnsCut ?? 0) + (row.checksCut ?? 0) > 0 || (row.placementStoppedMin ?? 0) >= Math.max(1, Number(rule.tell_min) || 10))) io.incident?.({ key: `rail-interruption:${e.id}`, owner: 'RELEASE', severity: 'P1', detail: interruptionLine(row), refs: [`stage-ledger:rail:${e.id}`] });
+    // LATE-LAND-WORKER: the install itself passed, so a land worker that never took over must be said here, loudly and once. The next install does not
+    // excuse it once the change had its usual budget; a worker of a later build counts as the change.
+    const later = rails.slice(i).map(r => r.target ?? r.hq?.target).filter((t): t is string => !!t);
+    if (+now - to < 2 * settle && to - from >= opsNumber('serve-upgrade-watch.yaml#drain_warn_sec', io.stateRoot) * 1000 && trainAll.length && row.sha
+      && (e.outcome === 'ok' || e.hq?.outcome === 'ok') && !landWorkerCame(trainAll, later, from))
+      for (const owner of ['TRAIN-MANAGER', 'DIRECTOR']) io.incident?.({ key: `${LATE_LAND_WORKER}${row.sha}:${owner}`, owner, severity: 'P1', detail: landWorkerLate(io.stateRoot, row.sha, from, now), refs: [`stage-ledger:rail:${e.id}`] });
     // The next install may come before the check had its turn: once is no fault, twice in a row is.
     if (+now - to < 2 * settle && row.checked === false && (to === settled || before?.checked === false)) for (const owner of ['RELEASE', 'DIRECTOR'])
       io.incident?.({ key: `rail-unchecked:${e.id}:${owner}`, owner, severity: 'P1', detail: `설치 뒤 점검이 이 설치를 한 번도 재지 않았습니다 · ${interruptionLine(row)}`, refs: [`stage-ledger:rail:${e.id}`] });

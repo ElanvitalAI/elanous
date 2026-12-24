@@ -7,6 +7,7 @@ export interface TelegramVideoSenderOptions {
   token: string;
   chatId: string | number;
   fetchImpl?: TelegramFetch;
+  protectContent?: boolean;
 }
 
 /** Wire Telegram delivery into the production graph state when recipient and token are present. */
@@ -32,6 +33,7 @@ export function createTelegramVideoSender(options: TelegramVideoSenderOptions): 
   return async (file, briefing) => {
     const form = new FormData();
     form.set('chat_id', String(options.chatId));
+    if (options.protectContent) form.set('protect_content', 'true');
     form.set('video', new Blob([readFileSync(file)], { type: 'video/mp4' }), 'briefing.mp4');
     const title = briefing && typeof briefing === 'object' && 'title' in briefing
       ? String((briefing as { title: unknown }).title)
@@ -46,14 +48,37 @@ export function createTelegramVideoSender(options: TelegramVideoSenderOptions): 
   };
 }
 
-/** Only the operator's configured private chat. No group, caller-supplied destination or preview fetch. */
-export async function sendShowcaseLink(link: string, env: NodeJS.ProcessEnv = process.env, request: TelegramFetch = fetch) {
+function privateDestination(env: NodeJS.ProcessEnv) {
   const { TELEGRAM_API_BASE: base, TELEGRAM_OP_BOT_TOKEN: token, TELEGRAM_OP_CHAT_ID: chat } = env;
-  if (!chat || !/^[1-9]\d*$/.test(chat) || !token || !base || new URL(base).protocol !== 'https:'
-    || new URL(link).protocol !== 'https:') throw new Error('Private delivery unavailable');
-  const response = await request(`${base.replace(/\/$/, '')}/bot${token}/sendMessage`, {
+  if (!chat || !/^[1-9]\d*$/.test(chat) || !token || !base || new URL(base).protocol !== 'https:')
+    throw new Error('Private delivery unavailable');
+  return { base: base.replace(/\/$/, ''), token, chat };
+}
+
+/** Send only to the configured private operator chat. */
+export async function sendPrivateMessage(text: string, env: NodeJS.ProcessEnv = process.env, request: TelegramFetch = fetch) {
+  const { base, token, chat } = privateDestination(env);
+  const response = await request(`${base}/bot${token}/sendMessage`, {
     method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chat, text: link, protect_content: true, link_preview_options: { is_disabled: true } }),
+    body: JSON.stringify({ chat_id: chat, text, protect_content: true, link_preview_options: { is_disabled: true } }),
   });
-  if (!response.ok || (await response.json() as { ok?: boolean }).ok !== true) throw new Error('Private delivery failed');
+  if (!response.ok) throw new Error('Private delivery failed');
+  const payload = await response.json() as { ok?: boolean; result?: { message_id?: unknown } };
+  if (payload.ok !== true || !Number.isSafeInteger(payload.result?.message_id) || Number(payload.result?.message_id) <= 0)
+    throw new Error('Private delivery was not confirmed');
+}
+
+/** Only the operator's configured private chat. No group, caller-supplied destination or preview fetch. */
+export async function sendShowcaseLink(link: string, env: NodeJS.ProcessEnv = process.env, request: TelegramFetch = fetch,
+  details?: { title: string; durationSeconds: number; costUsd: number }) {
+  if (new URL(link).protocol !== 'https:') throw new Error('Private delivery unavailable');
+  await sendPrivateMessage(details ? `${details.title}\n${details.durationSeconds}s · Review $${details.costUsd.toFixed(2)}\n${link}` : link, env, request);
+}
+
+/** Deliver an already-rendered draft to the same private chat as showcase messages. */
+export async function sendPrivateDraft(file: string, caption: string, env: NodeJS.ProcessEnv = process.env, request: TelegramFetch = fetch) {
+  const { base, token, chat } = privateDestination(env);
+  try {
+    await createTelegramVideoSender({ apiBase: base, token, chatId: chat, fetchImpl: request, protectContent: true })(file, { title: caption });
+  } catch { throw new Error('Private delivery failed'); }
 }

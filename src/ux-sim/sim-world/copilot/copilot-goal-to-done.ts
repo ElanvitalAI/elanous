@@ -18,6 +18,7 @@ import { SIM_GOALS, createSimWorld, type SimGoal } from './copilot-world.js';
 const ASKING: SimGoal = {
   ...SIM_GOALS[1]!, id: 'G4', goal: 'Make the landing page for the launch.', files: { 'notes.txt': 'launch soon\n' },
   clarify: { ...(SIM_GOALS[1]!.clarify as Record<string, unknown>), questions: ['Which product is launching?', 'Which date goes on the page?'] },
+  correct: { p1: { 'index.html': '<!doctype html><title>Launch</title><h1>Meet Solar 1.0</h1><p>Join us on January 4 to discover our new product and meet the people behind it.</p><p>Our team will share demonstrations and answer your questions throughout the launch.</p><ul><li>Ada — lead</li><li>Lin — design</li></ul>' } },
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

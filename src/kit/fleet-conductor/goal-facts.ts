@@ -24,7 +24,7 @@ import { pregateLaneDir } from '../receipt/index.js';
 import { redText } from './pregate-red.js';
 import { product } from './predecessor-files.js';
 
-export interface FailureFact { readonly status: string; readonly line: string; readonly ref?: string; readonly head?: string; readonly evidence?: string; readonly proof?: string;
+export interface FailureFact { readonly status: string; readonly line: string; readonly ref?: string; readonly head?: string; readonly evidence?: string; readonly proof?: string; readonly goalId?: string; readonly cell?: string; readonly structCell?: string;
   /** the other cases of the same test file, or the other places of the same failure, that this goal repairs too */
   readonly covers?: readonly { readonly line: string; readonly ref?: string }[] }
 export interface GoalFactPorts {
@@ -75,7 +75,7 @@ export function bodyLeftBehind(ports: GoalFactPorts, cell: string, goal: string)
 /** `picked` = the caller chose the cell on this very board, so no other board speaks for it. */
 export interface FactCell { readonly id: string; readonly version: string; readonly picked?: boolean }
 
-export interface GoalFactReader { /** the body and what it points at, for the brain that writes the task line · '' = nothing */ about(g: FactCell): string; /** `earlier` = what the last body of this goal said when it ended without a delivery */ text(g: FactCell, goal: string, earlier?: string | null): string; closed(cell: string): string | null; /** false = its failure record says nothing about what went wrong */ detail(cell: string): boolean; /** what failed, without the ids that differ between two reports of it · null = not a failure goal, or no record */ cause(cell: string): string | null;
+export interface GoalFactReader { /** the body and what it points at, for the brain that writes the task line · '' = nothing */ about(g: FactCell): string; /** `earlier` = what the last body of this goal said when it ended without a delivery */ text(g: FactCell, goal: string, earlier?: string | null): string; closed(cell: string): string | null; /** the PR whose conflict with main this goal repairs · null = another goal */ clash(cell: string): number | null; /** false = its failure record says nothing about what went wrong */ detail(cell: string): boolean; /** what failed, without the ids that differ between two reports of it · null = not a failure goal, or no record */ cause(cell: string): string | null;
   /** the failing place as the record wrote it · null = not a failure goal, or no record */ failing(cell: string): string | null }
 
 /** One reader per placement tick: the inbox is read once, a board once per version. */
@@ -88,7 +88,9 @@ export function goalFactReader(ports: GoalFactPorts, note: (row: Record<string, 
     try { failures = ports.failureFacts?.() ?? new Map(); } catch (e) { note({ kind: 'goal-facts-unread', source: 'failure inbox', why: String(e).slice(0, 160) }); failures = new Map(); }
     return failures;
   };
-  const recordOf = (cell: string): FailureFact | undefined => inbox().get(failureId(cell) ?? /^FAIL-STRUCT-(.+)$/.exec(cell)?.[1] ?? '');
+  const recordOf = (cell: string): FailureFact | undefined =>
+    [...inbox().values()].find(row => row.status !== 'closed' && [row.goalId, row.cell, row.structCell].includes(cell)) ??
+    inbox().get(failureId(cell) ?? /^FAIL-STRUCT-(.+)$/.exec(cell)?.[1] ?? '');
   const boardOf = (version: string): ReadonlyMap<string, string> => {
     if (!boards.has(version)) {
       let rows: ReadonlyMap<string, string> = new Map();
@@ -107,6 +109,11 @@ export function goalFactReader(ports: GoalFactPorts, note: (row: Record<string, 
       if (body) return { body, unread: false };
     }
     return { body: '', unread: false };
+  };
+  /** CLASH-IS-ITS-OWN-CAUSE (12-24): every conflict with main reads the same, so the repairs of 51 unrelated PRs waited for one another. */
+  const clash = (cell: string): number | null => {
+    const row = recordOf(cell), pr = Number(/^#?(\d+)$/.exec(row?.ref ?? '')?.[1]);
+    return pr && /^merge(?:-tree)?[ -]conflict\b/i.test(row!.line) ? pr : null;
   };
   /** One JSON string on one line, braces escaped: a body can neither open a section of the goal nor leave a template mark. */
   const data = (label: string, value: unknown): string =>
@@ -142,10 +149,20 @@ export function goalFactReader(ports: GoalFactPorts, note: (row: Record<string, 
       return hide ? bodyParts(g, raw => maskNames(redactSecretText(raw), hide)).join('\n') : '';
     },
     closed: cell => failureId(cell) ? closedFailure(cell, inbox()) : null,
-    detail: cell => { const row = recordOf(cell); return !row || hasFailureDetail(row); },
+    detail: cell => {
+      const linked = [...inbox().values()].filter(row => row.status !== 'closed' && [row.goalId, row.cell, row.structCell].includes(cell));
+      if (linked.length) return linked.every(hasFailureDetail);
+      const row = recordOf(cell); return !row || hasFailureDetail(row);
+    },
+    clash,
     cause: cell => {
+      const pr = clash(cell);
+      if (pr !== null) return `merge conflict of #${pr}`;
       const line = recordOf(cell)?.line?.replace(/\b[0-9a-f]{7,}\b|\b\d{5,}\b/gi, '#').replace(/\s+/g, ' ').trim();
-      return line || null;
+      // One word says where a pull request stands («held», «busy-files»), not what broke in it: 62 repairs waited behind one of the same word on 12-24.
+      // So does the name of the step that went red: 64 more waited behind «baseline-ratchets-red» and «changed-tsc exit 1», with eleven different rules broken in the 31 read.
+      const own = line && /^(?:The gate of \S+ is red: )?[\w.-]+(?: exit \d+)?$/.test(line) ? repairedPr(cell) : null;
+      return own ? `${line} of #${own}` : line || null;
     },
     failing: cell => recordOf(cell)?.line ?? null,
     text(g, goal, earlier) {

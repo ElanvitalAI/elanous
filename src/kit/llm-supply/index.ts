@@ -143,12 +143,12 @@ export function splitByPace<K extends string>(input: { base: Readonly<Record<K, 
     if (s.blocked) return { member, base: w, pace: 0, account: null, accounts: [] as AccountPaceRow[], why: s.blocked };
     const pick = pickAccountByPace(s.accounts, now, policy);
     // LLM-CURVE-BYPASS-PATHS: the member's payer curve at its best window scales its pace (×0 = no share, not a floor share).
-    const used = s.accounts.map((a) => a.used).filter((u): u is number => u !== null);
+    const used = s.accounts.filter((a) => pick.rows.some((r) => r.account === a.account && r.pace > 0)).map((a) => a.used).filter((u): u is number => u !== null);
     const curve = curveFactorFor(member, used.length ? Math.min(...used) * 100 : null);
     const pace = pick.rows.reduce((a, r) => a + r.pace, 0) * curve;
     const why = curve <= 0 ? `usage curve ×0 (mix.yaml usage_curve)` : pace > 0 ? `pace ${r3(pace * 100)}%/h on ${pick.rows.filter((r) => r.pace > 0).length}/${pick.rows.length} accounts`
       : `no account with room (${pick.rows.map((r) => `${r.account}: ${r.why}`).join(' · ') || 'no account'})`;
-    return { member, base: w, pace: pace * w, account: pick.account, accounts: pick.rows, why };
+    return { member, base: w, pace: pace * w, account: curve <= 0 ? null : pick.account, accounts: pick.rows, why };
   });
   const ampleFloors = rows0.map((r) => (policy.ample && r.pace > 0 && r.accounts.some((a) => a.pace > 0 && a.headroom >= policy.ample!.minHeadroom)
     ? policy.ample.floorPercent : policy.floorPercent));

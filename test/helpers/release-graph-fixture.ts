@@ -41,7 +41,7 @@ export function writeReleaseGraphFixture(graphPath: string, source: string, vari
     (item.nodes as Array<{ recipe?: string }>).flatMap(({ recipe }) => {
       if (!recipe || recipe === 'none') return [];
       const separator = recipe.indexOf(':');
-      return separator < 0 ? [] : [recipe.slice(separator + 1)];
+      return separator < 0 ? [] : recipe.startsWith('handler:') ? [recipe] : [recipe.slice(separator + 1)];
     }))])];
   const hitl = [...new Set(allDocuments.flatMap((item) =>
     (item.nodes as Array<{ node_id: string; kind: string }>).filter(({ kind }) => kind === 'hitl').map(({ node_id }) => node_id)))];
@@ -52,7 +52,7 @@ export function writeReleaseGraphFixture(graphPath: string, source: string, vari
     apiVersion: 'elanous.dev/release-graph-schema/v1', graphId: 'release-loop',
     requiredGraphFields: ['graph_id', 'version', 'entry_node', 'terminal_nodes', 'nodes', 'edges'],
     nodeKinds: ['git', 'gate', 'judge', 'agent', 'hitl', 'subgraph'],
-    edgeTriggers: ['outcome'], terminalStates: terminalNodes, recipePrefixes: ['cmd', 'approval'],
+    edgeTriggers: ['outcome'], terminalStates: terminalNodes, recipePrefixes: ['cmd', 'approval', 'handler'],
   }));
   writeFileSync(join(directory, 'release-edge-vocabulary.yaml'), 'edges: {}\n');
   writeFileSync(join(directory, 'plugin.json'), JSON.stringify({ name: 'release-loop-fixture', version: '1.0.0', extensions: {

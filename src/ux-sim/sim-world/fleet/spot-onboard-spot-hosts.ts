@@ -45,7 +45,7 @@ esac
       const spot = script('spot-actuator', `
 echo "spot:$1" >> "$CALLS"
 case "$1" in
-  version|auth) ;;
+  source|version|auth) ;;
   smoke)
     if ! grep -q '"registryHealth":"onboarding"' "$LEDGER" || grep -q '"registryHealth":"ready"' "$LEDGER"; then exit 3; fi
     if [ -e "$FACTS" ] || grep -Fq "$2/child-harness" "$POOL"; then exit 3; fi
@@ -60,6 +60,7 @@ esac
       script('ssh', `
 case "$*" in
   *"bash -s --"*) echo source-tree >> "$CALLS"; cat >/dev/null; echo source-tree-fresh ;;
+  *".elanous/spot/first-note"*) echo store >> "$CALLS"; for arg do command=$arg; done; sh -c "$command" ;;
   *"disk_free_kb="*) echo readiness >> "$CALLS"; echo os=Linux; echo tailnet=down ;;
   *) echo unexpected-ssh >> "$CALLS"; exit 2 ;;
 esac
@@ -82,8 +83,8 @@ esac
             ? [event.actor.meta?.registryHealth ?? { readiness: readinessRowOf(event.actor.meta?.readiness)?.verdict }] : []),
       };
       const expected = variant === 'permanent'
-        ? { exit: 0, calls: ['res:detect', 'res:sanitize', 'res:catchup', 'res:auth', 'res:smoke'], ready: 'ready', fleet: undefined, published: false, health: [] }
-        : { exit: 1, calls: ['res:detect', 'res:sanitize', 'source-tree', 'spot:version', 'spot:auth', 'spot:smoke', ...(variant === 'pass' ? ['readiness'] : []), 'spot:cloud'], // after a failure: is the machine still there?
+        ? { exit: 0, calls: ['res:detect', 'res:sanitize', 'res:catchup', 'res:auth', 'res:smoke'], ready: 'ready', fleet: undefined, published: false, health: ['ready'] }
+        : { exit: 1, calls: ['res:detect', 'res:sanitize', 'spot:source', 'source-tree', 'spot:version', 'spot:auth', 'spot:smoke', ...(variant === 'pass' ? ['store', 'readiness', 'spot:cloud', 'readiness', 'spot:cloud'] : ['spot:cloud', 'spot:smoke', 'spot:cloud']), 'spot:cloud'], // after a failure: is the machine still there?
             ready: 'failed', fleet: 'failed', published: variant === 'pass',
             health: variant === 'pass' ? ['onboarding', 'ready', { readiness: 'not-ready' }] : ['onboarding'] };
       ctx.recorder.event('spot-onboard', { variant, ...observed });

@@ -47,7 +47,7 @@ const scenes: readonly SimWorldScenario[] = modes.map((mode, index): SimWorldSce
     const patrol = (at: number) => {
       const result = runQueueImmunePatrol({ stateRoot, codeRoot, policyDir, queueFile, trainLedger,
         now: new Date(at), by: 'GUARDIAN', supervisor: doc.queue_patrol.owner,
-        alert: key => { alerts.push(key); } });
+        alert: key => { alerts.push(key); return 1; } });
       for (const row of convergeEvents(readQueueTreatmentEvents(stateRoot), readMemory(stateRoot))) recordMemory(row, stateRoot);
       return result;
     };

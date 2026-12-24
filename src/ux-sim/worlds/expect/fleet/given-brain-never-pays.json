@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBSCRIPTION-BODY-NEVER-PAYS-ANY-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Every door of a fleet body writes the launcher's 0, no paid spare is named to it, and it waits for the relay instead of failing its goal."
+    }
+  }
+}

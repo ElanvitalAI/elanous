@@ -19,7 +19,8 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { stringify as stringifyYaml } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { boundaryUnitsValue, organBoundaryExit, organBoundaryOf, type OrganBoundary } from '../../kit/elan-organ/boundary.js';
 import { organMaxTicks } from '../../kit/elan-organ/form-source.js';
 import { driveLiveOrgan, type LiveOrganDeps, type LiveUnit } from '../../kit/elan-organ/live.js';
@@ -45,7 +46,7 @@ const FRAME_PATH = join(import.meta.dir, '..', '..', '..', 'graphs', 'loop-agent
 let cachedFrame: OrganUnitFrame | null = null;
 export function loadOrganUnitFrame(path = FRAME_PATH): OrganUnitFrame {
   if (path === FRAME_PATH && cachedFrame) return cachedFrame;
-  const raw = parseYaml(readFileSync(path, 'utf8')) as Record<string, unknown>;
+  const raw = readGraphFile(path) as Record<string, unknown>;
   const { boundary_major: major, tick_every_ms: tick, graph_id_prefix: prefix, ...graph } = raw;
   if (typeof major !== 'number' || !Number.isSafeInteger(major) || typeof tick !== 'number' || !(tick > 0) || typeof prefix !== 'string' || !prefix)
     throw new Error(`organ unit frame invalid: ${path} (boundary_major · tick_every_ms · graph_id_prefix)`);
@@ -117,7 +118,7 @@ const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 /** A run-independent breaker ledger shared by the weave's real ARG supervisor. Policy is repository YAML, never a graph input. */
 const BREAKER_POLICY_PATH = join(import.meta.dir, '..', '..', '..', 'graphs', 'policies', 'weave-breaker.yaml');
 export function loadWeaveBreakerPolicy(path = BREAKER_POLICY_PATH): { consecutiveFailures: number; halfOpenAfterMs: number; fallback: 'R0' } {
-  const raw = parseYaml(readFileSync(path, 'utf8')) as Record<string, unknown>;
+  const raw = readGraphFile(path) as Record<string, unknown>;
   if (!Number.isSafeInteger(raw.consecutive_failures) || (raw.consecutive_failures as number) < 1 ||
       typeof raw.half_open_after_hours !== 'number' || !Number.isFinite(raw.half_open_after_hours) || raw.half_open_after_hours <= 0 ||
       raw.fallback !== 'R0') throw new Error(`weave breaker policy invalid: ${path}`);

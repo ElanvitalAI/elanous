@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48136": {
+      "expect": "green",
+      "greenSince": "SC-1724",
+      "reason": "A proactive review is dispatched only for the still-fresh matching non-draft snapshot."
+    }
+  }
+}

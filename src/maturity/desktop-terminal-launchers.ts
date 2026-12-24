@@ -15,6 +15,8 @@ export interface DesktopTerminalLauncher {
   readonly key: string;
   /** One line shown when the command is not found ('' for the shell). */
   readonly install: string;
+  /** The same line for PowerShell, when the one above only runs in a Unix shell. */
+  readonly installWindows?: string;
   readonly gatekeeperMessage?: string;
   /** DESKTOP-AGENT-DROPDOWN — the picture on the agent menu and the new pane's tiles (LAUNCHER_ICONS). */
   readonly icon: LauncherIconName;
@@ -79,10 +81,11 @@ export function parseDesktopTerminalLaunchers(raw: unknown): DesktopTerminalLaun
     keys.add(key);
     const install = maybeText(entry.install, `${field}.install`).trim();
     if (command !== '' && install === '') fail(`${field}.install`, 'must say how to install the command');
+    const installWindows = maybeText(entry.install_windows ?? '', `${field}.install_windows`).trim();
     const gatekeeperMessage = entry.gatekeeper_message === undefined ? undefined : text(entry.gatekeeper_message, `${field}.gatekeeper_message`);
     const icon = entry.icon === undefined ? 'terminal' : entry.icon;
     if (!LAUNCHER_ICONS.includes(icon as LauncherIconName)) fail(`${field}.icon`, `must be one of ${LAUNCHER_ICONS.join(' · ')}`);
-    return { id, label: text(entry.label, `${field}.label`), command, key, install, ...(gatekeeperMessage ? { gatekeeperMessage } : {}), icon: icon as LauncherIconName };
+    return { id, label: text(entry.label, `${field}.label`), command, key, install, ...(installWindows ? { installWindows } : {}), ...(gatekeeperMessage ? { gatekeeperMessage } : {}), icon: icon as LauncherIconName };
   });
   if (!launchers.some((launcher) => launcher.command === '')) fail('launchers', 'must include a plain shell (command: \'\')');
   // Inline mappings remain supported for callers supplying their own v1 policy.
@@ -157,15 +160,16 @@ export function launcherFixLine(status: DesktopTerminalLauncherStatus): string |
   return null;
 }
 
-/** Each launcher with its found/not-found answer; the plain shell is always there. */
+/** Each launcher with its found/not-found answer; the plain shell is always there. `windows` = the daemon runs on Windows itself. */
 export function launcherStatuses(
   policy: DesktopTerminalLaunchers,
   found: (command: string) => boolean,
   signIn: Readonly<Record<string, boolean | null>> = {},
+  windows = false,
 ): DesktopTerminalLauncherStatus[] {
   return policy.launchers.map((launcher) => {
     const installed = launcher.command === '' || found(launcher.command);
     const signedIn = installed ? signIn[launcher.id] ?? null : null;
-    return { ...launcher, installed, signedIn };
+    return { ...launcher, ...(windows && launcher.installWindows ? { install: launcher.installWindows } : {}), installed, signedIn };
   });
 }

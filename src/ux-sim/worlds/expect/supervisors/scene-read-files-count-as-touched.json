@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-READ-FILES-COUNT-AS-TOUCHED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A real runtime read is pinned and accepted while comments, forged names, and sim files are refused.",
+      "productFiles": [
+        "apps/browser-extension/service-worker.js"
+      ]
+    }
+  }
+}

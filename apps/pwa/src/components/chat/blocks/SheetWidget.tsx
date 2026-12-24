@@ -15,13 +15,15 @@ import {
 import { Sheet as SidePanel, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { SheetChart } from './SheetChart';
 import { DownloadXlsx } from './DownloadXlsx';
+import { screenWords, useWords, type Words } from '@/lib/screen-words';
 
+const plainWords: Words = (text, values) => screenWords(text, false, values);
 /** The check line: does not match · nothing to check · matches — and names the columns it could not check. */
-export function totalsCheckWords(sheet: Sheet, mismatch: boolean): string {
-  const head = mismatch ? 'The totals row does not match the rows.'
-    : sheet.totalsChecked === 0 ? 'The totals row has no numbers to check.' : 'The totals row matches the rows.';
+export function totalsCheckWords(sheet: Sheet, mismatch: boolean, t: Words = plainWords): string {
+  const head = mismatch ? t('The totals row does not match the rows.')
+    : sheet.totalsChecked === 0 ? t('The totals row has no numbers to check.') : t('The totals row matches the rows.');
   const skipped = sheet.totalsUnchecked.map((i) => sheet.columns[i]?.name ?? '').filter(Boolean);
-  return skipped.length ? `${head} Not checked: ${skipped.join(', ')}.` : head;
+  return skipped.length ? `${head} ${t('Not checked: {columns}.', { columns: skipped.join(', ') })}` : head;
 }
 
 const TYPE_MARK: Record<string, string> = { number: '#', date: 'date', text: 'abc' };
@@ -48,6 +50,7 @@ function sheetIdentity(sheet: Sheet): number {
 }
 
 function SheetViewState({ sheet: initial, header }: { sheet: Sheet; header?: ReactNode }) {
+  const t = useWords();
   const [sheet, setSheet] = useState(initial);
   const [edits, setEdits] = useState(0);
   const [sort, setSort] = useState<{ column: number; direction: 'asc' | 'desc' } | null>(null);
@@ -68,8 +71,8 @@ function SheetViewState({ sheet: initial, header }: { sheet: Sheet; header?: Rea
   const hasNumbers = numberColumns.length > 0;
   const mismatch = sheet.totalsMismatch.some(Boolean);
   const filtered = order.length !== sheet.rows.length;
-  // A filtered export carries only the rows shown — the table's totals row (which counts every row) is left out.
-  const downloadHref = `data:text/csv;charset=utf-8,${encodeURIComponent(sheetToCsv(sheet, rows, !filtered))}`;
+  // The mark in front (BOM) makes Excel read Korean as Korean. A filtered export carries only the rows shown — the table's totals row (which counts every row) is left out.
+  const downloadHref = `data:text/csv;charset=utf-8,%EF%BB%BF${encodeURIComponent(sheetToCsv(sheet, rows, !filtered))}`;
   const downloadName = sheet.name.replace(/\.(tsv|csv|xlsx|xls)$/i, '') + (filtered ? ' (filtered).csv' : '.csv');
 
   const onSort = (column: number) => setSort((prev) =>
@@ -90,11 +93,11 @@ function SheetViewState({ sheet: initial, header }: { sheet: Sheet; header?: Rea
   const cell = (row: number, column: number, value: string, numeric: boolean, extra?: ReactNode) => {
     const isEditing = editing?.row === row && editing.column === column;
     return isEditing ? (
-      <input autoFocus aria-label={`Edit ${sheet.columns[column]?.name ?? 'cell'}`} data-elanous-sheet-editor=""
+      <input autoFocus aria-label={t('Edit {column}', { column: sheet.columns[column]?.name ?? '' })} data-elanous-sheet-editor=""
         value={editing.value} onChange={(e) => setEditing({ row, column, value: e.target.value })} onBlur={commit} onKeyDown={onEditKey}
         className={`w-full min-w-16 rounded-sm border border-ring bg-background px-1 ${numeric ? 'text-right' : ''}`} />
     ) : (
-      <span role="button" tabIndex={0} data-elanous-sheet-cell={`${row}:${column}`} title="Double-click to edit"
+      <span role="button" tabIndex={0} data-elanous-sheet-cell={`${row}:${column}`} title={t('Double-click to edit')}
         onDoubleClick={() => setEditing({ row, column, value })}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); setEditing({ row, column, value }); } }}
         className="block min-h-4 cursor-text">{value}{extra}</span>
@@ -108,40 +111,40 @@ function SheetViewState({ sheet: initial, header }: { sheet: Sheet; header?: Rea
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/60 px-2 py-1 text-[11px] text-muted-foreground">
           <span>
             <span className="font-semibold text-foreground">{sheet.name}</span>
-            {` · ${sheet.rows.length} ${sheet.rows.length === 1 ? 'row' : 'rows'} · ${sheet.columns.length} columns`}
-            {sheet.truncated && ` · cut to fit (first ${SHEET_MAX_ROWS} rows · ${SHEET_MAX_COLUMNS} columns)`}
-            {edits > 0 && <span data-elanous-sheet-edited="">{` · ${edits} ${edits === 1 ? 'edit' : 'edits'}`}</span>}
+            {` · ${sheet.rows.length === 1 ? t('1 row') : t('{n} rows', { n: sheet.rows.length })} · ${t('{n} columns', { n: sheet.columns.length })}`}
+            {sheet.truncated && ` · ${t('Only the first {rows} rows and {columns} columns are shown.', { rows: SHEET_MAX_ROWS, columns: SHEET_MAX_COLUMNS })}`}
+            {edits > 0 && <span data-elanous-sheet-edited="">{` · ${edits === 1 ? t('1 edit') : t('{n} edits', { n: edits })}`}</span>}
           </span>
           <span className="flex flex-wrap items-center gap-2">
             {header}
             {edits > 0 && (
-              <button type="button" data-elanous-sheet-reset="" onClick={() => { setSheet(initial); setEdits(0); }} className="underline underline-offset-2">Undo edits</button>
+              <button type="button" data-elanous-sheet-reset="" onClick={() => { setSheet(initial); setEdits(0); }} className="underline underline-offset-2">{t('Undo edits')}</button>
             )}
-            <button type="button" data-elanous-sheet-copy="" onClick={() => void onCopy()} className="underline underline-offset-2">{copied ? 'Copied' : 'Copy'}</button>
-            <a data-elanous-sheet-download="" href={downloadHref} download={downloadName} className="underline underline-offset-2">Download CSV</a>
+            <button type="button" data-elanous-sheet-copy="" onClick={() => void onCopy()} className="underline underline-offset-2">{copied ? t('Copied') : t('Copy')}</button>
+            <a data-elanous-sheet-download="" href={downloadHref} download={downloadName} className="underline underline-offset-2">{t('Download CSV')}</a>
             <DownloadXlsx sheet={sheet} rows={rows} withTotals={!filtered} />
             {!big && (
-              <button type="button" data-elanous-sheet-expand="" onClick={() => setExpanded(true)} className="underline underline-offset-2">Expand</button>
+              <button type="button" data-elanous-sheet-expand="" onClick={() => setExpanded(true)} className="underline underline-offset-2">{t('Expand')}</button>
             )}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-2 py-1 text-[11px]">
           <input type="search" data-elanous-sheet-search="" value={query} onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search rows" aria-label="Search rows"
+            placeholder={t('Search rows')} aria-label={t('Search rows')}
             className="h-6 min-w-32 flex-1 rounded-sm border border-border bg-background px-1.5" />
-          <select data-elanous-sheet-search-column="" aria-label="Search in" value={queryColumn ?? ''}
+          <select data-elanous-sheet-search-column="" aria-label={t('Search in')} value={queryColumn ?? ''}
             onChange={(e) => setQueryColumn(e.target.value === '' ? null : Number(e.target.value))}
             className="h-6 rounded-sm border border-border bg-background px-1">
-            <option value="">All columns</option>
+            <option value="">{t('All columns')}</option>
             {sheet.columns.map((c, i) => <option key={i} value={i}>{c.name}</option>)}
           </select>
-          {filtered && <span data-elanous-sheet-matches="" className="text-muted-foreground">{`${order.length} of ${sheet.rows.length} rows`}</span>}
+          {filtered && <span data-elanous-sheet-matches="" className="text-muted-foreground">{t('{shown} of {n} rows', { shown: order.length, n: sheet.rows.length })}</span>}
           {hasNumbers && (
-            <select data-elanous-sheet-chart-column="" aria-label="Chart" value={chartColumn ?? ''}
+            <select data-elanous-sheet-chart-column="" aria-label={t('Chart')} value={chartColumn ?? ''}
               onChange={(e) => setChartColumn(e.target.value === '' ? null : Number(e.target.value))}
               className="ml-auto h-6 rounded-sm border border-border bg-background px-1">
-              <option value="">No chart</option>
-              {numberColumns.map((i) => <option key={i} value={i}>{`Chart ${sheet.columns[i]!.name}`}</option>)}
+              <option value="">{t('No chart')}</option>
+              {numberColumns.map((i) => <option key={i} value={i}>{t('Chart {column}', { column: sheet.columns[i]!.name })}</option>)}
             </select>
           )}
         </div>
@@ -152,7 +155,7 @@ function SheetViewState({ sheet: initial, header }: { sheet: Sheet; header?: Rea
               <tr>
                 {sheet.columns.map((c, i) => (
                   <th key={i} scope="col" data-elanous-sheet-type={c.type} className={`border-b border-border px-2 py-1 font-semibold ${c.type === 'number' ? 'text-right' : 'text-left'}`}>
-                    <button type="button" onClick={() => onSort(i)} className="inline-flex items-baseline gap-1" aria-label={`Sort by ${c.name}`}>
+                    <button type="button" onClick={() => onSort(i)} className="inline-flex items-baseline gap-1" aria-label={t('Sort by {column}', { column: c.name })}>
                       {c.name}
                       <span className="text-[10px] font-normal text-muted-foreground">{TYPE_MARK[c.type]}</span>
                       {sort?.column === i && <span aria-hidden="true">{sort.direction === 'asc' ? '▲' : '▼'}</span>}
@@ -189,7 +192,7 @@ function SheetViewState({ sheet: initial, header }: { sheet: Sheet; header?: Rea
                   <tr data-elanous-sheet-sum="">
                     {sheet.columns.map((c, ci) => (
                       <td key={ci} className={`px-2 py-1 ${c.type === 'number' ? 'text-right tabular-nums' : ''}`}>
-                        {ci === 0 && c.type !== 'number' ? 'Sum' : sheet.sums[ci] !== null ? formatSum(sheet.sums[ci]!) : ''}
+                        {ci === 0 && c.type !== 'number' ? t('Sum') : sheet.sums[ci] !== null ? formatSum(sheet.sums[ci]!) : ''}
                       </td>
                     ))}
                   </tr>
@@ -200,10 +203,10 @@ function SheetViewState({ sheet: initial, header }: { sheet: Sheet; header?: Rea
         </div>
         {((!big && rows.length > SHEET_PREVIEW_ROWS) || sheet.totals) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-2 py-1 text-[11px] text-muted-foreground">
-            <span data-elanous-sheet-check="">{sheet.totals ? totalsCheckWords(sheet, mismatch) : ''}</span>
+            <span data-elanous-sheet-check="">{sheet.totals ? totalsCheckWords(sheet, mismatch, t) : ''}</span>
             {!big && rows.length > SHEET_PREVIEW_ROWS && (
               <button type="button" onClick={() => setAll(!all)} className="underline underline-offset-2">
-                {all ? `Show the first ${SHEET_PREVIEW_ROWS}` : `Show all ${rows.length} rows`}
+                {all ? t('Show the first {n}', { n: SHEET_PREVIEW_ROWS }) : t('Show all {n} rows', { n: rows.length })}
               </button>
             )}
           </div>
@@ -216,8 +219,8 @@ function SheetViewState({ sheet: initial, header }: { sheet: Sheet; header?: Rea
     <div data-elanous-sheet="" data-elanous-sheet-name={sheet.name} className="my-2 overflow-hidden rounded-md border border-border bg-background text-xs not-prose">
       {expanded ? (
         <div data-elanous-sheet-in-panel="" className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-muted-foreground">
-          <span><span className="font-semibold text-foreground">{sheet.name}</span> is open in the side panel.</span>
-          <button type="button" onClick={() => setExpanded(false)} className="underline underline-offset-2">Back to the chat</button>
+          <span><span className="font-semibold text-foreground">{sheet.name}</span> {t('is open in the side panel.')}</span>
+          <button type="button" onClick={() => setExpanded(false)} className="underline underline-offset-2">{t('Back to the chat')}</button>
         </div>
       ) : body(false)}
       <SidePanel open={expanded} onOpenChange={setExpanded}>

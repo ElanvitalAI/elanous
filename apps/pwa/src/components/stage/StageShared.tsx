@@ -16,6 +16,7 @@ import {
   type CopilotShelfItem,
 } from '../../../../../src/copilot/copilot-view';
 import type { CopilotBodyId } from '../../../../../src/copilot/event-schema';
+import { useWords } from '@/lib/screen-words';
 import type { CopilotSource } from '@/lib/copilot-source';
 
 export type StageBadgeTone = 'neutral' | 'accent' | 'warn' | 'bad' | 'good';
@@ -431,12 +432,16 @@ export function StageNeedsYouCard({
   source,
   onSent,
   onError,
+  hideWhy = false,
 }: {
   ask: CopilotAsk;
   source: CopilotSource;
   onSent: () => void;
   onError: (m: string) => void;
+  /** The chat's card shows only the questions: the inner reason is for the board. */
+  hideWhy?: boolean;
 }) {
+  const t = useWords();
   const [answers, setAnswers] = useState<string[]>(() => ask.questions.map(() => ''));
   const [sent, setSent] = useState(false);
   const send = async () => {
@@ -453,7 +458,7 @@ export function StageNeedsYouCard({
   };
   return (
     <div className="space-y-2 text-sm" data-stage-needs-you={ask.card ?? 'none'} data-elanous-copilot-ask={ask.card ?? 'none'}>
-      <p className="text-muted-foreground">{ask.why}</p>
+      {!hideWhy && <p className="text-muted-foreground">{ask.why}</p>}
       {ask.questions.map((q, i) => (
         <label key={q} className="block">
           <span className="mb-1 block">{q}</span>
@@ -474,7 +479,7 @@ export function StageNeedsYouCard({
             onClick={() => void send()}
             className="rounded bg-primary px-3 py-1 text-primary-foreground disabled:opacity-50"
           >
-            Send answers
+            {t('Send answers')}
           </button>
           <button
             type="button"
@@ -482,11 +487,11 @@ export function StageNeedsYouCard({
             onClick={() => void later()}
             className="rounded border border-border px-3 py-1 hover:bg-muted"
           >
-            Not now
+            {t('Not now')}
           </button>
         </div>
       )}
-      {sent && <p className="text-xs text-muted-foreground">Sent. Copilot picks it up within a few seconds.</p>}
+      {sent && <p className="text-xs text-muted-foreground">{t('Sent. It goes on in a few seconds.')}</p>}
     </div>
   );
 }

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/COREFIX-48435":{"expect":"green","greenSince":"2026-12-24","reason":"Rail verifies a concurrent descendant from separate repositories and rejects an older install."}}}

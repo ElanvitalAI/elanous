@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-53374-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-53374",
+      "reason": "Dynamic and FAST guardian caps admit twelve through the review ledger; stale and expired caps remain bounded."
+    }
+  }
+}

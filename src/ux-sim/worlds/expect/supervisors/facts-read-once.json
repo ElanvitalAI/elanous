@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/FACTS-READ-ONCE":{"expect":"green","greenSince":"FACTS-READ-ONCE partial world phase","reason":"World phase retains old state and incrementally reads the ledger."}}}

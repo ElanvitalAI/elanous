@@ -37,18 +37,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       verb, body: { kind: 'hand-tab', id: 'pane-' + childRunId }, runtime, childRunId, reason: 'verified-child-receipt' } });
     const { dirs } = loadElanWorkdirPolicy();
     const child = (verb: string, runId: string) => {
-      save(graphOf(verb), runId, at(30), [{ result: { ok: true } }]);
-      writeVerbUnitReceipt({ stateRoot: root, artifactsDir: join(root, dirs.runs, 'm1-' + runId, 'bodies', runId, dirs.artifacts),
+      save(graphOf(verb), runId, at(30), [{ result: { ok: true }, evidence: { source: 'simulation' }, undo: { action: 'none' } }]);
+      const receipt = writeVerbUnitReceipt({ stateRoot: root, artifactsDir: join(root, dirs.runs, 'm1-' + runId, 'bodies', runId, dirs.artifacts),
         bodyId: runId, graphId: graphOf(verb), graphRunId: runId, verb });
+      if (!receipt) throw new Error(`Could not write ${verb} child receipt`);
     };
     const read = async (): Promise<View> => {
       let stdout = '';
       const program = new Command().configureOutput({ writeOut: text => { stdout += text; } });
       registerGraphCommands(program, { root });
       const exit = process.exitCode;
-      await program.parseAsync(['graph', 'runs', 'verb-matrix', '--m1', '--json'], { from: 'user' });
-      process.exitCode = exit;
-      return JSON.parse(stdout);
+      try {
+        await program.parseAsync(['graph', 'runs', 'verb-matrix', '--m1', '--json'], { from: 'user' });
+        return JSON.parse(stdout);
+      } finally {
+        process.exitCode = exit ?? 0;
+      }
     };
 
     // Every verb ran on a hand tab, spread across runtimes. Children ran for all but the last verb.

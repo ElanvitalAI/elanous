@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HANDOVER-STOPPED-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-24 HANDOVER-STOPPED-BODY",
+      "reason": "A subagent that stopped for the notice of its server goes on in one next body from its saved commit, through handover@1. Without that node it does not start."
+    }
+  }
+}

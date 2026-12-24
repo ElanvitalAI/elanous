@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CONDUCTOR-READS-PR-OVER-REST": {
+      "expect": "green",
+      "greenSince": "2026-12-24 CONDUCTOR-READS-PR-OVER-REST",
+      "reason": "The conductor reads a pull request over REST first and gets the answer GraphQL gives. GraphQL is asked only when REST has no whole answer."
+    }
+  }
+}

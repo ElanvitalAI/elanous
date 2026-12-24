@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SAME-CHECK-FAILS-EVERYWHERE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial: detects one fleet check incident at the half-fleet threshold and not below it; affected hosts are still closed."
+    }
+  }
+}

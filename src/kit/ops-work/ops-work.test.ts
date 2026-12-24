@@ -4,9 +4,10 @@ import { healthyRailHandlers } from './rail-fixture.js';
 // 그래프의 cmd 노드는 러너의 runBash 포트에서 범용 노드(runOpsStep)를 프로세스 안에서 부르고, 그 노드의 셸 포트가 가짜 세계다.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { restartHQAfterInstall } from '../../cli/rail-ledger-cli.js';
 import { runGraph } from '../../graph-runner/runner.js';
 import { readTriggerDecl, triggerDeclSha } from '../../loops/trigger-registry.js';
 import { evaluatePredicate, type ConditionProbes } from '../../loops/trigger-conditions.js';
@@ -554,6 +555,28 @@ describe('review #41316 must-fix regressions', () => {
     const third = await runGraph(graph('rail'), { quiet: true, deps: runDeps(u, world()) });
     expect(third.status).toBe('done');
   });
+});
+
+describe('ONE-ELS-RESTART-PER-INSTALL (HQ under its ledger name)', () => {
+  test.each([[hostname(), 1], ['another-machine', 2]] as const)('install and graph together, server answers as %s → %i restart(s)', async (machine, restarts) => {
+    const root = mkdtempSync(join(tmpdir(), 'one-els-restart-')); dirs.push(root);
+    const bin = join(root, 'bin'), log = join(root, 'launchctl.log'), sha = 'd'.repeat(40);
+    mkdirSync(bin);
+    const stub = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+    stub('ssh', 'exec sh -s');
+    stub('launchctl', `echo "$*" >> '${log}'`);
+    stub('eln', `[ "$1" = --version ] && echo "0.4.27 261224_1600 ${sha}"; exit 0`);
+    stub('hostname', `echo '${machine}'`);
+    const before = process.env.PATH; process.env.PATH = `${bin}:${before}`;
+    try {
+      await restartHQAfterInstall(root, 'mshq', 'own-name-of-the-machine', sha);
+      const node = (docOf('rail').nodes as { node_id: string }[]).find(n => n.node_id === 'els-restart')!;
+      const run = JSON.stringify(node).match(/"run":("(?:[^"\\]|\\.)*")/)![1]!;
+      const done = Bun.spawnSync(['bash', '-c', JSON.parse(run)], { env: { ...process.env, OPS_STATE_ROOT: root } });
+      expect(done.exitCode).toBe(0);
+    } finally { process.env.PATH = before; }
+    expect(readFileSync(log, 'utf8').trim().split('\n').filter(l => l.includes('kickstart')).length).toBe(restarts);
+  }, 30_000);
 });
 
 describe('ELS-REFRESH-ONLY-ON-CHANGE (rail els-restart only when installed SHA changed)', () => {

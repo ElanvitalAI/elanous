@@ -8,8 +8,17 @@ import { execFileSync, spawnSync } from 'node:child_process';
 
 const file = (name: string) => join(import.meta.dir, name);
 const updates = readFileSync(0, 'utf8');
+// What an earlier push left says nothing about this one, whatever refuses this one.
+if (existsSync(file('mission'))) for (const old of ['waits-for-types', 'diff-refused']) rmSync(file('mission/' + old), { force: true });
 if (process.argv.length > 3 && existsSync(file('previous'))) {
-  const prior = spawnSync(file('previous'), process.argv.slice(2), { input: updates, stdio: ['pipe', 'inherit', 'inherit'] });
+  // PUSH-CHECK-NOT-ITSELF: a chain that comes back to this folder would never end. It is refused, not passed: whoever sets the mark by hand only stops their own push.
+  const chain = (process.env.ELANOUS_PUSH_CHECK_CHAIN ?? '').split('\n').filter(Boolean);
+  if (chain.includes(import.meta.dir)) {
+    console.error(`The push check in ${import.meta.dir} was called again by the check before it. Remove ${file('previous')} and push again.`);
+    process.exit(1);
+  }
+  const prior = spawnSync(file('previous'), process.argv.slice(2).filter(arg => arg !== '--ship'), { input: updates, stdio: ['pipe', 'inherit', 'inherit'],
+    env: { ...process.env, ELANOUS_PUSH_CHECK_CHAIN: [...chain, import.meta.dir].join('\n') } });
   if (prior.status !== 0) process.exit(1);
 }
 const { fileCap, extraFiles, errors, repairs, ratchetGuides, repairRemote, repoUrl, fetchTimeoutS, installTimeoutS, pushTypecheckTimeoutS, gitLocationEnvKeys } = JSON.parse(readFileSync(file('settings.json'), 'utf8'));
@@ -27,6 +36,7 @@ const heads = new Set(updates.trim().split('\n').flatMap(line => {
 // check that runs out of time loses the save. The name says it all: the host, the folder, and the first 8 digits of the pushed commit.
 // A commit that also goes to any other branch is checked.
 const refsOf = (head: string) => updates.trim().split('\n').map(line => line.split(' ')).filter(([, sha]) => sha === head).map(([, , ref]) => ref ?? '');
+const incomplete = new Set<string>();
 const backup = new Set([...heads].filter(head => refsOf(head).every(ref =>
   /^refs\/heads\/wt-backup\/[a-z0-9-]+\/[A-Za-z0-9._-]+-[0-9a-f]{8}$/.test(ref) && ref.endsWith('-' + head.slice(0, 8)))));
 
@@ -181,14 +191,15 @@ for (const head of heads) {
         // Keep the original pin for the target, but exclude newer main commits already merged into the repair.
         // An unavailable, unrelated or unmerged tracking ref must never replace the pinned comparison.
         let comparison = main;
-        try {
-          const tracked = git('rev-parse', '--verify', 'refs/remotes/origin/main');
+        for (const ref of [`refs/remotes/${repairRemote}/main`, 'refs/remotes/origin/main']) try {
+          const tracked = git('rev-parse', '--verify', ref);
           // The shared ref goes on while the body works, so what counts is how far the repair took main in, not where main is now
           // (12-23: three repairs of 3 to 11 files were refused as 20 to 28 files, main's own).
           const taken = git('merge-base', tracked, head);
           git('merge-base', '--is-ancestor', main, taken);
           comparison = taken;
-        } catch { /* retain the pin */ }
+          break;
+        } catch { /* try the next ref or retain the pin */ }
         const paths = (base: string, tip: string) => new Set(execFileSync('git',
           ['diff', '--no-renames', '--name-only', '-z', base + '...' + tip], { encoding: 'utf8' }).split('\0').filter(Boolean));
         const changed = paths(comparison, head), allowed = paths(main, target);
@@ -208,7 +219,9 @@ for (const head of heads) {
           throw Error(`files ${changed.size}/${fileCap}, outside target ${outside.length}/${extraFiles}` +
             (outside.length ? ': ' + outside.slice(0, 12).join(', ') + (outside.length > 12 ? `, …+${outside.length - 12} more` : '') : ''));
       } catch (error) {
-        const message = `Repair diff refused for ${target} at ${head}: ${String(error).split('\n')[0]}`;
+        // Keep Git's diagnostic: the command alone cannot distinguish a missing merge base from other failures.
+        const stderr = error && typeof error === 'object' && 'stderr' in error ? String(error.stderr ?? '').trim().split(/\r?\n/)[0]?.slice(0, 500) : '';
+        const message = `Repair diff refused for ${target} at ${head}: ${String(error).split('\n')[0]}` + (stderr ? `: ${stderr}` : '');
         writeFileSync(file(existsSync(file('mission')) ? 'mission/diff-refused' : 'diff-refused'), message);
         refuse(head, message, 'repair-diff-refused');
       }
@@ -262,7 +275,13 @@ for (const head of heads) {
     }
     // CAPSULE-SHIP-TYPECHECK-ELSEWHERE: a host without type-check room hands its commit to HQ, and the pregate checks types on a gate
     // host. Only the parent's hand-over check may skip it: a body's own push never passes --ship. The skip is not remembered as a pass.
-    if (process.argv.includes('--ship') && process.env.ELANOUS_CAPSULE_TYPECHECK === 'pregate') continue;
+    if (process.argv.includes('--ship') && process.env.ELANOUS_CAPSULE_TYPECHECK === 'pregate') { incomplete.add(head); continue; }
+    // HQ-SHIPS-WHAT-WAITS-FOR-TYPES (12-23: eleven finished repairs stayed on their servers, because the type check found no memory there and
+    // the body stopped the push). Every other check has passed here. The commit is named for HQ until the types have an answer, also when this
+    // process is stopped: HQ fetches it, and the pregate checks its types on a gate host.
+    const waits = existsSync(file('mission')) ? file('mission/waits-for-types') : null;
+    if (waits) { git('update-ref', 'refs/heads/capsule-left/' + head, head); writeFileSync(waits, head); }
+    const answered = () => { if (waits) { rmSync(waits, { force: true }); git('update-ref', '-d', 'refs/heads/capsule-left/' + head); } };
     // Its own process group, so a check that is cut leaves no compiler or git behind (msb1 12-23: 14 of them held one core each for an hour).
     const run = spawnSync('bun', ['run', checker, '--local'], {
       encoding: 'utf8', env: { ...process.env, TSC_BASE_REF: base }, detached: true, timeout: pushTypecheckTimeoutS * 1000, killSignal: 'SIGKILL',
@@ -270,17 +289,16 @@ for (const head of heads) {
     if ((run.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') {
       try { process.kill(-run.pid, 'SIGKILL'); } catch { /* the group is gone */ }
       // Not measured is not a pass: it is not remembered, and the pregate and the check after landing measure this head.
-      appendFileSync(file('typecheck-unmeasured'), verdict + '\n');
+      appendFileSync(file('typecheck-unmeasured'), verdict + '\n'); answered();
       console.error(`pre-push-tsc-unmeasured — no answer in ${pushTypecheckTimeoutS}s for ${head}; the push goes on, the pregate measures it.`);
       continue;
     }
+    if (run.status === 0 || String(run.stderr).includes('FAIL — 타입 에러가 있다')) answered();   // errors found are the body's work; «not measured» is not
     if (run.status !== 0 || run.error) refuse(head, [run.stderr, run.stdout, run.error?.message, run.signal].filter(Boolean).join('\n'));
     appendFileSync(file('typecheck-passed'), verdict + '\n');
   } catch (error) { refuse(head, String(error)); }
 }
 // A backup was not checked, so it is no pass, and an open refusal stays open.
-const checked = [...heads].filter(head => !backup.has(head));
-if (checked.length) {
-  appendFileSync(file('passed'), [...checked, ''].join('\n'));
-  rmSync(feedback, { force: true });
-}
+const checked = [...heads].filter(head => !backup.has(head) && !incomplete.has(head));
+if (checked.length) appendFileSync(file('passed'), [...checked, ''].join('\n'));
+if ([...heads].some(head => !backup.has(head))) rmSync(feedback, { force: true });

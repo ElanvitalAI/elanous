@@ -14,7 +14,7 @@ const patch = `diff --git a/package.json b/package.json
 +  "version": "0.4.20-dev.0",
 `;
 
-export function runCases(seed: number, universeRoot: string): Record<string, unknown>[] {
+export function runCases(seed: number, universeRoot: string, forceColor = false): Record<string, unknown>[] {
     const observations: Record<string, unknown>[] = [];
     const branch = `release-version-dev-bump-1797623400000-${seed}`;
     const title = 'version: 0.4.20-dev.0';
@@ -31,7 +31,8 @@ export function runCases(seed: number, universeRoot: string): Record<string, unk
         if (cmd === 'git') {
           if (args.includes('symbolic-ref')) out = `refs/heads/${branch}`;
           if (args.includes('rev-parse')) out = 'b'.repeat(40);
-          if (args.includes('diff') && !args.includes('--cached')) out = diff;
+          if (args.includes('diff') && !args.includes('--cached')) out = forceColor && !args.includes('--no-color')
+            ? diff.replace(/^diff --git .*$/mu, '\x1b[1m$&\x1b[m') : diff;
           if (args.includes('push')) pushes++;
         } else if (args.some(a => a.includes('/pulls?state=open'))) out = backlog;
         else if (args.some(a => /\/pulls\/\d+\/files\?/.test(a))) {
@@ -56,13 +57,11 @@ export function runCases(seed: number, universeRoot: string): Record<string, unk
     return observations;
 }
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'RELEASE-DEV-BUMP-PR-LAND-SCAN-SLOW',
-  title: 'Held release version bump avoids scanning 784 open PRs',
-  async run(ctx) {
+export function heldBumpReplay(forceColor = false): SimWorldScenario['run'] {
+  return async ctx => {
     // HOME must be set before the runtime starts: os.homedir() can be cached.
     const stateDir = join(ctx.universeRoot, 'state');
-    const code = `import { runCases } from ${JSON.stringify(import.meta.url)}; console.log(JSON.stringify(runCases(Number(process.argv[1]), process.argv[2])));`;
+    const code = `import { runCases } from ${JSON.stringify(import.meta.url)}; console.log(JSON.stringify(runCases(Number(process.argv[1]), process.argv[2], ${forceColor})));`;
     const child = spawnSync(process.execPath, ['-e', code, String(ctx.seed), ctx.universeRoot], {
       encoding: 'utf8',
       env: {
@@ -83,5 +82,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!rows.some(row => row.unmeasuredReason === 'held-release-dev-bump'))
       return simWorldFailure(JSON.stringify(rows), 'missing isolated held-release-dev-bump forecast');
     return { ok: true };
-  },
+  };
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'RELEASE-DEV-BUMP-PR-LAND-SCAN-SLOW',
+  title: 'Held release version bump avoids scanning 784 open PRs',
+  run: heldBumpReplay(),
 }];

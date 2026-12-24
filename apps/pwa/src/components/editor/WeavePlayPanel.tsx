@@ -8,7 +8,7 @@ import { FramePreview } from '../design/DesignCanvasEditor';
 import { DaemonContext } from '../providers/DaemonProvider';
 import { getDesignBoard, type DesignBoard } from '../../lib/design/design-boards-client';
 import type { NodeRunStatus } from '@/components/workflows/run-status-helpers';
-import { getWeavePlay, WEAVE_PLAY_OUTPUT_POLICY, type WeavePlayClient } from '@/lib/weave-play-api';
+import { getWeavePlay, putWeavePlayAssumptions, WEAVE_PLAY_OUTPUT_POLICY, type WeavePlayClient } from '@/lib/weave-play-api';
 import type { PlayOutput, PlayResult } from '../../../../../src/nexus/api/weave-play-wire';
 import type { CanvasGraph } from './graph-canvas-model';
 import { runPlay, type SessionUpdate } from './WeavePlayControl';
@@ -178,6 +178,9 @@ export function WeavePlayPanel({ session, client, graph, onSession, onStatus }: 
   const busy = phase.kind === 'playing';
   const [draft, setDraft] = useState<LiveEditDraft | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
+  const [applyError, setApplyError] = useState<string | null>(null);
+  const [applying, setApplying] = useState(false);
+  const applyInFlight = useRef(false);
   // The graph epoch the panel shows now (-1 once unmounted) — a late answer for another epoch, an older row click or an
   // unmounted panel is dropped.
   const epochNow = useRef(session.epoch);
@@ -212,10 +215,48 @@ export function WeavePlayPanel({ session, client, graph, onSession, onStatus }: 
     if (request) void runPlay(client, session.graphId, epoch, request, onSession, onStatus, () => epochNow.current === epoch);
   };
   const others = (session.doc?.sets ?? []).filter((s) => s.name !== set?.name);
+  const receipt = session.abReceipt?.ok ? session.abReceipt.receipt : null;
+  const bSet = session.comparison?.[1]?.set;
+  const lockReason = !receipt ? 'No valid A/B receipt is available.'
+    : receipt.verdict === 'b-regressed' ? `B regressed: ${receipt.decision.rationale}`
+      : !bSet || !session.doc?.sets.some(s => s.name === bSet) ? 'The B assumption set is unavailable.' : null;
+  const applyB = async () => {
+    if (lockReason || !bSet || !session.doc || applyInFlight.current) return;
+    applyInFlight.current = true;
+    setApplying(true); setApplyError(null);
+    const { epoch, graphId, doc } = session;
+    const next = { ...doc, default: bSet };
+    const answer = await putWeavePlayAssumptions(client, graphId, next);
+    applyInFlight.current = false;
+    if (epochNow.current !== epoch) return;
+    setApplying(false);
+    if (!answer.ok) { setApplyError(answer.error); return; }
+    onSession(s => s.epoch === epoch && s.graphId === graphId ? { ...s, doc: next, set: bSet } : s);
+  };
 
   return <section data-el="weave.play.panel" aria-label="플레이 결과" className="flex max-h-[45vh] flex-col gap-3 overflow-y-auto border-t border-border px-3 py-2 text-xs">
     {session.comparison && <section data-el="weave.play.ab.card" aria-label="A/B comparison">
       <h3 className="font-semibold">A/B comparison</h3>
+      {receipt ? <p data-el="weave.play.ab.verdict">{receipt.verdict} · {receipt.decision.rationale}</p>
+        : <p role="alert">{session.abReceipt?.ok === false ? session.abReceipt.error : 'A/B receipt unavailable'}</p>}
+      <button type="button" data-el="weave.play.ab.apply" disabled={!!lockReason || applying} title={lockReason ?? 'Set B as the default'} onClick={() => void applyB()}>Apply B</button>
+      {lockReason && <p data-el="weave.play.ab.lock-reason">{lockReason}</p>}
+      {applyError && <p role="alert">{applyError}</p>}
+      <div className="flex flex-wrap gap-4" data-el="weave.play.ab.axes">
+        {session.comparison.map(({ set, response }, index) => <table key={set} data-el="weave.play.ab.axis-table" className="min-w-[12rem] flex-1 text-left">
+          <caption className="text-left font-semibold">{index === 0 ? 'A' : 'B'} · {set}</caption>
+          <tbody>
+            <tr><th>Status</th><td>{response.ok ? response.play.status : 'Unavailable'}</td></tr>
+            <tr><th>Cost (USD)</th><td>{response.ok ? response.play.costUsd : 'Unavailable'}</td></tr>
+            <tr><th>Interventions</th><td>{response.ok ? response.play.interventions.length : 'Unavailable'}</td></tr>
+            {receipt && Object.entries(index === 0 ? receipt.axes.a : receipt.axes.b).map(([axis, value]) => <tr key={axis}><th>{axis}</th><td>{value}</td></tr>)}
+          </tbody>
+        </table>)}
+      </div>
+      {receipt && <table data-el="weave.play.ab.decision-input" className="text-left"><caption>Comparison axes</caption><tbody>
+        {Object.entries(receipt.axes.input).map(([axis, value]) => <tr key={axis}><th>{axis}</th><td>{value}</td></tr>)}
+      </tbody></table>}
+      {receipt && <p data-el="weave.play.ab.new-failures">B new failures: {receipt.axes.bNewFailures.length ? receipt.axes.bNewFailures.join(', ') : 'None'}</p>}
       <table className="w-full text-left"><thead><tr><th>Assumption set</th><th>Status</th><th>Play ID</th><th>Output</th></tr></thead>
         <tbody>{session.comparison.map(({ set, response }) => <tr key={set} data-el="weave.play.ab.row">
           <th>{set}</th><td>{response.ok ? response.play.status : 'refused'}</td>

@@ -1,4 +1,4 @@
-import { parse as parseYaml } from 'yaml';
+import { graphDocument } from '../../src/graph-v2/graph-document.js';
 import { edgeMapOf, parseGraphTemplateYaml, type GraphTemplateSpec } from '../../src/self-implement/graph-yaml.js';
 
 /** Roles are supplied separately because the graph parser does not retain a node role. */
@@ -86,12 +86,12 @@ export interface ParsedUnitRoleDeclarations {
 }
 
 /** Extracts parsed graph spec, declared `node.role` values, and read-only/no-impl markers from unit YAML. */
-export function readUnitRoleDeclarations(yamlText: string): ParsedUnitRoleDeclarations {
-  const parsed = parseGraphTemplateYaml(yamlText);
+export function readUnitRoleDeclarations(yamlText: string, file = '<inline>'): ParsedUnitRoleDeclarations {
+  const parsed = parseGraphTemplateYaml(yamlText, file);
   if (!parsed.template) {
     throw new Error(`Invalid graph YAML: ${parsed.errors.map(e => `${e.path}: ${e.message}`).join('; ')}`);
   }
-  const raw = parseYaml(yamlText) as {
+  const raw = graphDocument(yamlText, file) as {
     nodes?: Array<{ node_id?: unknown; role?: unknown; recipe?: unknown; contract?: { tools?: unknown } }>;
   } | null;
   const roles: Record<string, string | undefined> = {};
@@ -110,9 +110,9 @@ export function readUnitRoleDeclarations(yamlText: string): ParsedUnitRoleDeclar
 export function validateUnitRoleDeclarations(
   yamlText: string,
   requiredDeliverables: readonly string[],
-  options: { readonly observationOnly?: boolean } = {},
+  options: { readonly observationOnly?: boolean; readonly file?: string } = {},
 ): string[] {
-  const { graph, roles, readOnlyNodes } = readUnitRoleDeclarations(yamlText);
+  const { graph, roles, readOnlyNodes } = readUnitRoleDeclarations(yamlText, options.file);
   return validateRoleContract({
     graph,
     roles,

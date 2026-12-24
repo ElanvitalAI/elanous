@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-50CD8514E9B48200B00D-PROOF": {
+      "expect": "green",
+      "reason": "Runs the named setup test and simulates conductor re-placement after capsule failure and harvest with an open PR; the PR is a simulated external response.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

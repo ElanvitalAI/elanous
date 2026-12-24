@@ -1,0 +1,52 @@
+# PAVILION-LOOKS-REAL — how the booth is dressed: floors, wall finishes, what stands around it, lamps, quality and picture
+# sizes. Read by apps/desktop/src/booth-studio/look-model.ts (a malformed pack throws at load · inlined at build time).
+# Every pattern is drawn by code from these numbers: no picture files, no licences, nothing from the network.
+version: 1
+
+# The first id of each list opens with the window. `tile_m` = how much floor or wall one drawn tile covers.
+floors:
+  - { id: oak, pattern: planks, color: '#c9a27a', roughness: 0.55, tile_m: 1.2 }
+  - { id: carpet, pattern: carpet, color: '#8b929e', roughness: 1.0, tile_m: 0.6 }
+  - { id: concrete, pattern: concrete, color: '#b4b3af', roughness: 0.35, tile_m: 2.4 }
+walls:
+  - { id: matt, pattern: plain, color: '#f7f5f1', roughness: 0.92, tile_m: 1 }
+  - { id: fabric, pattern: weave, color: '#e6e1d8', roughness: 1.0, tile_m: 0.12 }
+  - { id: wood, pattern: planks, color: '#dcc3a1', roughness: 0.6, tile_m: 1.5 }
+counter: { id: counter, pattern: planks, color: '#e3cfb2', roughness: 0.5, tile_m: 1.3 }
+surroundings: [hall, studio, plain]
+
+# The hall is drawn once on a ring around the booth and blurred, so it reads as «out of focus».
+hall:
+  radius_min_m: 22
+  radius_per_side: 3.4
+  height_ratio: 0.42
+  blur_px: 7
+  floor: '#a9abae'
+  haze: '#d9dbde'
+
+# Neutral standing figures beside the booth: a scale for the eye. Never in a print file (panels are drawn alone).
+figures:
+  heights_m: [1.76, 1.64]
+  color: '#f4f5f7'
+  opacity: 0.62
+
+lamps:
+  every_m: 1.1
+  max_per_wall: 5
+  arm_m: 0.32
+  strip_color: '#fff3df'
+  # Brightness of the light pool on the wall for each unit of the preset's spot intensity.
+  pool_per_intensity: 0.015 # 0.045 washed the top of a wall picture out (12-24)
+
+quality:
+  # Three pictures in a row that take longer than this while the view turns: one step down (full, light, draft).
+  slow_frame_ms: 33
+  full: { pixel_ratio_max: 2, shadow_px: 2048 }
+  light: { pixel_ratio_max: 1, shadow_px: 1024 }
+  draft: { pixel_ratio_max: 0.4, shadow_px: 1024 }
+  # Graphics drawn by the processor: turning is drawn at «draft» from the start, and the view rests at «light».
+  software_renderers: [swiftshader, llvmpipe, softpipe, 'basic render', 'software']
+
+exports:
+  - { id: hd, width_px: 1920, height_px: 1080 }
+  - { id: uhd, width_px: 3840, height_px: 2160 }

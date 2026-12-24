@@ -28,8 +28,8 @@ export interface RoomTurn {
   readonly at: string;
   /** the speech bubble; identical to the minutes line of the same order */
   readonly bubble: string;
-  /** the red cell the speaker points at, or null when the stage is not red */
-  readonly point: string | null;
+  /** The red cell, null when known not red, or undefined when red cells are unknown. */
+  readonly point: string | null | undefined;
 }
 export interface RoomView {
   readonly contract: 'view@1';
@@ -68,7 +68,7 @@ export function buildRoomView(rows: readonly CouncilRow[], options: RoomOptions)
   const speakers = [...new Set(rows.map(row => row.speaker))];
   const minutes = rows.map(row => line(row, customers));
   const turns = rows.map((row, i) => ({ order: i + 1, speaker: redactCouncilText(row.speaker, customers), at: redactCouncilText(row.at, customers),
-    bubble: minutes[i]!, point: red.has(row.stage) ? redactCouncilText(row.stage, customers) : null }));
+    bubble: minutes[i]!, point: options.redCells === undefined ? undefined : red.has(row.stage) ? redactCouncilText(row.stage, customers) : null }));
   const seats = speakers.map((speaker, i) => ({ speaker: redactCouncilText(speaker, customers), position: seatPosition(i, speakers.length, options.dimension) }));
   return { ...base, status: 'meeting', label: '', seats, turns, minutes };
 }
@@ -77,7 +77,14 @@ export function buildRoomView(rows: readonly CouncilRow[], options: RoomOptions)
 export function writeMinutesFile(dir: string, view: RoomView): string | null {
   if (view.status !== 'meeting') return null;
   mkdirSync(dir, { recursive: true });
-  const path = join(dir, `council-minutes-${view.turns[0]!.at.replace(/[^0-9A-Za-z]/gu, '')}.md`);
-  writeFileSync(path, `# Council minutes\n\n${view.minutes.map((m, i) => `${i + 1}. ${m}`).join('\n')}\n`);
-  return path;
+  const stem = `council-minutes-${view.turns[0]!.at.replace(/[^0-9A-Za-z]/gu, '')}`;
+  for (let n = 0; ; n++) {
+    const path = join(dir, `${stem}${n ? `-${n}` : ''}.md`);
+    try {
+      writeFileSync(path, `# Council minutes\n\n${view.minutes.map((m, i) => `${i + 1}. ${m}`).join('\n')}\n`, { flag: 'wx' });
+      return path;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
 }

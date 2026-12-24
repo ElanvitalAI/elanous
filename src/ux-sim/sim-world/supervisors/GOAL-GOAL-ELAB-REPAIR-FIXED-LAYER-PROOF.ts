@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { contractDocumentBlock } from '../../../kit/goal-contract/index.js';
 import { runArrivalElaboration } from '../../../self-implement/goal-elaborate.js';
-import { createChildHarnessFleetDriver } from '../../../worker/fleet-child-harness.js';
+import { createChildHarnessFleetDriver, realChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import { loadWorkerFleetPolicy } from '../../../worker/fleet-policy.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -48,15 +48,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id, title: 'Repair scope includes the capsule instructions and proof rows',
   async run(ctx) {
     const repo = mkdtempSync(join(ctx.universeRoot, 'repair-'));
+    const git = (...args: string[]) => {
+      const result = Bun.spawnSync(['git', '-C', repo, ...args], { env: {
+        ...process.env, GIT_AUTHOR_NAME: 'Sim', GIT_AUTHOR_EMAIL: 'sim@example.invalid',
+        GIT_COMMITTER_NAME: 'Sim', GIT_COMMITTER_EMAIL: 'sim@example.invalid',
+      } });
+      assert.equal(result.exitCode, 0, result.stderr.toString());
+      return result.stdout.toString().trim();
+    };
+    git('init', '-q');
+    git('commit', '-q', '--allow-empty', '-m', 'base');
+    const base = git('rev-parse', 'HEAD');
+    git('commit', '-q', '--allow-empty', '-m', 'repair');
+    const head = git('rev-parse', 'HEAD');
     const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
     const brainEnv = { ELANOUS_LLM_MODEL: 'agy:fixture', ELANOUS_LLM_PROVIDER: 'auto' };
     let feature = '';
     const driver = createChildHarnessFleetDriver({
-      prHead: pr => ({ branch: 'test/repair', head: 'a'.repeat(40), state: pr === 1 ? 'OPEN' : 'CLOSED', crossRepository: false }),
-      git: (_, args) => {
-        if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args[4]!, { recursive: true });
-        return '';
-      },
+      prHead: pr => ({ branch: 'test/repair', head, base, state: pr === 1 ? 'OPEN' : 'CLOSED', crossRepository: false }),
+      git: realChildHarnessHost.git,
       start(argv, _, env) {
         assert.equal(env.ELANOUS_LLM_MODEL, brainEnv.ELANOUS_LLM_MODEL);
         feature = readFileSync(argv[argv.indexOf('--feature-file') + 1]!, 'utf8');

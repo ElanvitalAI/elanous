@@ -279,7 +279,7 @@ export function stageStateOf(b: Balance, d: DemandRow | null, cap: number | null
 /** The stage's lane when fresh (not older than silent_after_min) · null = none / stale (the capacity row stands). */
 function freshLane(c: PipelineContract, src: BoardSources, actor: string, stage: string): LaneDemand | null {
   const l = src.lane?.(actor, stage) ?? null;
-  return l && src.now - Date.parse(l.at) <= c.balance.silentAfterMin * MS_PER_MINUTE ? l : null;
+  return l && Date.parse(l.at) <= src.now && src.now - Date.parse(l.at) <= c.balance.silentAfterMin * MS_PER_MINUTE ? l : null;
 }
 /** The capacity row with the lane's queue · running in place of the whole-actor sums (the rest — executed · failed · ceiling — stays). */
 function withLane(d: DemandRow | null, lane: LaneDemand | null): DemandRow | null {

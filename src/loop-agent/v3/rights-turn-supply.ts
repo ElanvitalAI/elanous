@@ -1,6 +1,7 @@
 // BRD-BRAIN. The conductor owns admission and the queue. Join its coordinates to
 // actual board rows before offering a contract or a pull to the decision grade.
 import { readFileSync } from 'node:fs';
+import { liveSupplyPickable } from '../../kit/supply-pickable/live.js';
 import { join } from 'node:path';
 import { appendJsonl, missingOrgansPath, readMissingOrgans } from '../../kit/elan-resident/contract.js';
 import { SECURITY4, type Security4 } from '../../kit/contract-intake/draft.js';
@@ -35,6 +36,8 @@ export function supplySnapshotWhy(root: string, deps: RightsTurnDeps, pull: Righ
     if (!Number.isSafeInteger(pickable) || pickable < 0) return { supply: null, why: `fleet-conductor candidates.json eligible[${b.current}] missing (board ${b.current} not in the conductor's boards)` };
     if (!Number.isSafeInteger(idle) || idle < 0) return { supply: null, why: 'fleet-conductor candidates.json capacity.freeHosts missing' };
     if (!Array.isArray(data['needs-contract'])) return { supply: null, why: 'fleet-conductor candidates.json needs-contract missing' };
+    const idleReading = liveSupplyPickable(root, now.getTime(), { floor: null, freshMin: staleMin }).idleBodies;
+    if (idleReading?.idle == null) return { supply: null, why: idleReading?.why ?? 'idle bodies unread' };
     const boards: Supply['boards'] = {};
     for (const version of [b.current, b.next, ...(b.later ?? [])].slice(0, 1 + (pull.boards ?? 1))) {
       if (version) boards[version] = deps.readyOn(version).filter(row => pull.priorities.includes(row.priority ?? ''));

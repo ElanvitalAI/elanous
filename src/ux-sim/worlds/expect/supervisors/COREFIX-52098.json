@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-52098": {
+      "expect": "green",
+      "reason": "A hand with ladder coordinator authority retains atomic WIP, disk, lane and capability protections.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

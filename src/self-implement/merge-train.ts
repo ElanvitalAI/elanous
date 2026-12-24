@@ -1,4 +1,4 @@
-import { landOverlap } from '../kit/land-overlap/index.js';
+import { landOverlap, onlyUnread } from '../kit/land-overlap/index.js';
 import { gitAt } from '../git-fs/smart-run.js';
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
@@ -60,10 +60,10 @@ export function tangledPairs(
     .sort((left, right) => left.first - right.first || left.then - right.then);
 }
 
-export function planTrain(candidates: readonly TrainCandidate[], { maxBatch }: { maxBatch: number }): { batch: TrainCandidate[]; deferred: TrainDeferred[] } {
+export function planTrain(candidates: readonly TrainCandidate[], { maxBatch, unreadRides }: { maxBatch: number; /** each one is checked alone: two that share no file and whose imports could not be read may leave together */ unreadRides?: boolean }): { batch: TrainCandidate[]; deferred: TrainDeferred[]; unread?: { number: number; with: number[] }[] } {
   if (!Number.isSafeInteger(maxBatch) || maxBatch < 1) throw new Error('maxBatch must be a positive integer');
   const batch: TrainCandidate[] = [];
-  const deferred: TrainDeferred[] = [];
+  const deferred: TrainDeferred[] = [], unread: { number: number; with: number[] }[] = [];
   for (const candidate of candidates) {
     const unknown = candidate.filesUnmeasured || !candidate.files;
     if (batch.length === 0) {
@@ -71,16 +71,19 @@ export function planTrain(candidates: readonly TrainCandidate[], { maxBatch }: {
     } else if (unknown || batch.some((item) => item.filesUnmeasured || !item.files)) {
       deferred.push({ number: candidate.number, reason: 'files-unknown' });
     } else {
-      const overlapping = batch.filter((item) => landOverlap(
-        { head: candidate.head, files: candidate.files! }, { head: item.head, files: item.files! },
-        candidate.repo ? gitAt(candidate.repo) : undefined).verdict !== 'disjoint').map((item) => item.number);
+      const unsure: number[] = [];
+      const overlapping = batch.filter((item) => {
+        const seen = landOverlap({ head: candidate.head, files: candidate.files! }, { head: item.head, files: item.files! }, candidate.repo ? gitAt(candidate.repo) : undefined);
+        if (!unreadRides || !onlyUnread(seen)) return seen.verdict !== 'disjoint';
+        unsure.push(item.number); return false;
+      }).map((item) => item.number);
       if (overlapping.length) deferred.push({ number: candidate.number, reason: 'overlap', with: overlapping });
-      else if (batch.length < maxBatch) batch.push(candidate);
+      else if (batch.length < maxBatch) { batch.push(candidate); if (unsure.length) unread.push({ number: candidate.number, with: unsure }); }
       // A full batch leaves later candidates untouched for the next selection.
     }
     if (batch.length === maxBatch) break;
   }
-  return { batch, deferred };
+  return { batch, deferred, ...(unread.length ? { unread } : {}) };
 }
 
 const defaultGit: TrainGit = (args, repo, env) => {

@@ -379,7 +379,15 @@ export function runEvidenceReceipt(args: readonly string[], deps: EvidenceReceip
   const [runId, cellId, version, host, ledgerHost, commit, ...argv] = args;
   if (!runId || !cellId || !version || !host || !ledgerHost || !commit || !argv.length) throw new Error('evidence receipt: runId cellId version host ledgerHost commit argv… required');
   const command = argv.join(' ');
-  const parsed = parseEvidenceRunCommand(command);
+  // Receipt argv has already been canonicalized; input spelling patterns do not describe it.
+  const policy = loadEvidenceCommandPolicy();
+  const canonicalPolicy: EvidenceCommandPolicy = { ...policy, simHeads: EVIDENCE_SIM_HEADS_FLOOR, patterns: policy.patterns && {
+    ...policy.patterns,
+    bun_test: /^bun +test +(?<paths>.+)$/u,
+    sim_run: /^sim +run +(?<ref>[A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9][A-Za-z0-9_-]*)(?<tail>(?: +\S+)*)$/u,
+    sim_elan: /^sim +elan +(?<agent>[A-Za-z0-9][A-Za-z0-9_-]*)(?<tail>(?: +\S+)*)$/u,
+  } };
+  const parsed = parseEvidenceRunCommand(command, canonicalPolicy);
   if ('refused' in parsed || parsed.argv.length !== argv.length || parsed.argv.some((arg, i) => arg !== argv[i])) throw new Error(`evidence receipt: argv is not the allow-listed form: ${command}`);
   const plan = evidenceRunPlan(deps.cwd, parsed.argv, deps.packageFs);
   if ('refused' in plan) throw new Error(`evidence receipt: ${plan.refused}: ${command}`);

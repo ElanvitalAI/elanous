@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INCIDENT-REAL-OWNER-BY-KIND-REST-OWNER-MAP": {
+      "expect": "green",
+      "reason": "Partial evidence: operations owner mapping, OP exclusion, and existing flood ownership.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

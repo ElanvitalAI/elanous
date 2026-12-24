@@ -1,0 +1,55 @@
+# SPOT-READY@1 (SPOT-DIFFERENT-STILL-WORKS). Is this machine able to do real work, and which? A graph that takes a machine into service includes this unit:
+#   { node_id: ready, kind: subgraph, recipe: none, call: spot-ready@1, max_visits: 1, budget: { inner_steps: 40 },
+#     contract: { inputs: [host, kind, roles, laters], tools: machine, outputs: [result, evidence] },
+#     input: { host: '$pick.result.host', kind: '$pick.result.kind', roles: '$pick.result.roles', laters: '$pick.result.laters' } }
+#
+# IN   host     the machine
+#      kind     spot · fixed · pod · place (the free place of handover@1)
+#      roles    what it was taken for, for example [gate, test, hand]
+#      laters   how often it left by `later` before
+# OUT  result   { roles, gaveUp: [{ step, code, why }], repaired: [{ step, code }], seconds: { step: s }, why }
+#      ready    every role it was taken for
+#      limited  the roles whose steps passed; the others stay away and say why
+#      later    nothing is wrong with the machine that we know of: a ledger was busy or its measurement did not arrive. Do not end it, ask again.
+#      lost     no role is left, or the cloud took it. The caller ends it.
+#
+#   detect → source → versions → logins → check (one real test) → think (one real answer) → commit (HQ takes one real commit) → store → register → close
+# A step that stops is put right and asked again, that step alone (`repairs` times). Stopped again, it costs the roles in its `needs` and the
+# walk goes on; the machine is thrown away only when none is left. What differs between kinds of machine is behind the ports (src/kit/spot-ready/index.ts).
+# Sim: eln sim run ops/SPOT-DIFFERENT-STILL-WORKS.
+graph_id: spot-ready
+version: 1
+entry_node: detect
+terminal_nodes: [ready, limited, later, lost]
+unit:
+  inputs: [host, kind, roles, laters]
+  outputs: [result, evidence]
+  exits: [ready, limited, later, lost]
+nodes:
+  - { node_id: detect, kind: agent, recipe: 'handler:spot-ready-detect', max_visits: 3, input: { needs: [gate, test, hand], repairs: 1 }, contract: { inputs: [host, kind, roles, laters], tools: machine, outputs: [outcome, result, evidence] } }
+  - { node_id: source, kind: agent, recipe: 'handler:spot-ready-source', max_visits: 3, input: { needs: [gate, test, hand], repairs: 1 }, contract: { inputs: [host, kind, roles, laters], tools: machine, outputs: [outcome, result, evidence] } }
+  - { node_id: versions, kind: agent, recipe: 'handler:spot-ready-versions', max_visits: 3, input: { needs: [gate, test, hand], repairs: 1 }, contract: { inputs: [host, kind, roles, laters], tools: machine, outputs: [outcome, result, evidence] } }
+  - { node_id: logins, kind: agent, recipe: 'handler:spot-ready-logins', max_visits: 3, input: { needs: [gate, test, hand], repairs: 1 }, contract: { inputs: [host, kind, roles, laters], tools: machine, outputs: [outcome, result, evidence] } }
+  - { node_id: check, kind: agent, recipe: 'handler:spot-ready-check', max_visits: 3, input: { needs: [gate, test], repairs: 1 }, contract: { inputs: [host, kind, roles, laters], tools: machine, outputs: [outcome, result, evidence] } }
+  - { node_id: think, kind: agent, recipe: 'handler:spot-ready-think', max_visits: 3, input: { needs: [hand], repairs: 1 }, contract: { inputs: [host, kind, roles, laters], tools: machine, outputs: [outcome, result, evidence] } }
+  - { node_id: commit, kind: agent, recipe: 'handler:spot-ready-commit', max_visits: 3, input: { needs: [hand], repairs: 1 }, contract: { inputs: [host, kind, roles, laters], tools: machine, outputs: [outcome, result, evidence] } }
+  - { node_id: store, kind: agent, recipe: 'handler:spot-ready-store', max_visits: 3, input: { needs: [gate, test, hand], repairs: 1 }, contract: { inputs: [host, kind, roles, laters], tools: machine, outputs: [outcome, result, evidence] } }
+  - { node_id: register, kind: agent, recipe: 'handler:spot-ready-register', max_visits: 3, input: { needs: [gate, test, hand], repairs: 1 }, contract: { inputs: [host, kind, roles, laters], tools: machine, outputs: [outcome, result, evidence] } }
+  - { node_id: repair, kind: agent, recipe: 'handler:spot-ready-repair', max_visits: 9, contract: { inputs: [host, kind, roles, laters], tools: machine, outputs: [outcome, result, evidence] } }
+  - { node_id: close, kind: agent, recipe: 'handler:spot-ready-close', max_visits: 1, input: { laters_max: 5 }, contract: { inputs: [host, kind, roles, laters], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: ready, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: limited, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: later, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: lost, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: detect, on: outcome, map: { ok: source, fewer: source, repair: repair, end: close } }
+  - { from: source, on: outcome, map: { ok: versions, fewer: versions, repair: repair, end: close } }
+  - { from: versions, on: outcome, map: { ok: logins, fewer: logins, repair: repair, end: close } }
+  - { from: logins, on: outcome, map: { ok: check, fewer: check, repair: repair, end: close } }
+  - { from: check, on: outcome, map: { ok: think, fewer: think, repair: repair, end: close } }
+  - { from: think, on: outcome, map: { ok: commit, fewer: commit, repair: repair, end: close } }
+  - { from: commit, on: outcome, map: { ok: store, fewer: store, repair: repair, end: close } }
+  - { from: store, on: outcome, map: { ok: register, fewer: register, repair: repair, end: close } }
+  - { from: register, on: outcome, map: { ok: close, repair: repair, end: close } }
+  - { from: repair, on: outcome, map: { detect: detect, source: source, versions: versions, logins: logins, check: check, think: think, commit: commit, store: store, register: register } }
+  - { from: close, on: outcome, map: { ready: ready, limited: limited, later: later, lost: lost } }

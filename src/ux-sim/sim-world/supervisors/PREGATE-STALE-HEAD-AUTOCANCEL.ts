@@ -8,7 +8,7 @@ import { capsuleRepoContext } from '../../../loop-agent/v3/scale-dispatch.js';
 import { cancel, cancelStaleHeadJobs, dispatchOnce, fileDeskStore, finish, parseJobKinds, submit, type DeskStore, type JobKinds, type PrHeadFacts } from '../../../kit/gate-desk/index.js';
 import { liveDeskStore, liveSubmitAsk } from '../../../kit/gate-desk/live.js';
 import { liveGhGovernorPolicy } from '../../../kit/gh-governor/index.js';
-import { snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
+import { readOpenPrSnapshot, readOpenPrSnapshotFile, snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import type { SimWorldScenario } from '../types.js';
 const repo = resolve(import.meta.dir, '../../../..');
 const MIN = 60_000; // 출처: scene unit · one minute in ms
@@ -100,6 +100,16 @@ export async function staleHeadScene(dir: string, opts: { repairOn?: boolean } =
   };
   const doorAsk = (s: DeskStore, root: string, pr: number, head: string, at: number, find: (pr: number, h: string) => { dir: string; mtimeMs: number; localRaw: boolean } | null = () => null) =>
     liveSubmitAsk(s, kinds, root, { kind: 'pregate-light', by: 'COS', params: { pr: String(pr), head } }, at, { find, target, kill: () => {} });
+  // 12-24: the reader asks GitHub for the list, then reads the files of all pull requests for minutes. A push and a new PR in those minutes are not in it.
+  const s5d = fresh(), slow = mkdtempSync(join(dir, `door-${n++}-`)), policy = liveGhGovernorPolicy()!, kOldPush = ask(s5d, PR, A, T0); let clock = READ_AT, kPush = '', kOpened = '';
+  readOpenPrSnapshot(target, { stateRoot: slow, now: () => clock, policy, sleep: () => {}, git: () => ({ status: 1, stdout: '', stderr: 'no local copy' }), run: (args) => {
+    const reply = (value: unknown) => ({ ok: true, exitCode: 0, stdout: JSON.stringify(value), stderr: '' });
+    if (args[0] === 'pr') return reply([{ number: PR, title: 'x', body: '', headRefOid: C, headRefName: 'b', baseRefName: 'main', isDraft: false }]);
+    clock += MIN; kPush ||= ask(s5d, PR, D, clock); kOpened ||= ask(s5d, PR_MERGED, M, clock); clock += 2 * MIN;
+    return reply({ data: { repository: { [`p${PR}`]: { headRefOid: C, changedFiles: 1, files: { nodes: [{ path: 'src/a.ts' }], pageInfo: { hasNextPage: false } } } } } });
+  } });
+  const pushed = doorAsk(s5d, slow, PR, D, clock + 1000), opened = doorAsk(s5d, slow, PR_MERGED, M, clock + 2000);
+  expectEq('C5 asked while the list was being read → kept · asked before → ended', [readOpenPrSnapshotFile(slow, target)?.prs.length, status(s5d, kPush), status(s5d, kOpened), status(s5d, kOldPush), pushed.staleCancelled.length + opened.staleCancelled.length], [1, 'queued', 'queued', 'cancelled', 1]);
   // the shipped `eln job submit` command (cli.ts) over an isolated instance root and the live snapshot reader
   const cli = await cliDoorCase(dir);
   if (cli.fail) fails.push(cli.fail);

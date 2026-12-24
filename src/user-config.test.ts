@@ -1,7 +1,7 @@
 import { syncTestConfig } from './cli/config-test-sync.js';
 import { afterAll, afterEach, beforeAll, beforeEach, setDefaultTimeout, describe, expect, test } from 'bun:test';
 import { lookupLlmTierSpec } from './model-tier/llm-tier-map.js';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -164,6 +164,13 @@ function setProcessEnv(vars: Record<string, string | undefined>): void {
 }
 
 function resolveAutoRoleTier(defaultProvider: 'anthropic' | 'grok'): { model: string; source: string } {
+  const home = mkdtempSync(join(root, 'auto-tier-'));
+  if (defaultProvider === 'grok') {
+    mkdirSync(join(home, '.grok'), { recursive: true });
+    writeFileSync(join(home, '.grok', 'auth.json'), JSON.stringify({
+      'https://auth.x.ai::test': { key: 'synthetic-subscription-token', expires_at: '2099-01-01T00:00:00Z' },
+    }));
+  }
   const script = `
     import { buildUserConfig, resolveRoleModel } from ${JSON.stringify(new URL('./user-config.js', import.meta.url).href)};
     const config = buildUserConfig(${JSON.stringify(configPath)});
@@ -173,16 +180,15 @@ function resolveAutoRoleTier(defaultProvider: 'anthropic' | 'grok'): { model: st
   const child = Bun.spawnSync({
     cmd: [process.execPath, '-e', script],
     env: {
-      ...process.env,
-      // ⛔ 기계의 실제 로그인(codex 구독 등)을 읽지 않게 막는다 — 09-24 결정(auto = codex 우선) 뒤로
-      //   이 자식은 «이 기계에 codex 로그인이 있나»에 따라 답이 갈렸다(시험이 지키는 것은 그게 아니다).
-      HOME: root,
-      XDG_CONFIG_HOME: join(root, 'xdg'),
-      CODEX_HOME: join(root, 'codex'),
+      // The child must not inherit host credentials, relay settings or account state.
+      PATH: process.env.PATH,
+      HOME: home,
+      USERPROFILE: home,
+      XDG_CONFIG_HOME: join(home, 'xdg'),
+      CODEX_HOME: join(home, 'codex'),
+      ELANOUS_STATE_DIR: join(home, 'state'),
       DEFAULT_LLM_PROVIDER: defaultProvider,
       ANTHROPIC_API_KEY: defaultProvider === 'anthropic' ? 'test-anthropic-key' : '',
-      XAI_API_KEY: defaultProvider === 'grok' ? 'test-grok-key' : '',
-      GROK_API_KEY: '',
     },
     stdout: 'pipe',
     stderr: 'pipe',
@@ -542,6 +548,7 @@ describe('role model tiers', () => {
 
     expect(resolveAutoRoleTier('anthropic')).toEqual({ model: 'claude-opus-5-5', source: 'tier' });
     expect(resolveAutoRoleTier('grok')).toEqual({ model: 'grok-4.7', source: 'tier' });
+    expect(resolveAutoRoleTier('anthropic')).toEqual({ model: 'claude-opus-5-5', source: 'tier' });
   }, 30_000);
 
   test('a direct role model remains more specific than a configured tier', () => {

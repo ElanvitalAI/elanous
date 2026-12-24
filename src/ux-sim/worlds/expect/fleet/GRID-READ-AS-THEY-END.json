@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-READ-AS-THEY-END": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "HQ answers each finished piece without waiting for the chunk."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-52316-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-52316-REST-REMAINING",
+      "reason": "The actual council graph records the launcher cause and FLEET-LEAD; a productive launcher retains the original stage lever."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FLOW-COUNCIL-GATHER-FINISHES-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/flow-council-gather-finishes-rest-remaining.ts

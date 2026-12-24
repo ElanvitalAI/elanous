@@ -27,11 +27,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       [213, { branch: 'fleet/m', draft: true }], [214, { branch: 'fleet/n', draft: true }], [215, { branch: 'fleet/o', draft: true }], [216, { branch: 'fleet/p', draft: true }],
       [217, { branch: 'OP/q', draft: true, body: 'What changed.\n\nWritten on 12-23 by a fleet subagent on one brain from goal Q.' }], [218, { branch: 'OP/r', draft: true, body: 'Written on 12-23 by a fleet subagent on one brain from goal R.' }]]);
     let moved = head;
-    const readied: number[] = [], reviews: [number, string][] = []; let down = true;
+    const readied: number[] = [], reviews: [number, string][] = []; let down = true; const asked: number[] = [];
     const ports = {
       proposalSnapshot: () => [...prs].map(([number, p]) => ({ number, state: 'OPEN', title: 'work', headRefName: p.branch, baseRefName: p.base ?? 'main', headRefOid: head, isDraft: p.draft, isCrossRepository: false,
         createdAt: p.at ?? today, changedFiles: p.files ?? 3, body: p.body ?? 'What changed.' })),
-      prView: (n: number) => { const p = prs.get(n)!; return n === 210 && down ? null : { state: 'OPEN', isDraft: p.draft, head: n === 215 ? moved : head, branch: p.branch, base: n === 214 ? 'OP/other' : 'main', title: 'work', body: p.body ?? 'What changed.', labels: [], changedFiles: n === 216 && down ? undefined : p.files ?? 3 }; },
+      prView: (n: number) => { asked.push(n); const p = prs.get(n)!; return n === 210 && down ? null : { state: 'OPEN', isDraft: p.draft, head: n === 215 ? moved : head, branch: p.branch, base: n === 214 ? 'OP/other' : 'main', title: 'work', body: p.body ?? 'What changed.', labels: [], changedFiles: n === 216 && down ? undefined : p.files ?? 3 }; },
       held: (n: number) => n === 203 || n === 218 ? 'land hold: wait for a person' : null,
       deltaReview: (n: number, at: string) => { if (n === 207 && down) return false; reviews.push([n, at]); if (n === 215) moved = 'c'.repeat(40); return true; },
       prReady: (n: number) => { if (n === 213 && down) return false; prs.get(n)!.draft = false; readied.push(n); return true; },
@@ -43,6 +43,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await nodeHarvest(d);
     assert.deepEqual(queued(), [201, 202, 217]);
     assert.deepEqual(readied, [201, 217]);
+    // the list and the hold file already say that these three stay as they are: GitHub is not asked about them
+    assert.deepEqual(asked.filter(n => [203, 204, 218].includes(n)), []);
     assert.deepEqual(reviews, [[201, head], [202, head], [213, head], [215, head], [217, head]]);
     const all = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { kind: string; pr: number; skip?: string; waitedMin?: number }).filter(e => e.kind === 'fleet-pr-registered');
     assert.equal(all.find(e => e.pr === 217)?.waitedMin, 10);

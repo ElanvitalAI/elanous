@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: GREEN-LANDED-RECEIPTS-RIDE-TOGETHER-SERIAL
+    module: src/ux-sim/sim-world/judge/GREEN-LANDED-RECEIPTS-RIDE-TOGETHER-SERIAL.ts

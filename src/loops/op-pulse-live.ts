@@ -127,7 +127,10 @@ export function liveFirstTurn(l: BurstLaunch): boolean | undefined {
   try {
     const { pullLedgerPath } = require('../steward/space/sources.js') as typeof import('../steward/space/sources.js');
     const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
-    return firstTurnIn(readTail(pullLedgerPath(effectiveInstanceRoot())), l);
+    const { datedLedgerFiles } = require('../kit/audit-ledger/dated.js') as typeof import('../kit/audit-ledger/dated.js');
+    const files = datedLedgerFiles(pullLedgerPath(effectiveInstanceRoot()));
+    if (!files.length) return undefined;
+    return files.some(file => firstTurnIn(readTail(file), l));
   } catch { return undefined; }
 }
 

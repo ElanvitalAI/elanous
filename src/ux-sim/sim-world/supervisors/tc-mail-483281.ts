@@ -1,0 +1,108 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { liveSelfBreachTick, selfBreachLogPath, type SelfRow } from '../../../kit/elan-organ/self-breach-act.js';
+import { trainSelfLevers, liveOrderPinPorts } from '../../../kit/elan-organ/self-levers-train.js';
+import { liveLandRepairPorts } from '../../../kit/elan-organ/rx-levers-bodies.js';
+import { readRuntimePins, withRuntimePins } from '../../../kit/lane-pins/index.js';
+import { pinOrder } from '../../../land-graph/lane-order.js';
+import { tickLand } from '../../../land-graph/land-graph.js';
+import { landWorld, pr } from './delegates.js';
+import { agentLandDeps } from '../../../loop-agent/v3/land-graph-kind.js';
+import { mainLands } from '../../../kit/stage-capacity/output.js';
+import { foldStageTable, type StageReadings } from '../../../kit/stage-capacity/index.js';
+import { loadStageCapacity, stageFlowRead, writeTable } from '../../../kit/stage-capacity/live.js';
+import { standingTargets, liveActive } from '../../../kit/op-phase/live.js';
+import { intakeOrganMail } from '../../../kit/elan-organ/coordinator-mail.js';
+import { convenerOf, loadOrgans } from '../../../kit/elan-organ/spec.js';
+import type { SimWorldScenario } from '../types.js';
+
+const at = new Date('2026-12-18T06:40:00Z');
+const file = 'src/example/shared.ts';
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'TC-MAIL-483281', title: 'A land-stage refusal leads to an authorized order pin',
+  async run(ctx) {
+    const root = ctx.universeRoot;
+    const organ = loadOrgans().find(x => x.spec?.id === 'tc')?.spec;
+    if (!organ) return { ok: false, reason: 'TC organ missing', diff: 'TC organ missing' };
+    const body = '[AUD · owner-card] train-manager (L0 TC) — Area breach: land_per_hour · Repeated action without effect · KPI breach 6h40m · actions 6 · unanswered mail 1072 · lever land-repair-lane failed ×4 · check action authority and rejection reasons';
+    const mail = { id: 483281, from: 'AUD', kind: 'request', body };
+    let acked = false; const filed: Array<{ cell: string; body: string }> = [];
+    const mailPort = { unread: () => acked ? [] : [mail], reply: () => {}, ack: () => { acked = true; }, fileGoal: (cell: string, _title: string, _owner: string, _mail: number, original: string) => { filed.push({ cell, body: original }); return cell; } };
+    intakeOrganMail(organ, convenerOf(organ).agent!, root, at, mailPort);
+    intakeOrganMail(organ, convenerOf(organ).agent!, root, at, mailPort);
+    if (!acked || filed.length !== 1 || filed[0]?.cell !== 'TC-MAIL-483281' || filed[0]?.body !== body) return { ok: false, reason: 'synthetic mail was not filed exactly once', diff: JSON.stringify({ acked, filed }) };
+    const ledger = [-40, -20].map(m => ({ at: new Date(at.getTime() + m * 60000).toISOString(), pr: 101, head: 'h101', event: 'landing' }));
+    const prs = Array.from({ length: 60 }, (_, i) => 101 + i).map(number => ({ number, head: `h${number}`, base: 'main', draft: false, state: 'OPEN', title: `PR ${number}`, files: [file] })) as never;
+    const order = { ...liveOrderPinPorts(root), ledger: () => ledger as never, prs: () => prs, pack: () => new Set<string>(), limits: () => ({ activeMax: 4, ttlMin: 90 }) };
+    const repair = { ...liveLandRepairPorts(root), ledger: () => [], train: () => [], repairRows: () => [], excluded: () => new Map(), wake: () => [] };
+    const levers = trainSelfLevers(order, repair);
+    const log = selfBreachLogPath(root, 'TRAIN-MANAGER');
+    mkdirSync(join(root, 'elan/self-breach'), { recursive: true });
+    // Four illustrative refusals across 6h40m. The counts came from the alert; these reasons are synthetic.
+    const old: SelfRow[] = [400, 300, 200, 100].map(m => ({ at: new Date(at.getTime() - m * 60000).toISOString(), actor: 'TRAIN-MANAGER', kpi: 'train_throughput', result: 'failed', lever: 'land-repair-lane', value: 4, target: 30, why: 'nothing for the repair lane — churn heads in the hour: excluded 0 · held 0 · already taken 0 · refusals in the hour: none (the jam is not the lane\'s)', input: '30|' }));
+    writeFileSync(log, old.map(x => JSON.stringify(x)).join('\n') + '\n');
+    // The standing 50/h policy is a documented bound for this isolated world; the original mail and its
+    // phase ledger are unavailable, so this is not asserted to be the historical target.
+    const standing = standingTargets();
+    const active = liveActive(root, at.getTime(), { write: false }).active.targets;
+    if (standing.landsPerHour !== 50 || active.landsPerHour !== 50) return { ok: false, reason: 'isolated target mismatch', diff: JSON.stringify({ standing, active }) };
+    const template: StageReadings = { claimable: 1000, handsWorking: 1000, handsLive: 1000, idleWithWork: 0, submitsPerHour: 1000,
+      pregateGreensPerHour: 1000, pregateRedsPerHour: 0, pregateWaiting: 0, pregateOldestMin: 0, pregateRoom: 1000,
+      reviewRequestsPerHour: 1000, reviewResultsPerHour: 1000, reviewWaiting: 0, reviewOldestMin: 0, trainTakenPerHour: 1000, trainQueue: 100, landsPerHour: 4,
+      flow: { pregate: { running: 0 }, judge: { throughput: 1000, queue: 0 }, 'rail-install': { throughput: 1000, queue: 0 } },
+      window: { taken: 100, landed: 100, reviewResults: 100, reviewPassed: 100, pregateDone: 100, pregateGreen: 100, submits: 100, handsWorkingMean: 1000 }, reviewers: [] };
+    const capacity = loadStageCapacity(undefined, undefined, root);
+    const before = foldStageTable(template, active.landsPerHour, capacity, at.getTime());
+    writeTable(root, before);
+    const first = liveSelfBreachTick(root, 'train-manager', at, () => levers);
+    const pins = readRuntimePins(root, at.getTime());
+    const policy = withRuntimePins(null, pins);
+    const ordered = pinOrder(policy)?.(prs, ledger as never, at.getTime()).map(p => p.number);
+    // The actual single-PR landing graph consumes that policy. Only its GitHub / receipt / merge ports are faked.
+    const graph = landWorld(join(root, 'single-land'), [pr(101, [file]), pr(102, [file])], pinOrder(policy) ?? undefined);
+    graph.deps.now = () => at;
+    graph.deps.slots = 1;
+    const single = await tickLand(graph.deps);
+    if (graph.landed[0] !== 102 || single.landed[0] !== 102) return { ok: false, reason: 'real land graph did not apply the pin', diff: JSON.stringify({ single, landed: graph.landed }) };
+    // Counterfactual worlds use the same single-PR landing graph, clock, ready queue, and outside
+    // merge service. The only difference is the production pin. A congested head occupies a slot
+    // for two minutes and refuses; each ordinary merge takes one minute.
+    const nextAt = new Date(at.getTime() + 59 * 60000);
+    const simulate = async (name: string, pinned: boolean) => {
+      const candidates = [pr(101, [file]), ...Array.from({ length: 59 }, (_, i) => pr(102 + i, [file]))];
+      const outside = landWorld(join(root, name), candidates, undefined);
+      let nowMs = at.getTime();
+      const events: Array<{ sha: string; pr: number; at: number }> = [];
+      const attempts: number[] = [];
+      const baseLand = outside.deps.land;
+      const deps = agentLandDeps({ ...outside.deps, slots: 1, now: () => new Date(nowMs),
+        land: async (p, receipt, why, opts) => {
+          attempts.push(p.number);
+          if (p.number === 101) { nowMs += 120000; return { rc: 99, text: 'synthetic congested slot' }; }
+          nowMs += 60000;
+          const answer = await baseLand(p, receipt, why, opts);
+          if (answer.rc === 0) events.push({ sha: p.number.toString(16).padStart(40, '0'), pr: p.number, at: nowMs });
+          return answer;
+        } }, 'live', 'TRAIN-MANAGER', () => {}, pinned ? policy : null);
+      for (let n = 0; n < 60 && nowMs < nextAt.getTime(); n++) {
+        const result = await tickLand(deps);
+        if (result.error || result.locked) throw new Error(`landing tick failed: ${result.error ?? 'locked'}`);
+        if (nowMs === at.getTime() && n === 0) throw new Error('landing tick made no attempt');
+      }
+      const measured = mainLands({ pulls: () => [], git: () => null, commits: (from, until) => events.filter(e => e.at >= from && e.at <= until) }, nextAt.getTime() - 3600000, nextAt.getTime(), 1000, new Map());
+      return { measured, attempts, events };
+    };
+    const withoutPin = await simulate('without-pin', false);
+    const withPin = await simulate('with-pin', true);
+    const after = foldStageTable({ ...template, landsPerHour: withPin.measured, systemLandsPerHour: withPin.measured }, active.landsPerHour, capacity, nextAt.getTime());
+    writeTable(root, after);
+    const flowAfter = stageFlowRead(root, 'TRAIN-MANAGER', 'train_throughput', nextAt);
+    const second = liveSelfBreachTick(root, 'train-manager', nextAt, () => levers);
+    const rows = readFileSync(log, 'utf8').trim().split('\n').map(x => JSON.parse(x) as SelfRow);
+    ctx.recorder.event('train.land-recovery', { before: before.verdict, first, pins, ordered, single: single.landed, withoutPin, withPin, flowAfter, after: after.stages.find(s => s.id === 'land'), second });
+    const land = after.stages.find(s => s.id === 'land');
+    if (before.verdict.front !== 'land' || before.stages.find(s => s.id === 'land')?.value !== 4 || first.why || first.result?.failed[0]?.lever !== 'land-repair-lane' || !first.result.failed[0].why.startsWith('nothing for the repair lane') || first.result.pulled[0]?.lever !== 'land-order-pin' || ordered?.length !== 60 || ordered?.[0] !== 102 || ordered?.at(-1) !== 101 || withoutPin.measured !== 0 || withPin.measured !== 59 || land?.value !== 59 || land.target !== 50 || land.below !== false || second.why || second.result?.verified[0]?.ok !== true || rows.filter(x => x.result === 'failed' && x.lever === 'land-repair-lane').length !== 5 || rows.filter(x => x.result === 'pulled' && x.lever === 'land-order-pin').length !== 1)
+      return { ok: false, reason: 'land recovery failed', diff: JSON.stringify({ first, ordered, land, second, without: withoutPin.measured, with: withPin.measured, attempts: withPin.attempts }) };
+    return { ok: true };
+  },
+}];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/REVIEW-MAIL-ON-SUBSCRIPTION": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "REVIEW-MAIL-ON-SUBSCRIPTION: agentVoiceLlm logs one loop-voice turn line per turn (site, grade, steps trail, ms) so eln logs --category loop-voice --grep <site> shows skip, fail, and ok."
+    }
+  }
+}

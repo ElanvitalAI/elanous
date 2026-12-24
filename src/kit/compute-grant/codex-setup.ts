@@ -91,7 +91,7 @@ const sectionLines = (s: Pick<ClassLlmSetup, 'providerId' | 'apiBase' | 'envKey'
 ];
 const hasLine = (text: string, marker: string) => text.split('\n').some((l) => l.trimEnd() === marker);
 /** A line the setup writes inside its section (fallback when no recorded section lines are available). */
-const OUR_SECTION_LINE = /^(?:\[model_providers\.[^\]]+\]|name = "Class credit \(via Elanous\)"|(?:base_url|env_key|wire_api) = ".*")$/;
+const OUR_SECTION_LINE = /^(?:\[model_providers\.[^\]]+\]|name = "Class credit \(via Elanous\)")$/;
 /** Someone's own key inside our provider table: it cannot stay live once the table is gone, so it stays as a comment. */
 const KEPT_TAG = '# kept from the class code section # ';
 
@@ -252,7 +252,7 @@ function fillAndSwap(tmp: string, path: string, text: string): void {
   }
 }
 
-interface ClassState { v: 1; /** the code (grant) whose benefit this setup is — only it may undo it */ owner?: string; config: { original: 'absent' | 'unknown' | string; written: string; /** the two top lines we wrote */ lines?: string[]; /** the section lines we wrote */ section?: string[] } | null; env: { original: 'absent' | 'unknown' | { len: number; sha: string }; written: string; /** the key's name */ name?: string } | null }
+interface ClassState { v: 1; /** the code (grant) whose benefit this setup is — only it may undo it */ owner?: string; config: { original: 'absent' | 'unknown' | string; written: string; /** the two top lines we wrote */ lines?: string[]; /** the section lines we wrote */ section?: string[] } | null; env: { original: 'absent' | 'unknown' | { len: number; sha: string }; written: string; /** the key's name */ name?: string; lineHash?: string; blankHash?: string } | null }
 function readClassState(path: string): ClassState | null {
   try { const s = JSON.parse(readFileSync(path, 'utf8')) as ClassState; return s?.v === 1 ? s : null; } catch { return null; }
 }
@@ -313,7 +313,7 @@ async function applyInTurn(s: ClassLlmSetup, deps: CodexSetupDeps, owner?: strin
     envOurs ? (prior?.env && sha(envExisting!) === prior.env.written ? prior.env.original : 'unknown') : envExisting === null ? 'absent' : { len: envExisting.length, sha: sha(envExisting) };
   // the key block goes at the very end (after a newline we add only when the file lacks one) — undo cuts back to the original length
   let envBase = envExisting ?? '';
-  try { if (envOurs) envBase = envWithoutClass(envBase, s.envKey); }
+  try { if (envOurs) envBase = envWithoutClass(envBase, prior?.env ?? null); }
   catch { return fail(`the class key section in ${envPath} is damaged — remove the lines between and including its two markers and try again`); }
   // Codex sets every .env line in order (the last one wins): a line of the person's own with the same name would fight ours
   const nameRe = new RegExp(`^\\s*(?:export\\s+)?${s.envKey.replace(/[^A-Z0-9_]/gi, '')}\\s*=`, 'm');
@@ -326,7 +326,7 @@ async function applyInTurn(s: ClassLlmSetup, deps: CodexSetupDeps, owner?: strin
   } catch (e) { return fail(`could not write ${s.envKey} to ${envPath}: ${String((e as Error)?.message ?? e).replaceAll(s.key, '[key]')}`); }
   try {
     writeAtomic(path, nextConfig);
-    writeAtomic(statePath, `${JSON.stringify({ v: 1, ...(owner ? { owner } : {}), config: { original: configOriginal, written: sha(nextConfig), lines: classLines(s), section: sectionLines(s) }, env: { original: envOriginal, written: sha(nextEnv), name: s.envKey } } satisfies ClassState)}\n`);
+    writeAtomic(statePath, `${JSON.stringify({ v: 1, ...(owner ? { owner } : {}), config: { original: configOriginal, written: sha(nextConfig), lines: classLines(s), section: sectionLines(s) }, env: { original: envOriginal, written: sha(nextEnv), name: s.envKey, lineHash: sha(`${s.envKey}=${s.key}`), blankHash: sha(`${s.envKey}=${' '.repeat(Buffer.byteLength(s.key))}`) } } satisfies ClassState)}\n`);
   } catch (e) {
     // put back exactly what was there before this call (an earlier code's setup included) — not an undo by owner, which
     // would refuse while the state file still names the earlier code (Terra #44400 r2)
@@ -434,28 +434,34 @@ export function eraseClassKey(deps: CodexSetupDeps, owner?: string, envKey?: str
   if (owner && state?.owner && state.owner !== owner) return;
   const envPath = codexEnvPath(deps.home, deps.env);
   const env = readOrNull(envPath);
-  if (env !== null && hasLine(env, ENV_START)) eraseKeyValue(envPath, env, state?.env?.name ?? envKey);
+  if (env !== null && hasLine(env, ENV_START)) eraseKeyValue(envPath, env, state?.env ?? null);
 }
 
 /** Blank the value where it lies: same length, same file (its ACL stays), no temp file and no child process. */
-function eraseKeyValue(envPath: string, env: string, name?: string): void {
-  if (Buffer.byteLength(env) !== statSync(envPath).size) return; // not plain UTF-8: offsets would lie — the rewrite below removes it
+type EnvRecord = NonNullable<ClassState['env']> | null;
+/** Only a byte-identical recorded line is ours. Older state can prove an entirely untouched file. */
+function managedEnvIndex(env: string, record: EnvRecord): number {
   const lines = env.split(/(?<=\n)/);
   const start = lines.findIndex((line) => line.trimEnd() === ENV_START);
-  const end = lines.findIndex((line, index) => index > start && line.trimEnd() === ENV_END);
-  if (start < 0 || (end < 0 && !name)) return; // a damaged end marker: the key line is still found by its name
-  let at = Buffer.byteLength(lines.slice(0, start + 1).join(''));
+  if (start < 0 || !record?.name) return -1;
+  const index = start + 1;
+  const line = lines[index];
+  if (!line || !isKeyLine(line, record.name)) return -1;
+  const hash = sha(line.replace(/\r?\n$/, ''));
+  return hash === record.lineHash || hash === record.blankHash || sha(env) === record.written ? index : -1;
+}
+
+function eraseKeyValue(envPath: string, env: string, record: EnvRecord): void {
+  if (Buffer.byteLength(env) !== statSync(envPath).size) return;
+  const lines = env.split(/(?<=\n)/);
+  const index = managedEnvIndex(env, record);
+  if (index < 0) return;
+  const line = lines[index]!;
+  const from = line.indexOf('=') + 1;
+  const value = Buffer.byteLength(line.slice(from).replace(/\r?\n$/, ''));
+  const at = Buffer.byteLength(lines.slice(0, index).join('') + line.slice(0, from));
   const file = openSync(envPath, 'r+');
-  try {
-    for (const [i, line] of lines.slice(start + 1, end < 0 ? undefined : end).entries()) {
-      if (name ? isKeyLine(line, name) : i === 0 && line.includes('=')) {
-        const from = line.indexOf('=') + 1;
-        const value = Buffer.byteLength(line.slice(from).replace(/\r?\n$/, ''));
-        writeSync(file, Buffer.alloc(value, ' '), 0, value, at + Buffer.byteLength(line.slice(0, from)));
-      }
-      at += Buffer.byteLength(line);
-    }
-  } finally { closeSync(file); }
+  try { writeSync(file, Buffer.alloc(value, ' '), 0, value, at); } finally { closeSync(file); }
 }
 
 /** Is everything after `base` only what the setup added (its two markers around the one key line)? */
@@ -473,7 +479,8 @@ function clearManagedEnv(envPath: string, state: ClassState | null, deps: CodexS
     return;
   }
   const name = state?.env?.name ?? envKey;
-  eraseKeyValue(envPath, env, name);
+  const next = envWithoutClass(env, state?.env ?? null);
+  eraseKeyValue(envPath, env, state?.env ?? null);
   // Nothing was written after our block → cut it off where it starts. No rewrite, so no icacls on Windows.
   const o = state?.env?.original;
   if (o === 'absent' && onlyOurBlock(env, name)) return rmSync(envPath, { force: true });
@@ -483,7 +490,6 @@ function clearManagedEnv(envPath: string, state: ClassState | null, deps: CodexS
     try { ftruncateSync(file, Buffer.byteLength(env.slice(0, o.len))); } finally { closeSync(file); }
     return;
   }
-  const next = envWithoutClass(env, name);
   if (!next) rmSync(envPath, { force: true });
   // Taking the key out must not depend on a Windows access tool: when one hung, the key stayed in the file (12-22). The text left has no
   // class key, and the file goes back to the access of its folder, as before the setup.
@@ -492,14 +498,14 @@ function clearManagedEnv(envPath: string, state: ClassState | null, deps: CodexS
 
 const isKeyLine = (line: string, name: string) => line.trimStart().replace(/^export\s+/, '').split('=')[0]!.trimEnd() === name && line.includes('=');
 /** The .env text without our markers and key. Lines someone wrote between the markers stay, whitespace and CRLF as they were. */
-function envWithoutClass(env: string, name?: string): string {
+function envWithoutClass(env: string, record: EnvRecord): string {
   const lines = env.split(/(?<=\n)/);
   const start = lines.findIndex((line) => line.trimEnd() === ENV_START);
   const end = lines.findIndex((line, index) => index > start && (line.trimEnd() === ENV_END || line.trimEnd() === ENV_START));
   if (start < 0 || end < 0 || lines[end]!.trimEnd() !== ENV_END) throw new Error('Incomplete class key section');
   const body = lines.slice(start + 1, end);
-  // without a recorded name the key is the line the setup put right under its marker
-  const kept = body.filter((line, i) => (name ? !isKeyLine(line, name) : i !== 0));
+  if (managedEnvIndex(env, record) !== start + 1) throw new Error('Class key line changed or unrecorded');
+  const kept = body.slice(1);
   lines.splice(start, end - start + 1, ...kept);
   return lines.join('');
 }

@@ -12,7 +12,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, statSync, writeFileSync, type Stats } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse as parseYaml } from 'yaml';
+import { graphDocument } from '../graph-v2/graph-document.js';
 import { runGraph, validateUnitCalls, type GraphRunOptions, type GraphRunState } from '../graph-runner/runner.js';
 import type { InProcessHandler } from '../graph-runner/in-process-registry.js';
 import type { GraphWizardDeps } from '../graph-wizard/generate.js';
@@ -245,7 +245,7 @@ export function inspectWorkCompositionFile(
   if (!parsed.template || parsed.errors.length) {
     let version: number | null = null;
     try {
-      const raw: unknown = parseYaml(source);
+      const raw: unknown = graphDocument(source, path);
       if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
         const candidate = (raw as Record<string, unknown>).version;
         if (typeof candidate === 'number' && Number.isInteger(candidate)) version = candidate;
@@ -254,7 +254,7 @@ export function inspectWorkCompositionFile(
     return { composition: { file, version }, unitsResolved: false, missingUnits: [],
       error: `조합 오류: ${file}: ${parsed.errors.map(e => e.message).join('; ')}` };
   }
-  const raw: unknown = parseYaml(source);
+  const raw: unknown = graphDocument(source, path);
   const launcher = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>).launcher : undefined;
   if (launcher !== undefined && launcher !== 'harness-say' && launcher !== 'graph-run') {
     return { composition: { file, version: parsed.template.version }, unitsResolved: false, missingUnits: [],

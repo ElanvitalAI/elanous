@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: GREEN-AUTOPSY-KEEPS-THE-FIRST-FAILURE
+    module: src/ux-sim/sim-world/enterprise/green-autopsy-keeps-the-first-failure.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-UP-OTHER-0-4-21
+    module: src/ux-sim/sim-world/supervisors/judge-up-other-0-4-21.ts

@@ -40,12 +40,14 @@ export interface OverlapPolicy {
   readonly maxNodes: number; readonly mergeTreePairsMax: number; readonly symbolHeadsMax: number; readonly fetchHeadsMax: number; readonly gitTimeoutMs: number;
   /** FED-SNAPSHOT-SINGLE-FLIGHT — one live map per process ⊕ state root is shared this long (0 / absent = no sharing). */
   readonly shareTtlMs?: number;
+  /** Maximum elapsed time for the detached overlap calculation. */
+  readonly workerTimeoutMs?: number;
   /** HOT-FILE-SPLIT-FROM-OVERLAP (hot-split.ts) — when a file hot day after day becomes a split refactor cell */
   readonly hotFileSplit: HotFileSplitPolicy;
 }
 export interface HotFileSplitPolicy {
   readonly windowDays: number; readonly levels: readonly Level[]; readonly minWeightSum: number; readonly minDays: number; readonly minPairs: number;
-  readonly owner: string; readonly priority: 'P0' | 'P1' | 'P2'; readonly maxCellsPerTick: number; readonly maxPairs?: number;
+  readonly owner: string; readonly priority: 'P0' | 'P1' | 'P2'; readonly maxCellsPerTick: number; readonly maxPairs?: number; readonly foldBytes?: number;
 }
 export const OVERLAP_POLICY_PATH = join(import.meta.dir, 'policy.yaml');
 
@@ -67,6 +69,7 @@ export function parseOverlapPolicy(text: string): OverlapPolicy {
     maxNodes: pos(y.max_nodes, 'max_nodes'), mergeTreePairsMax: pos(y.merge_tree_pairs_max, 'merge_tree_pairs_max'), symbolHeadsMax: pos(y.symbol_heads_max, 'symbol_heads_max'),
     fetchHeadsMax: pos(y.fetch_heads_max, 'fetch_heads_max'), gitTimeoutMs: pos(y.git_timeout_ms, 'git_timeout_ms'),
     ...(typeof y.share_ttl_ms === 'number' && Number.isFinite(y.share_ttl_ms) && y.share_ttl_ms > 0 ? { shareTtlMs: y.share_ttl_ms } : {}),
+    ...(y.worker_timeout_ms === undefined ? {} : { workerTimeoutMs: pos(y.worker_timeout_ms, 'worker_timeout_ms') }),
     hotFileSplit: parseHotFileSplit(y.hot_file_split, pos, word),
   };
 }
@@ -84,6 +87,7 @@ function parseHotFileSplit(v: unknown, pos: (v: unknown, k: string) => number, w
     minDays: int(h.min_days, k('min_days')), minPairs: int(h.min_pairs, k('min_pairs')), owner: word(h.owner, k('owner')), priority,
     maxCellsPerTick: int(h.max_cells_per_tick, k('max_cells_per_tick')),
     ...(h.max_pairs === undefined ? {} : { maxPairs: int(h.max_pairs, k('max_pairs')) }),
+    ...(h.fold_bytes === undefined ? {} : { foldBytes: int(h.fold_bytes, k('fold_bytes')) }),
   };
 }
 export function loadOverlapPolicy(path = OVERLAP_POLICY_PATH): OverlapPolicy { return parseOverlapPolicy(readFileSync(path, 'utf8')); }

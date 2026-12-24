@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GATE-LOOK-FILLS-ROOMS
+    module: src/ux-sim/sim-world/fleet/gate-look-fills-rooms.ts

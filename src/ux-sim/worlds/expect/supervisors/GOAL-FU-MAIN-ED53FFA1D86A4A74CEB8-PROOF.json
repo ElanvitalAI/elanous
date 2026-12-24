@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-ED53FFA1D86A4A74CEB8-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-ED53FFA1D86A4A74CEB8",
+      "reason": "The reported conditional zsh slot reservation test runs and passes; no repair was needed on the observed clean main."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494167": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-494167",
+      "reason": "The hourly health hand test runs, isolated board lookup finds it, and E4 resumes after a new head or scene supply."
+    }
+  }
+}

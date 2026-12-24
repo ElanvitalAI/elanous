@@ -153,6 +153,15 @@ describe('HOLD ledger — frozen hands, snapshot, unregistered broadcasts', () =
 });
 
 describe('eln hold — CLI door', () => {
+  test('add accepts stamped and explains it in help', async () => {
+    const r = root();
+    const program = new Command().exitOverride();
+    registerHoldCommands(program, { stateRoot: () => r, now: () => T0, caller: () => 'OP', print: () => {}, fact: () => {} });
+    const add = program.commands.find(c => c.name() === 'hold')!.commands.find(c => c.name() === 'add')!;
+    expect(add.helpInformation()).toContain('stamped: free cells when all rows have fresh sealed records');
+    await program.parseAsync(['node', 'eln', 'hold', 'add', '--cells', 'A', '--reason', 'evidence', '--unlock', 'stamped']);
+    expect(readHolds(r)[0]?.unlock).toBe('stamped');
+  });
   test('add → ls --cell → narrow → expire → ls --all, with the writer from --by', async () => {
     const r = root(); const out: string[] = []; const err: string[] = [];
     let now = T0;

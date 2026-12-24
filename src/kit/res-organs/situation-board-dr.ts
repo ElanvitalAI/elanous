@@ -1,12 +1,14 @@
 // Read-only probes. Never forward command stderr or arbitrary ledger text into the guardian's facts.
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { seatStateRoot } from '../../seat/seat-identity.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { BACKUP_POLICY_PATH, kstSec } from '../../hq/dr-failover-door.js';
 import { standbyClaimNames } from '../../hq/dr-failover-liveness.js';
 import { loadDrLadderPolicy } from '../../hq/dr-ladder.js';
-import { gcloudRunner, tailscaleRunner, type GcloudRunner, type GcloudResult } from '../../res-graphs/service-host-gcp.js';
+import { tailscaleRunner, type GcloudRunner, type GcloudResult } from '../../res-graphs/service-host-gcp.js';
 import { execOnHost } from '../host-exec/index.js';
 import type { BoardPolicy, DrIn, DrItem } from './situation-board.js';
 
@@ -18,7 +20,14 @@ export interface DrReaders {
 
 class Unreachable extends Error {}
 const live: DrReaders = {
-  gcloud: gcloudRunner, tailscale: tailscaleRunner,
+  gcloud(args, opts = {}) {
+    const envFile = join(process.env.ELANOUS_SEAT_STATE ?? seatStateRoot(), 'OP/tools/gcp-auto-env.sh');
+    const r = spawnSync('bash', ['-c', '[ -r "$1" ] && . "$1"; shift; exec gcloud "$@"', 'backup-read', envFile, ...args], {
+      encoding: 'utf8', input: opts.input, timeout: opts.timeoutMs ?? 180_000, maxBuffer: 16 * 1024 * 1024,
+    });
+    return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? r.error?.message ?? '') };
+  },
+  tailscale: tailscaleRunner,
   ledger(path, rows, timeoutMs) {
     const { hqArbiterHost } = require('../../hq/hq.js') as typeof import('../../hq/hq.js');
     const host = hqArbiterHost();
@@ -33,8 +42,9 @@ const live: DrReaders = {
 
 function output(tool: string, r: GcloudResult): string {
   if (r.status !== 0) {
-    const reason = /timeout|timed ?out/i.test(r.stderr) || (r.status === null && !r.stderr)
-      ? 'timeout' : `exit ${r.status ?? 'unknown'}`;
+    const reason = tool === 'gcloud' && /reauthentication failed/i.test(r.stderr)
+      ? 'login expired' : /timeout|timed ?out/i.test(r.stderr) || (r.status === null && !r.stderr)
+        ? 'timeout' : `exit ${r.status ?? 'unknown'}`;
     throw new Unreachable(`${tool} ${reason}`);
   }
   return r.stdout;

@@ -11,7 +11,7 @@ export function sampleTick(root: string, cards: number | null, submits: number, 
     mkdirSync(join(root, dir), { recursive: true });
     writeFileSync(join(root, dir, file), rows.map(row => JSON.stringify({ at, ...row })).join('\n') + '\n');
   };
-  ledger('fed-state/snapshots', 'latest.json', [{ totals: { hands: { working: 10, idle: 0, holding: partialSnapshot ? undefined : 0 } } }]);
+  ledger('fed-state/snapshots', 'latest.json', [{ totals: { hands: { working: 10, idle: 0, holding: partialSnapshot ? undefined : 0, noPane: 0 } } }]);
   ledger('fed-state/snapshots', 'situation.json', [{ readyCells: partialSnapshot ? 100 : 30 }]);
   const prs = Array.from({ length: 10 }, (_, i) => i + 1);
   ledger('land-graph', 'train.jsonl', [{ event: 'train.take', prs }, ...prs.map(pr => ({ event: 'train.landed', pr }))]);
@@ -43,13 +43,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-STAGE-CAPACITY-HANDS-TARGET-2259-PROOF',
   title: 'Staffing tracks failed author reviews and measured output within one expansion step',
   async run(ctx) {
-    // 8 lands/h, lossless train and gate. 60 submits / (10 hands × 6 h) = 1 per hand-hour.
+    // 8 lands/h, 0.85 default PR landing rate, lossless train and gate.
+    // 60 submits / (10 hands × 6 h) = 1 per hand-hour.
     const actual = [sample(join(ctx.universeRoot, 'clear'), 0, 60), sample(join(ctx.universeRoot, 'partial'), 2, 60),
       sample(join(ctx.universeRoot, 'slow'), 2, 30)];
     const expected = [
-      { target: 8, demand: 8, failure: 0.5, rework: 0, output: 1, below: false, request: null },
-      { target: 12, demand: 12, failure: 0.5, rework: 0.25, output: 1, below: false, request: ['GUARDIAN', 'resource', true] },
-      { target: 12, demand: 24, failure: 0.5, rework: 0.25, output: 0.5, below: false, request: ['GUARDIAN', 'resource', true] },
+      { target: 10, demand: 10, failure: 0.5, rework: 0, output: 1, below: false, request: null },
+      { target: 12, demand: 14, failure: 0.5, rework: 0.25, output: 1, below: false, request: ['GUARDIAN', 'resource', true] },
+      { target: 12, demand: 27, failure: 0.5, rework: 0.25, output: 0.5, below: false, request: ['GUARDIAN', 'resource', true] },
     ];
     ctx.recorder.event('hands-target', { actual, expected });
     return JSON.stringify(actual) === JSON.stringify(expected) ? { ok: true }

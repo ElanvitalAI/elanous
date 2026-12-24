@@ -16,7 +16,9 @@ type Env = Readonly<Record<string, string | undefined>>;
 /** Whole numbers inside the registered range; anything else is dropped, so a bad value never becomes a limit. */
 function valid(raw: unknown): WorkLimits {
   const doc = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const rules = loadOpsRegistry().reg?.keys ?? [];
+  const { reg, error } = loadOpsRegistry();
+  if (!reg && error && !error.startsWith('ENOENT:')) throw new Error(`ops-values registry: ${error}`);
+  const rules = reg?.keys ?? [];
   return Object.fromEntries(KEYS.flatMap(key => {
     const value = doc[key], rule = rules.find(r => r.pattern === `${FILE}#${key}`);
     return rule && typeof value === 'number' && Number.isInteger(value) && value >= (rule.min ?? 1) && value <= (rule.max ?? Infinity) ? [[key, value]] : [];
@@ -26,13 +28,16 @@ function valid(raw: unknown): WorkLimits {
 function sent(env: Env): WorkLimits | null {
   const text = env[WORK_LIMITS_ENV];
   if (!text) return null;
-  try { return valid(JSON.parse(text)); } catch { return {}; }
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return {}; }
+  return valid(parsed);
 }
 
 /** The values in force here: this host's YAML and ledger, then what the launcher sent. */
 export function workLimits(env: Env = process.env, stateRoot?: string): WorkLimits {
   let own: WorkLimits = {};
-  try { own = valid(withOpsValues(FILE, parse(readFileSync(join(policiesDir(), FILE), 'utf8')), stateRoot ? { stateRoot } : {})); } catch { /* readers keep their own numbers */ }
+  try { own = valid(withOpsValues(FILE, parse(readFileSync(join(policiesDir(), FILE), 'utf8')), stateRoot ? { stateRoot } : {})); }
+  catch (e) { if (e instanceof Error && e.message.startsWith('ops-values registry:')) throw e; /* readers keep their own numbers */ }
   return { ...own, ...sent(env) };
 }
 

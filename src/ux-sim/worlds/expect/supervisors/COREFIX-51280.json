@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51280": {
+      "expect": "green",
+      "greenSince": "SC-1793",
+      "reason": "Unmeasured disk does not release a disk hold; measured recovery does."
+    }
+  }
+}

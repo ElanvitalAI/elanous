@@ -48,7 +48,7 @@ export const DESKTOP_GATE_FILE = 'verify.desktop-gate.json';
 export const VERIFY_RECEIPT_FILE = 'verify.receipt.json';
 
 /** The graph's soft-fail waiver writes `graph(soft-fail)`; every other `graph…` author is the executor itself. */
-function isHandMark(step: VerifyStepView): boolean {
+export function isHandMark(step: VerifyStepView): boolean {
   return !!step.by && !step.by.startsWith('graph') && !step.by.endsWith('(resume)') && !!step.ref?.trim();
 }
 
@@ -71,6 +71,17 @@ export function desktopVerifyGate(step: VerifyStepView | undefined, receipt: Ver
   return { pass: false, basis: 'blocked', reason: `verify exit ${step.exit} (by ${step.by ?? 'unknown'})` };
 }
 
+/** From 0.4.27 on: may a step that writes a public address start? `publish` is done (or marked by hand with a ref), and no verify result so
+ *  far names another version than this cut. It does not wait for docs, notes or verify. */
+export function desktopPublishGate(publish: VerifyStepView | undefined, receipt: VerifyReceiptView | null, policy: DesktopVerifyGatePolicy): DesktopVerifyVerdict {
+  if (publish?.status !== 'done') return { pass: false, basis: 'blocked', reason: `publish is ${publish?.status ?? 'missing'}` };
+  const hard = (receipt?.causes ?? []).filter(cause => policy.desktop_hard_causes.includes(cause));
+  if (hard.length) return { pass: false, basis: 'blocked', reason: `verify reported a desktop hard failure: ${hard.join(', ')}` };
+  if (publish.exit == null || publish.exit === 0) return { pass: true, basis: 'ok', reason: 'publish exited 0' };
+  return isHandMark(publish) ? { pass: true, basis: 'mark', reason: `publish exit ${publish.exit} marked by ${publish.by}: ${publish.ref}` }
+    : { pass: false, basis: 'blocked', reason: `publish exit ${publish.exit} (by ${publish.by ?? 'unknown'})` };
+}
+
 export function readVerifyReceipt(logs: string): VerifyReceiptView | null {
   const path = join(logs, VERIFY_RECEIPT_FILE);
   if (!existsSync(path)) return null;
@@ -89,6 +100,11 @@ export function writeDesktopGate(logs: string, version: string, verdict: Desktop
 /** The daily desktop process: verify passed for this version = rc 0, or the graph's recorded gate verdict says pass. */
 export function verifyPassedForDesktop(logs: string, version: string): boolean {
   try { if (readFileSync(join(logs, 'verify.rc'), 'utf8').trim() === '0') return true; } catch { /* no rc → read the gate */ }
+  return desktopVerdictRecorded(logs, version);
+}
+
+/** The graph wrote down for this version that its public steps may start. */
+export function desktopVerdictRecorded(logs: string, version: string): boolean {
   try {
     const gate = JSON.parse(readFileSync(join(logs, DESKTOP_GATE_FILE), 'utf8')) as { version?: unknown; pass?: unknown };
     return gate.pass === true && gate.version === version;

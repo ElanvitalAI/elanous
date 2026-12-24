@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GRAPH-RUNS-LISTED-FAST
+    module: src/ux-sim/sim-world/fleet/GRAPH-RUNS-LISTED-FAST.ts

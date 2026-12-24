@@ -42,7 +42,10 @@ test('20 parked heads → capacity-bounded goals → native harvest → protecte
           jobs.push(argv[1]!);
           if (argv[1] === 'submit') {
             expect(argv).toContain('head=' + 'c'.repeat(40));
-            return { ok: true };
+            expect(argv).toContain('pregate-light');
+            const pr = String(argv.find(arg => arg.startsWith('pr='))?.slice(3));
+            expect(['5', '9', '13', '17']).toContain(pr);
+            return { ok: true, stdout: JSON.stringify({ key: 'fixture-gate-' + pr, kind: 'pregate-light', status: 'queued', params: { pr, head: 'c'.repeat(40) } }) };
           }
           const pr = Number(argv[argv[1] === 'repair' ? 3 : 2]);
           const target = prs.find(p => p.number === pr)!;

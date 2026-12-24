@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LEDGER-MOVES-OLD-MEASURES-PROOF
+    module: src/ux-sim/sim-world/supervisors/LEDGER-MOVES-OLD-MEASURES-PROOF.ts

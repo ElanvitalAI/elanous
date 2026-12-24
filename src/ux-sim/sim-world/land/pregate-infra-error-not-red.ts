@@ -96,9 +96,37 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         { reason: 'the exhausted job does not say why (infra pregate-unmeasured)', got: (final2?.result?.why ?? '').startsWith('infra pregate-unmeasured'), want: true },
         { reason: 'an always-unmeasured head became a RED verdict', got: red2, want: false },
       );
+      // Reach maxAttempts through the real desk and runner: one unmeasured slot refusal, then a checkout failure.
+      // The checkout is outside the product; no desk state or expected counter is injected.
+      const limitInput = { kind: 'pregate-light', by: 'land-graph-rehome', params: { pr: '573', head: HEAD } };
+      const limitJob = submit(store, kinds, limitInput, nowMs).job;
+      const limitFirst = dispatchOnce(store, kinds, { ...base, nowMs, room: () => [{ host: 'limit-broken', free: 1 }] });
+      const unmeasured = runJobOnce(stateRoot, limitJob.key, () => nowMs, deps(wrap({
+        head: HEAD, grade: 'L2', focused: ['src/x.test.ts'], focusedRaw: '3 pass', steps: [focused, tsc], failure: 'changed-tsc', changedTscRaw: refusal,
+      })));
+      nowMs += 30_000;
+      const limitRetry = dispatchOnce(store, kinds, { ...base, nowMs, room: () => [{ host: 'limit-broken', free: 1 }, { host: 'limit-ok', free: 1 }] });
+      const checkoutFailure = runJobOnce(stateRoot, limitJob.key, () => nowMs, { execPregateLight: (j) => runPregateLightJob(j, {
+        stateRoot, seatState, timeoutMs: 60_000, now: () => nowMs, ratchet: policy,
+        ensureCommit: () => ({ ok: false, why: 'checkout unavailable' }), runRemote: () => greenOnHealthy,
+      }) });
+      const maxAttempts = kinds.kinds.get('pregate-light')!.maxAttempts;
+      checks.push({ reason: 'attempt-limit setup must run the unmeasured job on another host and reach the limit with a non-infra failure',
+        got: [limitFirst.launched.map(l => l.host), unmeasured?.status, unmeasured?.result?.why?.startsWith('infra pregate-unmeasured'), limitRetry.launched.map(l => l.host), checkoutFailure?.status, checkoutFailure?.result?.why, checkoutFailure?.attempt, checkoutFailure?.infraAttempts],
+        want: [['limit-broken'], 'failed', true, ['limit-ok'], 'failed', 'checkout unavailable', maxAttempts, 1] });
+      const resubmitted = submit(store, kinds, limitInput, nowMs);
+      checks.push({ reason: 'resubmission at the attempt limit must exclude infra attempts and requeue the same job',
+        got: [resubmitted.job.key, resubmitted.requeued, resubmitted.job.status], want: [limitJob.key, true, 'queued'] });
+      const limitDispatched = dispatchOnce(store, kinds, { ...base, nowMs, room: () => [{ host: 'limit-ok', free: 1 }] });
+      const limitGreen = runJobOnce(stateRoot, limitJob.key, () => nowMs, deps(greenOnHealthy));
+      checks.push({ reason: 'resubmission at the attempt limit must dispatch the same job and finish GREEN',
+        got: [limitDispatched.launched.map(l => [l.key, l.host]), limitGreen?.status, limitGreen?.result?.rc,
+          existsSync(join(seatState, 'RES', 'evidence', 'PREGATE-GREEN', `573-${HEAD.slice(0, 12)}-limit-ok`, 'receipt.json'))],
+        want: [[[limitJob.key, 'limit-ok']], 'done', 0, true] });
       for (const c of checks) ctx.recorder.event('done-when', { ...c, pass: JSON.stringify(c.got) === JSON.stringify(c.want) });
       const failed = checks.find((c) => JSON.stringify(c.got) !== JSON.stringify(c.want));
-      return failed ? { ok: false, reason: failed.reason, diff: JSON.stringify({ got: failed.got, want: failed.want }) } : { ok: true };
+      const message = failed ? `${failed.reason}: expected ${JSON.stringify(failed.want)}, observed ${JSON.stringify(failed.got)}.` : '';
+      return failed ? { ok: false, reason: message, diff: message } : { ok: true };
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

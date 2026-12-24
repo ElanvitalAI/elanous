@@ -31,7 +31,29 @@ export function noteRename(project: string, row: Rename): void {
   renameSync(tmp, join(dir, 'renames.json'));
 }
 
-const dangerous = (name: string) => new Set((name.toLowerCase().match(/\b(?:pay|delete|send)\b/g) ?? []));
+// What a name does that cannot be taken back, by meaning: «Send» and «제출» are one, «Send» and «Delete» are two.
+// «게시판» and «주문 내역» only open a page.
+const MEANINGS: readonly (readonly [string, RegExp])[] = [
+  ['delete', /\b(?:delete|remove|erase|empty)\b|삭제|지우기|제거|비우기/i],
+  ['send', /\b(?:send|submit)\b|보내기|전송|제출/i],
+  ['publish', /\bpublish\b|게시(?!판|물|글)/i],
+  ['pay', /\b(?:pay|buy|purchase|order)\b|결제|구매|주문(?!\s*(?:내역|조회|목록))/i],
+  ['transfer', /\btransfer\b|송금|이체/i],
+  ['final', /\b(?:cannot|can't|can’t) be undone\b|(?:취소|되돌릴|복구)할? 수 없/i],
+];
+export const dangerous = (name: string) => new Set(MEANINGS.filter(([, words]) => words.test(name)).map(([meaning]) => meaning));
+
+/** A button that says yes to whatever the screen before it asks. */
+const VAGUE = /^\s*(?:ok|okay|yes|confirm|continue|proceed|확인|예|네|계속|진행)\s*[.!]?\s*$/i;
+const PRESSABLE = /button|link|menu ?item|tab$|check ?box|radio|option/i;
+
+/** Does this click look like something that cannot be taken back? Typing into «Order number» does nothing yet.
+ *  `around` = the title and the text of the screen it is on. */
+export const looksIrreversible = (verb: unknown, name: string, around: readonly string[] = []): boolean =>
+  verb === 'click' && (dangerous(name).size > 0 || (VAGUE.test(name) && around.some(text => dangerous(text).size > 0)));
+
+/** What a screen says, without the names of its other buttons. */
+export const screenText = (view: ScreenView): string[] => [view.title, ...view.elements.filter(e => !PRESSABLE.test(e.role)).map(e => e.name)];
 
 export function renamedTarget(renames: readonly Rename[], target: ScreenTarget, view: ScreenView):
   { ok: true; element: ScreenElement; rename: Rename } | { ok: false; why: 'none' | 'two-match' | 'became-dangerous' } {

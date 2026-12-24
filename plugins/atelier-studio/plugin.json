@@ -1,0 +1,20 @@
+{
+  "id": "atelier-studio",
+  "name": "Atelier",
+  "version": "0.1.0",
+  "studio": {
+    "id": "atelier",
+    "name": { "en": "Atelier", "ko": "아뜰리에" },
+    "packs": ["pavilion", "motion"],
+    "look": { "theme": "atelier", "icon": "atelier" },
+    "home": "canvas",
+    "menu": [
+      { "id": "canvas", "label": { "en": "Canvas" }, "open": "canvas" },
+      { "id": "storyboard", "label": { "en": "Storyboard" }, "open": "storyboard" },
+      { "id": "pavilion", "label": { "en": "Pavilion" }, "open": "pavilion" }
+    ],
+    "elans": [],
+    "weaves": ["motion/*"],
+    "access": { "mode": "free" }
+  }
+}

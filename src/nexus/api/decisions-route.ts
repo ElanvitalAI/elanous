@@ -5,6 +5,8 @@ import { parse } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { DecisionLedger, type ApprovalProofBinding, type DecisionEntry, type HumanProof } from '../../decisions/decision-ledger.js';
 import { isIrreversible } from '../../decisions/decision-cards.js';
+import { inFederation, ORGAN_BLOCKED_KIND } from '../../kit/elan-organ/blocked-route.js';
+import { orgFilePath } from '../../org/org-map.js';
 import { proofWanted, signApprovalProof, type SignOutcome } from '../../decisions/approval-signer.js';
 import { RELAY_DRIVE_CARD_AGENT } from '../../browser-companion/relay-drive.js';
 import { jsonResponse } from './json-response.js';
@@ -38,6 +40,8 @@ export interface DecisionsRouteDeps {
   ownerProof?: (request: Request) => boolean;
   /** Default: the ledger state's signer when the ledger is a DecisionLedger; null = never sign. */
   signer?: ((binding: ApprovalProofBinding) => SignOutcome) | null;
+  /** Does this PC belong to a federation (default: is there a federation.yaml)? */
+  federation?: boolean;
   now?: () => number;
 }
 
@@ -73,6 +77,11 @@ function askOf(refs: readonly string[] | undefined): { ask?: { organ: string; no
   return organ && node ? { ask: { organ, node } } : {};
 }
 
+/** A card an organ wrote about its own trouble. New ones are not written on a customer's PC (CUSTOMER-NO-INTERNAL-DECISION-CARD), but
+ *  a PC that got one before the update still has it in its ledger. */
+const organTroubleCard = (entry: Pick<DecisionEntry, 'refs'>): boolean =>
+  entry.refs?.some(ref => ref === `decision-kind:${ORGAN_BLOCKED_KIND}` || /^organ-human:.*:(?:unit|world)-blocked:/.test(ref)) === true;
+
 export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {}): Promise<Response> {
   const pathname = new URL(req.url).pathname;
   if (pathname !== DECISIONS_PATH && !/^\/v1\/decisions\/[^/]+\/decide$/.test(pathname)) return jsonResponse({ error: 'not-found' }, 404);
@@ -88,7 +97,8 @@ export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {
       return jsonResponse({ error: 'bad_request' }, 400);
     }
     const owner = deps.ownerProof?.(req) === true;
-    const visible = (entry: DecisionEntry) => owner || entry.raisedBy.agent !== RELAY_DRIVE_CARD_AGENT;
+    const federation = deps.federation ?? inFederation(orgFilePath());
+    const visible = (entry: DecisionEntry) => (owner || entry.raisedBy.agent !== RELAY_DRIVE_CARD_AGENT) && (federation || !organTroubleCard(entry));
     const decided = ledger.list({ status: 'decided' }).filter(visible);
     const decisions = ledger.list({ status: 'open' }).filter(visible).map(entry => {
       const precedent = decided

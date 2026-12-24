@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: DIR-WAKE-REAL-TUI-ENTRY, module: src/ux-sim/sim-world/supervisors/DIR-WAKE-REAL-TUI-ENTRY.ts }

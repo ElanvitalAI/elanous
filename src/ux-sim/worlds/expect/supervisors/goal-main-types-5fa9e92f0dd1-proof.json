@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-5FA9E92F0DD1-PROOF": {
+      "expect": "green",
+      "reason": "Browser, cost ledger and child report paths run against isolated devices; semantic type checking remains separate.",
+      "greenSince": "MAIN-TYPES-5FA9E92F0DD1"
+    }
+  }
+}

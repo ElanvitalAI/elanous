@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/PR-FACTS-KEPT-BY-RULES-READ": {
+      "expect": "green",
+      "greenSince": "PR-FACTS-KEPT-BY-RULES-READ",
+      "reason": "A policy install invalidates only facts that read the changed section."
+    }
+  }
+}

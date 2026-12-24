@@ -102,6 +102,8 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   if (launched.outcome !== 'ok' || !launchArg || launchArg.transport !== 'gateway') {
     return fail('isolated-node-launch', { launched, launchArg });
   }
+  const rolesOf = (host: string) => loadFleet(gwRoot).workers.find(w => w.host === host)?.roles;
+  if (rolesOf('spot-sim-cell')?.includes('fleet-goal')) return fail('isolated-takes-goals', rolesOf('spot-sim-cell'));
   const second = await nodeLaunch(dLaunch, aws);
   if (second.outcome !== 'none') return fail('isolated-class-cap-launch', second);
 
@@ -169,7 +171,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     stage: 'high-risk',
     state: 'joining',
     transport: 'gateway',
-    roles: ['pregate', 'review', 'test-shard', 'fleet-goal'],
+    roles: ['pregate', 'review', 'test-shard'],
     hourlyUsd: 0,
     launchedAt: now.toISOString(),
     stateAt: now.toISOString(),

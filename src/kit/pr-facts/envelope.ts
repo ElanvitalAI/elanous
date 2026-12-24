@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { dirname, join } from 'node:path';
 import { SHA40 } from '../smart-merge/delta.js';
 import type { PrFacts } from '../../judge-butler/done-when.js';
+import { serverRulesHash } from './rule-reads.js';
 
 export interface PrFactsInput {
   pr: number;
@@ -16,6 +17,8 @@ export interface PrFactsInput {
 
 export interface ImmutablePrFacts {
   signing?: import('./fleet.js').SigningFacts;
+  /** Sections read while the worker built the immutable facts. */
+  rules?: import('./rule-reads.js').RuleReads;
   ownChangeOk: boolean;
   ownScenes?: readonly string[];
   diffScenes?: readonly string[];
@@ -39,8 +42,7 @@ export const makeInputFp = (i: PrFactsInput): string =>
   digest(JSON.stringify(['pr-facts', i.pr, i.head, i.old, i.policyHash, i.build, i.main, ...(i.factsToken ? [i.factsToken] : [])]));
 
 export function prFactsPolicyHash(root: string): string {
-  const policies = ['judging.yaml', 'judge-standards.yaml'];
-  return digest(JSON.stringify(policies.map(file => readFileSync(join(root, 'graphs/policies', file), 'utf8'))));
+  return serverRulesHash(root);
 }
 
 export function prFactsJobParams(i: PrFactsInput): Record<string, string> {

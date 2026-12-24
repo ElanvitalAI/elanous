@@ -234,11 +234,12 @@ export function registryProfile(row: RegistryFacts, policy: WorkerProfilePolicy 
   const at = Date.parse(row.updatedAt);
   const heartbeatAt = Number.isFinite(at) ? at : null;
   const staleMs = (policy?.heartbeatStaleMin ?? Number.POSITIVE_INFINITY) * 60_000;
+  const body = bodyOf(row, caps.driver);
   const stalled = row.actualState === 'stalled'
-    || (row.actualState === 'working' && heartbeatAt !== null && nowMs - heartbeatAt > staleMs);
+    || (body !== 'seat-tab' && row.actualState === 'working' && heartbeatAt !== null && nowMs - heartbeatAt > staleMs);
   const state = (stalled ? 'stalled' : PROFILE_STATES.includes(row.actualState) ? row.actualState : 'working') as WorkerProfileState;
   return {
-    id: row.id, body: bodyOf(row, caps.driver), kind: row.kind, seat: null, brain: policy ? brainOf(caps.model, policy) : null,
+    id: row.id, body, kind: row.kind, seat: null, brain: policy ? brainOf(caps.model, policy) : null,
     host: row.host, area: row.owner ? up(row.owner) : null, state, cell: caps.cellId ?? null, heartbeatAt, stalled, parent: row.parent,
     reportedState: row.actualState,
     ...(row.stateSince !== undefined ? { stateSince: row.stateSince && Number.isFinite(Date.parse(row.stateSince)) ? Date.parse(row.stateSince) : null } : {}),

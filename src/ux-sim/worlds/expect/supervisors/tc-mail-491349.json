@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-491349": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-491349",
+      "reason": "The CLEAR hand cell is discoverable and E4 handles the exact scene-missing request and resumes."
+    }
+  }
+}

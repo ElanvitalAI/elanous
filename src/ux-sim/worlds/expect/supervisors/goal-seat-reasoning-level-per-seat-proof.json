@@ -4,7 +4,7 @@
     "supervisors/GOAL-SEAT-REASONING-LEVEL-PER-SEAT-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-19",
-      "reason": "SEAT-REASONING-LEVEL-PER-SEAT: 14 synthetic seat events through the real seatTurnReasoningConfig → provider wire; cell low/high/off, max/empty/missing/unregistered/null fall back, coordinator legacy high, explicit llm/codex config wins, input not mutated."
+      "reason": "SEAT-REASONING-LEVEL-PER-SEAT: isolated real REPL turns carry two fixture seat levels to the provider wire; 14 additional config-to-wire cases cover cell low/high/off, max/empty/missing/unregistered/null fall back, coordinator legacy high, explicit llm/codex config wins, input not mutated."
     }
   }
 }

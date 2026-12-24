@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49398": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The shipped standby provision entry point recreates an absent VM and resizes the stopped target, without treating describe errors as absence."
+    }
+  }
+}

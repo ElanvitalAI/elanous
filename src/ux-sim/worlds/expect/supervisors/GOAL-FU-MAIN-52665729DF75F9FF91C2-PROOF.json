@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-52665729DF75F9FF91C2-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-52665729DF75F9FF91C2",
+      "reason": "The original thread-death scene reports failed goals rather than leaving the batch stalled."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MADE-SAYS-WHAT-IS-THERE": {
+      "expect": "green",
+      "reason": "The chat opens what a turn made: an empty frame is said to be a frame, a filled page is left alone, and without an AI the chat says so.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

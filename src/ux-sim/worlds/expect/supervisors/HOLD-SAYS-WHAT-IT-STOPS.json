@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOLD-SAYS-WHAT-IT-STOPS": {
+      "expect": "green",
+      "greenSince": "HOLD-SAYS-WHAT-IT-STOPS",
+      "reason": "A hold marked for the signature stops the judge's signature only. A hold without the mark, or about money, security or a person's word, stops assignment as before."
+    }
+  }
+}

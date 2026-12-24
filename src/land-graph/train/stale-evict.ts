@@ -186,6 +186,8 @@ export function createStaleEvictPort(o: {
   queue: { read(): readonly { pr: number; note: string }[]; take(prs: readonly number[]): void; transact?: (update: (before: string) => string | undefined) => boolean };
   /** TRAIN-SERVE-LOOP-STARVE: may answer a promise (the live read is a git fetch) — awaited only for PRs past min_refusals */
   headOf: (pr: number) => { head: string; committedMs: number } | null | Promise<{ head: string; committedMs: number } | null>;
+  /** All of them in one read. After every install 50 single fetches held the first train for almost two minutes (12-24 11:05). A PR it leaves out is asked alone. */
+  headsOf?: (prs: readonly number[]) => Promise<ReadonlyMap<number, { head: string; committedMs: number }>>;
   ledger: (row: LedgerRow) => void; disposition: (row: LedgerRow) => void; card?: (to: string, body: string, subject: string) => void;
 }): (busy: ReadonlySet<number>) => Promise<number[]> {
   let last = -Infinity;
@@ -200,7 +202,8 @@ export function createStaleEvictPort(o: {
     const asked: number[] = [];
     decideStaleEvictions({ rows, queue, policy: o.policy, nowMs, headOf: (pr) => { asked.push(pr); return null; }, busy });
     const heads = new Map<number, { head: string; committedMs: number } | null>();
-    for (const pr of asked) { try { heads.set(pr, await o.headOf(pr)); } catch { heads.set(pr, null); } }
+    const together = asked.length > 1 ? await o.headsOf?.([...new Set(asked)]).catch(() => undefined) : undefined;
+    for (const pr of asked) { try { heads.set(pr, together?.get(pr) ?? await o.headOf(pr)); } catch { heads.set(pr, null); } }
     // the reads were awaited: decide on the queue as it is NOW — a line re-written meanwhile (another author · a new head) is judged
     // as it stands, and a line whose noted head is not the head that was read stays (its age was not measured)
     const lineHead = (note: string) => note.match(/(?:^|\s)head(?:=|\s+)([a-f0-9]{12,40})\b/i)?.[1]?.toLowerCase();

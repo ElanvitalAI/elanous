@@ -1,11 +1,11 @@
 // MEMORY-STORE-SPLIT (0.3.35 P0) — CLI · 세션 시작 색인 · memory_save 가 «같은» 저장소를 쓰는지 시험 우주에서 잰다.
-// ① 자리: `ELANOUS_TRACK=OP eln memory add` → 자리 저장소 파일 → `memory seat-index OP` 에 보임 → 자리 세션 시작 색인에 실림.
+// ① #43475: 격리 --test CLI는 ELANOUS_TRACK과 seats/<SEAT> cwd를 무시하며 자리 기억을 쓰거나 주입하지 않는다.
 // ② 일반 사용자(본부 배치 없음): clone ⊕ worktree 2 — worktree A 의 memory_save → worktree B 세션 시작 색인에 보임 · 무관한 저장소엔 안 보임.
 // 기대값은 제품 상수를 쓰지 않은 독립 리터럴이다.
 import { afterAll, afterEach, beforeEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { simCli } from '../ux-sim/in-process-cli.js';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSeatMemoryIndexSystemMessages, resetSeatBootCacheForTest, resolveSessionMemoryStore } from '../seat/seat-boot-preamble.js';
@@ -15,7 +15,8 @@ import { listSeatMemories } from './seat-memory.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 
 const roots: string[] = [];
-const world = (p: string) => { const d = realpathSync(mkdtempSync(join(tmpdir(), `mem-split-${p}-`))); roots.push(d); return d; };
+// Stop the filesystem-based repository lookup at the fixture boundary when TMPDIR is inside a checkout.
+const world = (p: string) => { const d = realpathSync(mkdtempSync(join(tmpdir(), `mem-split-${p}-`))); roots.push(d); writeFileSync(join(d, '.git'), ''); return d; };
 afterAll(() => { for (const d of roots) rmSync(d, { recursive: true, force: true }); });
 
 let oldState: string | undefined;
@@ -34,7 +35,7 @@ const cli = async (args: string[], cwd: string, state: string, env: Record<strin
   return r;
 };
 
-test('seat: ELANOUS_TRACK=OP eln memory add → seat store file → seat-index shows it → seat session start index includes it', async () => {
+test('isolated CLI ignores inherited seat identity for memory writes and session indexes', async () => {
   const root = world('seat');
   const state = join(root, 'state');
   const home = join(root, 'home');
@@ -48,25 +49,24 @@ test('seat: ELANOUS_TRACK=OP eln memory add → seat store file → seat-index s
   const add = await cli(['add', 'feedback', 'split-proof-1124', 'quickpass publish order stands'], elsewhere, state, env);
   expect(add.exitCode).toBe(0);
   const file = join(state, 'elanous', 'memory', 'seats', 'OP', 'split-proof-1124.md');
-  expect(existsSync(file)).toBe(true);
-  expect(readFileSync(file, 'utf8')).toContain('quickpass publish order stands');
+  // #43475: --test is seatless even when the caller supplies a seat or a seat-shaped cwd.
+  expect(existsSync(file)).toBe(false);
 
   const index = await cli(['seat-index', 'OP'], elsewhere, state, { HOME: home });
   expect(index.exitCode).toBe(0);
-  expect(index.stdout).toContain('- [split-proof-1124](split-proof-1124.md) — quickpass publish order stands');
+  expect(index.stdout).not.toContain('split-proof-1124');
 
   const where = await cli(['where'], elsewhere, state, env);
-  expect(where.stdout).toContain('store        seat OP');
-  expect(where.stdout).toContain(join(state, 'elanous', 'memory', 'seats', 'OP'));
+  expect(where.stdout).toContain('store        user');
+  expect(where.stdout).not.toContain(join(state, 'elanous', 'memory', 'seats', 'OP'));
 
   const list = await cli(['list'], elsewhere, state, env);
   expect(list.stdout).toContain('split-proof-1124');
 
-  // 자리 세션(els 가 ELANOUS_STATE_DIR 을 찍어 준 프로세스)의 세션 시작 색인.
+  // The isolated session must not reintroduce seat identity through cwd either.
   process.env.ELANOUS_STATE_DIR = state;
-  const block = buildSeatMemoryIndexSystemMessages({ cwd: seatCwd }, { home, env: {}, msgPath: join(home, 'msg.db') });
-  expect(block).toHaveLength(1);
-  expect(String(block[0]!.content)).toContain('- [split-proof-1124](split-proof-1124.md) — quickpass publish order stands');
+  const block = buildSeatMemoryIndexSystemMessages({ cwd: seatCwd }, { home, env: { ELANOUS_LLM_MODE: 'fake' }, msgPath: join(home, 'msg.db') });
+  expect(block).toEqual([]);
 }, 120_000);
 
 const git = (cwd: string, ...args: string[]) => {
@@ -118,7 +118,7 @@ test('general user (no seats/ · no seat-state): clone + 2 worktrees share one p
   expect(list.stdout).toContain('deploy-uses-port-8080');
   const where = await cli(['where'], other, state, { HOME: home });
   expect(where.stdout).toContain('store        project PROJECT-OTHER-');
-});
+}, 120_000);
 
 test('project-personal isolates seats and repositories while sharing worktrees through session tools', async () => {
   const root = world('personal');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-438100": {
+      "expect": "green",
+      "reason": "Merged facts supply a deduplicated review request",
+      "greenSince": "TC-MAIL-438100 review supply slice"
+    }
+  }
+}

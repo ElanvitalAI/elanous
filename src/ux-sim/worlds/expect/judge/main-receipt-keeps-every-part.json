@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/MAIN-RECEIPT-KEEPS-EVERY-PART": {
+      "expect": "green",
+      "reason": "C1/E1/U1: real git histories and handwritten main receipts pass through collectPrFacts and judgeCell; every lost part, assertion, test, revert, missing landing, omitted test, invalid host pair and excluded cell is compared with its exact named refusal.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

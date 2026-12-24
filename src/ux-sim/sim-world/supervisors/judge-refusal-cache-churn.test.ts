@@ -16,6 +16,7 @@ for (const scene of ['JUDGE-REFUSAL-CACHE-CHURN', 'MAIN-RED-WAVE-658']) {
     for (let replay = 0; replay < 2; replay++) {
       const result = await runSimKit({
         ref: `supervisors/${scene}`,
+        onlyScenes: [scene],
         seeds: [1],
         engine: 'both',
         isolate: 'inline',

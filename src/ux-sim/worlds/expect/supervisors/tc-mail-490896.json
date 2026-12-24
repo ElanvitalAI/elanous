@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-490896": {
+      "expect": "green",
+      "reason": "Synthetic train manager lane preserves the full no-receipt request",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

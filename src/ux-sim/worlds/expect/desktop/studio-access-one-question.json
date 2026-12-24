@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-ACCESS-ONE-QUESTION": {
+      "expect": "green",
+      "reason": "The plugin host, its tools and the command line give the one answer about who may open a studio, and nobody is asked for a plan until paid plans open.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

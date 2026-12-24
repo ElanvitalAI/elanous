@@ -34,6 +34,8 @@ const initRepoWithBase = (repoDir: string): void => {
   writeFileSync(join(repoDir, 'a.txt'), 'base\n', 'utf8');
   git(repoDir, 'add', 'a.txt');
   git(repoDir, 'commit', '-m', 'init');
+  git(repoDir, 'clone', '-q', '--bare', repoDir, repoDir + '.origin.git');
+  git(repoDir, 'remote', 'add', 'origin', repoDir + '.origin.git');
 };
 
 const addWorktree = (repoDir: string, wtPath: string, branch: string, mtimeMs: number): void => {

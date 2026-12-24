@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
+import { readMadePage, type MadePage } from '../../kit/made-check/index.js';
 import { appNameFromLine } from '../../plugins/core/app-build-autofill.js';
 import {
   detectCapabilityNeeds, renderChoiceCard, resolveCapabilities,
@@ -51,7 +52,10 @@ export interface LocalAppBuildOutput {
   status: 'local-build';
   mode: 'local';
   memberConnected: false;
+  /** True only when the app runs and does something: it has a capability, or its opened page holds content. */
   buildComplete: boolean;
+  /** What was found when the page was opened. `frame` = only the empty frame exists; the asked-for content does not. */
+  page: MadePage;
   workspace: string;
   files: string[];
   capabilities: Array<{ capability: AppCapability; status: CapabilityResolution['status']; summary: string;
@@ -65,6 +69,8 @@ export interface LocalAppBuildOutput {
 export interface LocalAppBuildDeps {
   probe?: () => Promise<CapabilityProbe>;
   start?: (workspace: string) => Promise<LocalRunResult>;
+  /** Opens the running page (default: over HTTP); it is read from the file when it does not run or cannot be opened. */
+  open?: (url: string) => Promise<string>;
 }
 
 function slugFor(line: string, capabilities: readonly AppCapability[]): string {
@@ -336,6 +342,12 @@ export async function runLocalAppBuild(args: { ask: string; capabilities?: unkno
   let run: LocalRunResult;
   try { run = await (deps.start ?? startLocalApp)(workspace); }
   catch (error) { run = { started: false, reason: error instanceof Error ? error.message : String(error) }; }
+  const file = join(workspace, 'frontend', 'index.html');
+  const open = deps.open ?? (async (url: string) => (await fetch(url, { signal: AbortSignal.timeout(5_000) })).text());
+  const { state, chars, blocks } = readMadePage(run.started && run.localUrl ? await open(run.localUrl).catch(() => readFileSync(file, 'utf8')) : readFileSync(file, 'utf8'));
+  const page: MadePage = { state, chars, blocks };
+  // With a capability the small form page is the app itself (type, press, answer); without one it is only a frame.
+  const works = state === 'filled' || (state === 'frame' && resolutions.length > 0);
   const choices = resolutions.flatMap(resolution => resolution.card ? [resolution.card] : []);
   const where = run.tailnetUrl ?? run.localUrl;
   const mockedAtRun = new Set(run.mockCapabilities ?? []);
@@ -344,17 +356,19 @@ export async function runLocalAppBuild(args: { ask: string; capabilities?: unkno
     ? `${resolution.summary} → 실행 때 키(${resolution.key.kind === 'secret' ? resolution.key.name : resolution.key.kind === 'provider' ? `${resolution.key.provider} 공급자 키` : '없음'})를 읽지 못해 지금은 모의 응답`
     : resolution.summary;
   const message = [
-    `회원 연결이 없어 공개 게시 대신 이 기기에서 로컬로 만들었습니다: ${workspace}`,
+    works ? `회원 연결이 없어 공개 게시 대신 이 기기에서 로컬로 만들었습니다: ${workspace}`
+      : `아직 만들지 않았습니다. 빈 틀만 있습니다: ${workspace} — 열어 보니 읽을 글 ${chars}자, 내용 ${blocks}칸이고, 요청한 내용은 없습니다. (Not made yet: only an empty frame exists.)`,
     ...resolutions.map(resolution => `- ${summaryOf(resolution)}`),
     ...(mockedAtRun.size ? [`- 모의 응답으로 도는 능력: ${[...mockedAtRun].join(', ')}`] : []),
     run.started ? `- 실행 중: ${where}${run.tailnetUrl ? ' (tailnet 전용 · 공개 인터넷 아님)' : ` (이 기기 전용${run.reason ? ` · ${run.reason}` : ''})`} · 멈추기: ${run.stop}`
       : `- 아직 실행 안 됨: ${run.reason ?? 'unknown'} · 다시 띄우기: eln app run-local ${workspace}`,
     ...choices.map(card => renderChoiceCard(card)),
+    ...(works ? [] : [`지금 할 일: ${file} 을 요청한 내용으로 채우고, 채운 뒤에만 «만들었습니다» 라고 말하세요. 채우지 못하면 «틀만 만들었습니다. 내용을 채울까요?» 라고 말하세요.`]),
     '다음: 이 폴더의 backend/entry.ts·frontend/index.html 을 요청에 맞게 다듬고 `bun test` 뒤 `eln app run-local` 로 다시 띄우세요. 공개 게시는 eln member connect 뒤 app_build.',
   ].join('\n');
   return {
     kind: 'app-build', tool: 'app_build', status: 'local-build', mode: 'local', memberConnected: false,
-    buildComplete: run.started, workspace, files,
+    buildComplete: run.started && works, page, workspace, files,
     capabilities: resolutions.map(resolution => ({ capability: resolution.capability, status: resolution.status,
       summary: summaryOf(resolution), runMode: !run.started ? 'not-running' as const
         : resolution.status === 'needs-choice' || mockedAtRun.has(resolution.capability) ? 'mock' as const : 'live' as const })),

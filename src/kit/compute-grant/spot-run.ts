@@ -1,3 +1,4 @@
+import { PAID_FALLBACK_ENV } from '../resource-facts/paid-fallback-env.js';
 import { brainTokenPath, installBrainToken } from './worker-local.js';
 import { spotScratch, releaseSpotScratch, spotRuntimePath } from './spot-heal.js';
 import { spawn } from 'node:child_process';
@@ -99,7 +100,7 @@ export async function runSteps(job: Assignment, signal: AbortSignal, get: Bundle
       if (gitText(repo, ['rev-parse', 'FETCH_HEAD']) !== job.head) throw Error('Unexpected spot head');
       gitText(repo, ['checkout', '--detach', job.head]);
     } else mkdirSync(repo);
-    const env: Record<string, string | undefined> = { HOME: homedir(), USERPROFILE: process.env.USERPROFILE, LOCALAPPDATA: process.env.LOCALAPPDATA, SystemRoot: process.env.SystemRoot, PATH: spotRuntimePath(), GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0' };
+    const env: Record<string, string | undefined> = { HOME: homedir(), USERPROFILE: process.env.USERPROFILE, LOCALAPPDATA: process.env.LOCALAPPDATA, SystemRoot: process.env.SystemRoot, PATH: spotRuntimePath(), GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0', [PAID_FALLBACK_ENV]: '0' };
     if (job.kind === 'review') {
       if (!base || !job.brainToken || !/^ebt_[a-f0-9]{64}$/.test(job.brainToken)) throw Error('Missing review brain');
       installBrainToken(job.brainToken, token);

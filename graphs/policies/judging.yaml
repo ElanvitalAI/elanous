@@ -1,4 +1,6 @@
 version: 1
+undo_records:
+  real_universe_terms: ['실제 앱', '설치본', '실기기', '고객', 'real app', 'installed app', 'real device', 'customer']
 split:
   must:
     - 데이터 손실
@@ -188,6 +190,14 @@ pr_facts_cache:
   # JUDGE-FACTS-COLD-CACHE (12-23): a reader goes on with the same list while it is younger than this. A changed rule drops every fact,
   # and one pass per tick needed about two hours to read 1,421 PRs again.
   local_total_sec: 1800
+  landed_text_refresh_min: 60 # source: #55043
+  landed_text_refresh_max: 20 # source: #55043
+
+# SC-2828: independent stale-record remeasurement capacity for the judge.
+undo_remeasure:
+  parts_per_run: 40 # SC-2828: bound the number of parts in one run.
+  time_limit_sec: 600 # SC-2828: allow remote scenes to finish while main moves.
+  servers: 4 # SC-2828: cap simultaneous remote servers.
 
 # JUDGE-POSTLAND-REVIEW-SUPPLY (src/judge-butler/postland-review.ts): each tick the judge requests the core review a waiting cell's
 # landed PR never had · at most this many new requests per tick · none while this many judge requests are still open.
@@ -253,3 +263,9 @@ round1_requirement_check:
     - key: coreEdge
       label: '핵심/엣지 분리'
       guidance: '핵심(필수)은 이 PR에서 닫고 엣지는 FU 칸 이름으로 분리했는지, 핵심만으로 PASS 가능한지 점검한다.'
+
+# Limits for one main receipt proof reading.
+main_receipt:
+  read_sec: 90
+  calls: 200
+  whole_log_sec: 25

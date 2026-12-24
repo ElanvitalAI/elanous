@@ -36,6 +36,8 @@ export interface DecisionEntry {
   resume?: { questionId: string; runId?: string };
   /** Original pending question, including its newlines; SCQA fields are short summaries. */
   pendingQuestion?: string;
+  /** Optional card-requested validation for an automatic answer. */
+  answerCheck?: { kind: 'council-approval'; option: string; files: string[] };
   /** DEC-TG — optional deadline (UTC). Cards remind the owner two hours before it. */
   dueAt?: string;
   crossCheck?: Array<{ seat: string; at: string; note: string }>;
@@ -46,4 +48,4 @@ export interface DecisionEntry {
   withdrawnAt?: string; withdrawReason?: string;
   history: Array<{ type: 'raised' | 'options-added' | 'decided' | 'withdrawn'; at?: string; by: string; version?: Versions; choice?: string; reason?: string }>;
 }
-export type RaiseInput = Pick<DecisionEntry, 'title' | 'category' | 'scqa' | 'options' | 'recommendation' | 'raisedBy' | 'refs' | 'dueAt' | 'resume' | 'pendingQuestion' | 'crossCheck' | 'crossCheckSkipped' | 'alternative' | 'dissent'> & { raisedAt?: string };
+export type RaiseInput = Pick<DecisionEntry, 'title' | 'category' | 'scqa' | 'options' | 'recommendation' | 'raisedBy' | 'refs' | 'dueAt' | 'resume' | 'pendingQuestion' | 'answerCheck' | 'crossCheck' | 'crossCheckSkipped' | 'alternative' | 'dissent'> & { raisedAt?: string };

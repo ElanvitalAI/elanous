@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-892EC436DF1BD136B544-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Run the readiness test and exercise pinned retry and open PR harvest through conductor nodes."
+    }
+  }
+}

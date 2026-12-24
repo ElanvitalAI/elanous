@@ -267,16 +267,20 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
     return { boardId, frameId, ...(media ? { mediaRef: media } : {}) };
   };
 
-  const checkedBoard = (boardId: string, board: unknown, opts: BoardValidationOptions): DesignBoard => {
+  const checkedBoard = (boardId: string, board: unknown, opts: BoardValidationOptions, restoringHistory = false): DesignBoard => {
     const checked = validateDesignBoard(board, opts);
     if (!checked.ok) {
       throw new Error(`cannot save invalid design board ${boardId}: ${checked.errors.join('; ')}`);
     }
     if (checked.board.id !== boardId) throw new Error(`design board id mismatch for ${boardId}: history contains ${checked.board.id}`);
-    const desktopFrames = checked.board.frames.filter(({ device }) => device === 'desktop');
-    const violations = lintDataElBoard({ ...checked.board, frames: desktopFrames });
-    if (violations.length > 0) {
-      throw new Error(`cannot save desktop design board ${boardId}: ${violations.map(({ message }) => message).join('; ')}`);
+    // History may contain a previously readable board predating the desktop data-el rule.
+    // New edits still pass the lint; restoration retains structural and identity checks.
+    if (!restoringHistory) {
+      const desktopFrames = checked.board.frames.filter(({ device }) => device === 'desktop');
+      const violations = lintDataElBoard({ ...checked.board, frames: desktopFrames });
+      if (violations.length > 0) {
+        throw new Error(`cannot save desktop design board ${boardId}: ${violations.map(({ message }) => message).join('; ')}`);
+      }
     }
     return checked.board;
   };
@@ -306,7 +310,7 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
     if (!current) throw new Error(`design board not found: ${boardId}`);
     const stack = current.history[direction];
     if (stack.length === 0) return current.board;
-    const restored = checkedBoard(boardId, stack.at(-1), opts);
+    const restored = checkedBoard(boardId, stack.at(-1), opts, true);
     const opposite = direction === 'undo' ? 'redo' : 'undo';
     writeRecord(restored, {
       ...current.history,
@@ -326,7 +330,11 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
     const summaries: DesignBoardSummary[] = [];
     for (const entry of entries) {
       const boardId = entry.name.slice(0, -'.json'.length);
-      const board = loadBoard(boardId);
+      let board: DesignBoard | null;
+      try { board = loadBoard(boardId); }
+      catch (error) {
+        throw new Error(`Cannot read design board file ${entry.name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
       if (board) summaries.push(summarizeBoard(board));
     }
     return summaries;
@@ -434,6 +442,7 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
         }
         case 'switch-device': {
           const current = baseBoard ?? requireExisting(mutation.boardId, opts);
+          if (current.id !== mutation.boardId) throw new Error(`mutation boardId mismatch: ${mutation.boardId} !== ${current.id}`);
           nextBoard = switchDesignDevice(current, mutation.device, {
             frameId: mutation.frameId,
             updatedAt: mutation.updatedAt ?? timestamp,

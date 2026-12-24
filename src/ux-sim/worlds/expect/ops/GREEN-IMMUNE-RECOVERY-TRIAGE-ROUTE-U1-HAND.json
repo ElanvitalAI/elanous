@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-IMMUNE-RECOVERY-TRIAGE-ROUTE-U1-HAND": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "U1-HAND recovery routing and failure identity"
+    }
+  }
+}

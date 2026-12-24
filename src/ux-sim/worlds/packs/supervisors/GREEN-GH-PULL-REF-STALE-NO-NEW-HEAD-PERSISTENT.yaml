@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GREEN-GH-PULL-REF-STALE-NO-NEW-HEAD-PERSISTENT
+    module: src/ux-sim/sim-world/supervisors/GREEN-GH-PULL-REF-STALE-NO-NEW-HEAD-PERSISTENT.ts

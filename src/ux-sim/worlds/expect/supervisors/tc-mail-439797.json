@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-439797": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "PR inventory KPI accountability routes to TC"
+    }
+  }
+}

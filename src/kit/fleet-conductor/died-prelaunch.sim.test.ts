@@ -19,7 +19,7 @@ test.each([
   expect(result.state).toBe('refused');
   // 출처: #43752 — runDiedBatch seeds goal A with 0 attempts and goal B with 2; a requeue must keep both unchanged
   expect(result.goals).toEqual([{ status: 'verified', attempts: 0 }, { status: 'verified', attempts: 2 }]);
-  expect(result.hold?.until).toBe(held ? '2026-12-07T01:00:00.000Z' : undefined);
+  expect(result.hold?.until).toBe(held ? '2026-12-07T00:20:00.000Z' : undefined);
   expect(result.prelaunchEvents).toEqual(held ? [] : [
     { kind: 'batch-died-prelaunch', batch: 'fc-placed', host: 'hand-a' },
   ]);

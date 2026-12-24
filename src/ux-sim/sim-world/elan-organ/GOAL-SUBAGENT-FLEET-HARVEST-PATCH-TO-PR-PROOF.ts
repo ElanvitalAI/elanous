@@ -49,6 +49,7 @@ async function harvest(ctx: SimWorldScenarioContext, f: ReturnType<typeof fixtur
   const ledger: Ledger = { goals: { [goal]: g }, pregates: {}, batches: { batch: { id: 'batch', host: 'synthetic-worker', goals: [goal], at,
     state: 'placed', account: null, executionPath: 'capsule', hostClass: 'local', goalKinds: { [goal]: 'implement' } } } };
   let drafts = 0; let refuse = refused;
+  const draftRequests: (boolean | undefined)[] = [];
   const ports = { hosts: () => ['synthetic-worker'], prView: () => null, crossStatus: () => new Map(),
     // A local subagent must not need a spot-host fact to hand its committed work to HQ.
     preemptible: () => body === 'child-harness',
@@ -57,7 +58,7 @@ async function harvest(ctx: SimWorldScenarioContext, f: ReturnType<typeof fixtur
     shipToHq: () => {
       const result = salvagePush({ id: 'synthetic', goal: 'Edit result.txt', baseSha: f.base, end,
         policy: loadSalvagePushPolicy(workerFleetPolicyPath()), ops: { git: args => f.git(f.checkout, args),
-          openDraftPr: () => { drafts++; if (refuse) throw Error('Synthetic PR door refusal'); return 'https://example.invalid/repo/pull/123'; } } });
+          openDraftPr: request => { drafts++; draftRequests.push(request.draft); if (refuse) throw Error('Synthetic PR door refusal'); return 'https://example.invalid/repo/pull/123'; } } });
       return result.prUrl ? { ok: true, pr: 123, head: f.git(f.checkout, ['rev-parse', 'HEAD']) }
         : { ok: false, detail: result.line };
     },
@@ -66,7 +67,7 @@ async function harvest(ctx: SimWorldScenarioContext, f: ReturnType<typeof fixtur
   writeFileSync(ledgerPath(d), JSON.stringify(ledger));
   nodeHarvest(d); await nodeShipRound(d);
   const events = () => readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(s => JSON.parse(s));
-  return { d, rows: () => readLedger(d), events, drafts: () => drafts, retry: async () => { refuse = false; nodeHarvest(d); await nodeShipRound(d); } };
+  return { d, rows: () => readLedger(d), events, drafts: () => drafts, draftRequests, retry: async () => { refuse = false; nodeHarvest(d); await nodeShipRound(d); } };
 }
 
 function judge(ctx: SimWorldScenarioContext, checks: Record<string, boolean>) {
@@ -83,6 +84,10 @@ const shipScenarios: readonly SimWorldScenario[] = [{
     if (!local.ok) return local;
     const f = fixture(join(ctx.universeRoot, 'git'), false);
     const sub = await harvest(ctx, f, 'subagent', false); const child = await harvest(ctx, f, 'child-harness', false);
+    for (const [body, requests] of [['subagent', sub.draftRequests], ['child-harness', child.draftRequests]] as const) {
+      if (requests.length !== 1 || requests[0] !== true)
+        return { ok: false as const, diff: `${body} salvage draft requests expected [true], observed ${JSON.stringify(requests)}.` };
+    }
     const row = sub.rows().batches.batch!.outcomes?.[0]; const other = child.rows().batches.batch!.outcomes?.[0];
     // The inherited handoff door keeps the same manifest contract; no subagent-specific serialization.
     const art = join(ctx.universeRoot, 'artifacts'); mkdirSync(art);
@@ -138,9 +143,12 @@ async function localSalvage(ctx: SimWorldScenarioContext, mode: 'commit' | 'empt
   const f = fixture(join(ctx.universeRoot, `local-${mode}`), mode === 'empty', false);
   const initial = { ...end, state: 'blocked' as const, reason: 'done without artifact: no PR named' };
   let drafts = 0;
+  let requestedDraft: boolean | undefined;
   const result = salvagePush({ id: 'local', goalId: goal, goal: 'Edit result.txt', baseSha: f.base, end: initial,
     policy: loadSalvagePushPolicy(workerFleetPolicyPath()), ops: { git: args => f.git(f.checkout, args),
-      openDraftPr: () => { drafts++; if (mode === 'refused') throw Error('Synthetic PR door refusal'); return 'https://example.invalid/repo/pull/123'; } } });
+      openDraftPr: request => { drafts++; requestedDraft = request.draft; if (mode === 'refused') throw Error('Synthetic PR door refusal'); return 'https://example.invalid/repo/pull/123'; } } });
+  if (mode === 'commit' && requestedDraft !== true)
+    return { ok: false as const, diff: `Salvage PR draft expected true, observed ${String(requestedDraft)}.` };
   const completed = endAfterSalvage(initial, result);
   // runFleetBatch appends this marker to successful PR-bearing completion envelopes.
   f.summary = completed.state === 'done' ? `${completed.reply}\nCHILD_RESULT ${goal} pr=123`

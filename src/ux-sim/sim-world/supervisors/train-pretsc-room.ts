@@ -1,14 +1,19 @@
 // TRAIN-PRETSC-ROOM: exercise the live freshness port; only host probes and the external runner are fake.
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { livePaths, livePorts } from '../../../land-graph/train/live.js';
 import { parseLandTrainPolicy } from '../../../land-graph/train/plan.js';
 import { resetResourceFactsCache } from '../../../kit/resource-facts/facts.js';
 import { recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
+import { refuseProductionLedgerWriteInTest } from '../../../harness/ledger-write-guard.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 async function runRoom(ctx: Parameters<SimWorldScenario['run']>[0], mode: 'normal' | 'duplicate' | 'unknown') {
-    const root = join(ctx.universeRoot, `pretsc-room-${mode}`);
+    // A verifier may put its TMPDIR beneath the operational root, where test ledger writes are correctly refused.
+    const proposedRoot = join(ctx.universeRoot, `pretsc-room-${mode}`);
+    const isolated = refuseProductionLedgerWriteInTest(join(proposedRoot, 'land-graph'), 'resource-ledger')
+      ? mkdtempSync('/tmp/train-pretsc-room-') : null;
+    const root = join(isolated ?? ctx.universeRoot, `pretsc-room-${mode}`);
     const bin = join(root, 'bin'), log = join(root, 'events');
     mkdirSync(bin, { recursive: true });
     mkdirSync(join(root, 'tools'), { recursive: true });
@@ -22,7 +27,8 @@ async function runRoom(ctx: Parameters<SimWorldScenario['run']>[0], mode: 'norma
     Object.assign(process.env, env); resetResourceFactsCache();
     try {
       const hosts = ['sim-slot-a', 'sim-slot-b', 'sim-slot-c'], at = new Date().toISOString();
-      recordWorldEvents(hosts.map(host => ({ event: 'world-actor' as const, at, by: 'loop:guardian', actor: { id: 'host:' + host, kind: 'host' as const, host, mode: 'owner' as const, registered: true, owner: 'RES', meta: { roles: ['gate'], preemptible: false, health: 'healthy', registryHealth: 'ready', factsAt: at, ncpu: 32, load1: 0, readiness: { at, verdict: 'ready', passed: ['base', 'pty_spawn'], failed: [] }, diskFreeMb: 65536, capacity: { memGb: 64 }, memAvailGb: 60 } } })), env.RESOURCE_FACTS_LEDGER);
+      // 3f9f1ab4a8: the tsc lane requires a measured gate_mirror before shard work.
+      recordWorldEvents(hosts.map(host => ({ event: 'world-actor' as const, at, by: 'loop:guardian', actor: { id: 'host:' + host, kind: 'host' as const, host, mode: 'owner' as const, registered: true, owner: 'RES', meta: { roles: ['gate'], preemptible: false, health: 'healthy', registryHealth: 'ready', factsAt: at, ncpu: 32, load1: 0, readiness: { at, verdict: 'ready', passed: ['base', 'pty_spawn', 'gate_mirror'], failed: [] }, diskFreeMb: 65536, capacity: { memGb: 64 }, memAvailGb: 60 } } })), env.RESOURCE_FACTS_LEDGER);
       const policy = parseLandTrainPolicy(readFileSync(join(process.cwd(), 'graphs/policies/land-train.yaml'), 'utf8'));
       policy.check.tscHosts = hosts.join(' ');
       policy.freshness.pretscHostFit = { ...policy.freshness.pretscHostFit!, waitPollSec: 0.05 };
@@ -39,6 +45,7 @@ async function runRoom(ctx: Parameters<SimWorldScenario['run']>[0], mode: 'norma
     } finally {
       for (const [k, v] of saved) if (v === undefined) delete process.env[k]; else process.env[k] = v;
       resetResourceFactsCache();
+      if (isolated) rmSync(isolated, { recursive: true, force: true });
     }
 }
 

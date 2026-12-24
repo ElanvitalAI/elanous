@@ -105,6 +105,13 @@ export function resolveHandModelAlias(hand: Pick<ActivePoolHandLike, 'model' | '
   return raw;
 }
 
+/** May a hand on this model take a new cell itself? The same names and limits the filter below reads; an unknown model may. */
+export function activePoolModelAllowed(hand: Pick<ActivePoolHandLike, 'model' | 'runtime'>, pool: ActivePoolPolicy): boolean {
+  const alias = resolveHandModelAlias(hand, pool);
+  if (!alias) return true;
+  return Object.hasOwn(pool.models, alias) ? (pool.models[alias] ?? 0) > 0 : pool.others === 'allow';
+}
+
 const isMainSubscriptionHand = (h: Pick<ActivePoolHandLike, 'seat' | 'runtime' | 'pacedBy'>): boolean => {
   const rt = (h.runtime ?? '').trim().toLowerCase();
   if (rt === 'claude-code' || rt === 'claude-hand' || rt === 'agy' || rt === 'agy-hand') return true;

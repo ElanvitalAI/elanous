@@ -110,7 +110,7 @@ describe('train sense → think only on change (TWO-TIER-CLOCK slice 2)', () => 
     expect(v.think).toBe(true);
     expect(v.why).toContain('carry 2');
     expect(v.gone).toEqual([9]);
-    expect(senseCars({ ...prev, carry: 0 }, fp, T0 + MIN, 30).think).toBe(false);
+    expect(senseCars({ ...prev, carry: 0 }, fp, T0 + MIN, 30).think).toBe(true);
   });
 
   test('state file round-trips · unreadable = null (the tick thinks)', () => {

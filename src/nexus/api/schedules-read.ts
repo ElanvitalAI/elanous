@@ -17,6 +17,8 @@ import { checkAuth } from './meta-auth.js';
 import type { MetaApiOpts } from './meta-api-opts.js';
 import { listScheduleRuns } from '../../domains/schedule-runs.js';
 import { listLoops } from '../../loops/registry.js';
+import { nextRuns } from '../../domains/next-runs.js';
+import { CHAT_CLOCK, CONVERSATION_GONE, chatAutomationId, chatAutomationTitle } from '../../domains/chat-clock.js';
 
 export interface SchedulesReadDeps {
   rows?: () => ScheduleRow[];
@@ -56,6 +58,9 @@ interface ScheduleCard {
   registryEnabled: boolean;
   next: string[];
   lastRun: { at: string; status: string | null; exit: number | null; durationMs: number | null; via: string | null } | null;
+  /** An Automation the person set in the chat: what they called it and when it repeats. Null for every other schedule. */
+  automation: { id: string; title: string; rule: string; timeZone: string;
+    /** Still on the crontab, from before the service had its own clock. */ old: boolean; conversationGone: boolean } | null;
   flags: string[];
   pid?: number | null;
   lastExit?: number | null;
@@ -68,6 +73,15 @@ function registryRows(): ScheduleRow[] {
     const db = new Database(schedulesDbPath(), { readonly: true });
     try { return listSchedules(db); } finally { db.close(); }
   } catch { return []; }
+}
+
+/** The time zone each chat Automation was set in (read only; no table yet = none). */
+function chatClockZones(): Map<string, string> {
+  if (!existsSync(schedulesDbPath())) return new Map();
+  try {
+    const db = new Database(schedulesDbPath(), { readonly: true });
+    try { return new Map((db.query('SELECT id, timezone FROM chat_clock').all() as Array<{ id: string; timezone: string }>).map(r => [r.id, r.timezone])); } finally { db.close(); }
+  } catch { return new Map(); }
 }
 
 /** Match persisted TOX task identity to an *active* daemon subscription, not to registry.enabled. */
@@ -137,8 +151,11 @@ function inventory(deps: SchedulesReadDeps): { cards: ScheduleCard[]; names: Map
       last_seen: null, last_run: null, note: null, managed_by: 'manual', raw: line, run_via: 'crontab' });
   }
   const names = new Map<string, string>();
+  const zones = rows.some(row => row.run_via === CHAT_CLOCK) ? chatClockZones() : new Map<string, string>();
   const cards: ScheduleCard[] = rows.map(row => {
-    const next = futureRuns(row, now);
+    const zone = zones.get(row.id);
+    const next = zone && row.cron ? nextRuns(row.cron, now, 5, { timeZone: zone }) : futureRuns(row, now);
+    const automationId = chatAutomationId(row.command);
     const state = computeScheduleState({ row, crontabLines: lines, triggerRegistered: triggers.has(row.id),
       launchdLoaded: false, now, nextRuns: next });
     names.set(row.id, row.name);
@@ -147,6 +164,8 @@ function inventory(deps: SchedulesReadDeps): { cards: ScheduleCard[]; names: Map
       cron: row.cron, intervalMs: row.interval_ms, command: row.command ? redactSecretText(row.command) : null,
       runVia: row.run_via ?? null, category: row.category ?? null, domain: row.domain ?? null,
       note: row.note ? redactSecretText(row.note) : null,
+      automation: automationId && row.cron ? { id: automationId, title: redactSecretText(chatAutomationTitle(automationId) ?? row.name), rule: row.cron,
+        timeZone: zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, old: row.run_via !== CHAT_CLOCK, conversationGone: row.disabled_reason === CONVERSATION_GONE } : null,
       state, registryEnabled: !!row.enabled, next,
       lastRun: row.last_run ? { at: row.last_run, status: row.last_status ?? null, exit: row.last_exit ?? null,
         durationMs: row.last_duration_ms ?? null, via: row.last_via ?? null } : null,
@@ -171,7 +190,7 @@ function inventory(deps: SchedulesReadDeps): { cards: ScheduleCard[]; names: Map
   }
   for (const launch of launches) {
     cards.push({ id: `launchd:${launch.label}`, name: launch.label.slice('com.elanous.'.length), source: 'launchd',
-      cron: null, intervalMs: null, command: null, runVia: 'launchd', category: 'maintenance', domain: 'elanous', note: null, state: 'live', registryEnabled: false, next: [],
+      cron: null, intervalMs: null, command: null, runVia: 'launchd', category: 'maintenance', domain: 'elanous', note: null, automation: null, state: 'live', registryEnabled: false, next: [],
       lastRun: null, flags: ['no-history'], pid: launch.pid, lastExit: launch.lastExit });
   }
   const commands = new Map(rows.map(row => [row.id, row.command]));

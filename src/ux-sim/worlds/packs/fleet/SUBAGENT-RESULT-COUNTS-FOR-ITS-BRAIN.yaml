@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SUBAGENT-RESULT-COUNTS-FOR-ITS-BRAIN
+    module: src/ux-sim/sim-world/fleet/SUBAGENT-RESULT-COUNTS-FOR-ITS-BRAIN.ts

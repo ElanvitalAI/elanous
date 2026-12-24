@@ -134,7 +134,7 @@ test('a body without a folder of its own passes the same judge', async () => {
     const say = (text: string) => { task.state = 'done'; return { task, events: (async function* () { yield { type: 'done' as const, text }; })() }; };
     registry.spawn = (() => say('CHILD_HARNESS_END blocked I have not read it yet')) as typeof registry.spawn;
     registry.canResume = () => true;
-    registry.resume = (() => { asks++; return say(asks === 1 ? 'CHILD_HARNESS_END blocked still reading' : 'The answer is 4.'); }) as typeof registry.resume;
+    registry.resume = (() => { asks++; return say(asks === 1 ? 'CHILD_HARNESS_END blocked still reading' : 'The answer is 4.\nBLOCKED: the live reading needs HQ'); }) as typeof registry.resume;
     const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'light', repo: null, universe: 'test' }), stateRoot: dir, configDir: dir }, loadElanWorkdirPolicy());
     const driver = createSubagentCapsuleFleetDriver(registry, () => ({ definition: { name: 'test', systemPrompt: '' }, tools: [], dispatchTool: async () => '' }), undefined,
       { continueSettings: { maxContinues: 3, perTurnWallMs: 60_000 } }, { read: () => null as never, record: () => {} });

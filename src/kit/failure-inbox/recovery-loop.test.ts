@@ -32,7 +32,7 @@ test('a failed recovery capsule is placed again once, then kept failed once plac
       const ledger = readLedger({ dir });
       for (const batch of Object.values(ledger.batches)) if (batch.state === 'placed') batch.state = 'harvested';
       const row = Object.values(ledger.goals)[0]!;
-      ledger.goals[row.id] = { ...row, status: 'failed', summary, pr: null };
+      ledger.goals[row.id] = { ...row, status: 'failed', summary, pr: null, host: 'hand-1', triedHosts: ['hand-0'], files: ['src/example.ts'] };
       writeJsonAtomic(join(dir, 'ledger.json'), ledger);
     };
     expect(place(1).outcome).toBe('placed');
@@ -45,6 +45,8 @@ test('a failed recovery capsule is placed again once, then kept failed once plac
     await sweepFailures(root, NOW + 3 * 60_000, { brain: async () => 'P0 surgery STRUCTURAL', register() {} });
     const replaced = goal() as typeof spent & { previousRepairs?: { status: string; summary?: string }[] };
     expect(replaced.status).toBe('verified');
+    expect(replaced.triedHosts).toEqual(['hand-0', 'hand-1']);
+    expect(replaced.files).toEqual(['src/example.ts']);
     expect(replaced.attempts).toBe(1); // 출처: graphs/policies/fleet-conductor.yaml placement.retry_max — one failed capsule spends one attempt
     expect(replaced.previousRepairs).toEqual([expect.objectContaining({ status: 'failed', summary: 'first capsule failed' })]);
     expect(place(4).outcome).toBe('placed');

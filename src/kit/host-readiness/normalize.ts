@@ -9,9 +9,10 @@ import { isSpotFact } from '../resource-facts/spot-fact.js';
 import type { HostFact } from '../resource-facts/types.js';
 import type { HostSweepResult, SshPort } from './live.js';
 import { checkoutScript, type ReadinessPolicy } from './index.js';
+import { refreshMainCopy } from './main-copy.js';
 import { isWindowsHost } from './windows.js';
 
-export type Repair = 'fixed-kit' | 'spot-kit' | 'brain-auth' | 'brain-copy-cleanup';
+export type Repair = 'main-copy' | 'fixed-kit' | 'spot-kit' | 'brain-auth' | 'brain-copy-cleanup';
 export type Apply = (action: Repair, fact: HostFact, missing: string[]) => Promise<boolean>;
 
 export const usesRelay = isSpotFact;
@@ -48,8 +49,14 @@ export function repairs(h: HostFact, r: HostSweepResult, pulled = false): Repair
     actions.push('brain-copy-cleanup');
   }
   if (!h.paid || !h.paidApproved || !h.tags?.some(t => ['billing:fixed', 'billing:spot', 'billing:ondemand'].includes(t))) return actions;
+  if (r.mainOld) actions.push('main-copy');
   if (usesRelay(h) && (r.checks.some(c => !c.ok && ['node_modules', 'gate_mirror'].includes(c.id))
     || ['data_disk', 'root_scratch'].every(id => r.checks.some(c => !c.ok && c.id === id)))) actions.push('spot-kit');
+  // A spot host without a separate data volume satisfies data_disk via root_scratch (~/fleet-work on /);
+  // if neither passed, spot-kit (catchupStep) creates ~/fleet-work so remeasurement can restore B-PREGATE/B-SHARD.
+  const missingSpotScratch = r.checks.some(c => !c.ok && c.id === 'data_disk')
+    && !r.checks.some(c => c.ok && c.id === 'root_scratch');
+  if (usesRelay(h) && missingSpotScratch && !actions.includes('spot-kit')) actions.push('spot-kit');
   const restoreModules = !usesRelay(h) && r.passed?.includes('work_tree') && r.failed.includes('node_modules');
   if (restoreModules || r.checks.some(c => !c.ok && ['work_tree', 'repo', 'git_identity', 'gate_runtime'].includes(c.id))) actions.push('fixed-kit');
   if (pulled) return actions; // A lease-bound brain never receives a mirrored login.
@@ -109,6 +116,7 @@ node -e '
 ' 2>/dev/null`;
       return (await ssh(host, script, policy.sweep.probeTimeoutS * 1000)).status === 0;
     }
+    if (action === 'main-copy') return refreshMainCopy(host, ssh, policy.sweep.probeTimeoutS * 1000);
     if (action === 'spot-kit') {
       const spot = await import('../../res-graphs/spot-workers.js');
       return (await spot.catchupStep(spot.liveDeps(), host)).status === 0;
@@ -151,7 +159,7 @@ fi`);
       // Install where the readiness probe actually looks. Leave existing trees untouched.
       const remoteRepo = '~/' + policy.repoPaths[0]!;
       const target = remoteHomePath(remoteRepo);
-      script.push(`if [ ! -e ${target} ]; then`, `mkdir -p "$(dirname ${target})"`,
+      script.push(checkoutScript(policy.repoPaths), `if [ -z "$R" ] && [ ! -e ${target} ]; then`, `mkdir -p "$(dirname ${target})"`,
         fleetCheckoutScript({ ...fleet, placement: { ...fleet.placement, remoteRepo } }),
         'bun install --frozen-lockfile', 'fi');
       if (missing.includes('work_tree')) {

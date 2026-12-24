@@ -38,6 +38,7 @@ describe('land graph gh target', () => {
     expect(resolveLandRepo({ env: {}, cfgRepo: join(root, 'missing'), defaultRoot: root })).toEqual({ root, slug: 'acme/widget' });
     expect(resolveLandRepo({ env: {}, defaultRoot: join(root, 'missing') })).toEqual({ root: null, slug: null });
     expect(ghInvocation(['pr', 'list'], { root, slug: 'acme/widget' })).toEqual({ args: ['pr', 'list', '--repo', 'acme/widget'], cwd: root });
+    expect(ghInvocation(['api', 'repos/acme/widget/pulls/1'], { root, slug: 'acme/widget' })).toEqual({ args: ['api', 'repos/acme/widget/pulls/1'], cwd: root }); // gh api refuses --repo
   });
 
   test('tick from a non-repo cwd passes --repo to every gh call', async () => {

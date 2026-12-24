@@ -4,7 +4,7 @@
     "supervisors/GOAL-SPOT-GATE-MIRROR-PUSH-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-22 SPOT-GATE-MIRROR-PUSH",
-      "reason": "role:gate/test readiness requires the gate mirror; a host with no mirror or an empty mirror is held from pregate · full-gate · tsc and a desk push to it is rc 128; seeding refs/heads/main admits it and the push is rc 0. A hand-only host without a mirror stays in hand-placement."
+      "reason": "role:gate/test readiness requires the gate mirror; a host with no mirror or an empty mirror is held from pregate · full-gate · tsc and a desk push to it is rc 128; the contract exposes the seeding remedy, and seeding refs/heads/main admits it. A hand-only host stays in hand-placement."
     }
   }
 }

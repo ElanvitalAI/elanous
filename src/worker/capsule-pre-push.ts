@@ -45,11 +45,15 @@ export function capsulePushSetup(): string {
     'dir="$meta/capsule-hooks"',
     'mkdir -p "$dir" || exit 1',
     'old=$(git rev-parse --path-format=absolute --git-path hooks) || exit 1',
-    'if [ "$old" != "$dir" ]; then',
+    // PUSH-CHECK-NOT-ITSELF: a link to another push check would look for its files in this folder and so call this one again, without end
+    // (12-24 07:18: one scene became 5,286 processes and 62 GB, and a spot stopped answering). The other check is called where it lives.
+    '[ "$dir/previous" -ef "$dir/pre-push" ] && { rm -f "$dir/previous" || exit 1; }',
+    'if ! [ "$old" -ef "$dir" ]; then',
     '  for f in "$old"/*; do',
     '    [ -f "$f" ] && [ -x "$f" ] || continue',
     '    name=$(basename "$f")',
     '    case "$name" in pre-push) name=previous ;; check.ts|settings.json|passed|feedback|events.jsonl|previous) continue ;; esac',
+    `    if [ "$name" = previous ] && [ -f "$old/check.ts" ]; then rm -f "$dir/previous"; printf '#!/bin/sh\\nexec "%s/pre-push" "$@"\\n' "$old" > "$dir/previous" || exit 1; [ "$windows" ] || chmod +x "$dir/previous" || exit 1; continue; fi`,
     '    if [ "$windows" ]; then cp -f "$f" "$dir/$name"; else ln -sf "$f" "$dir/$name"; fi || exit 1',
     '  done',
     'fi',
@@ -103,9 +107,9 @@ export function pushCheckPassed(dir: string, head: string): boolean {
 }
 
 // A preemptible capsule hands HQ a ref instead of pushing. Measure that ref here, before advertising it.
-export function checkShipHead(cwd: string, dir: string | undefined, head: string): void {
-  if (dir) execFileSync('bun', [join(dir, 'check.ts'), '--ship'], {
-    cwd, input: `HEAD ${head} refs/heads/ship -\n`, stdio: ['pipe', 'pipe', 'pipe'],
+export function checkShipHead(cwd: string, dir: string | undefined, head: string, push?: { remote: string; url: string; localRef: string; remoteRef: string; oldHead: string }): void {
+  if (dir) execFileSync('bun', [join(dir, 'check.ts'), push?.remote ?? 'origin', push?.url ?? '', '--ship'], {
+    cwd, input: `${push?.localRef ?? 'HEAD'} ${head} ${push?.remoteRef ?? 'refs/heads/ship'} ${push?.oldHead ?? '0'.repeat(40)}\n`, stdio: ['pipe', 'pipe', 'pipe'],
   });
 }
 

@@ -6,8 +6,10 @@ import { fedGitDir } from '../../fed-state/kpi.js';
 // author dates can both differ from the first-parent merge time.
 export function lagMinutes(log: string | null, nowMs: number): number | null {
   if (log === null || !Number.isFinite(nowMs)) return null;
-  if (!log.trim()) return 0;
-  const times = log.trim().split('\n').map(Number);
+  if (log === '') return 0;
+  const lines = log.replace(/\n$/, '').split('\n');
+  if (lines.some(line => !/^\d+$/.test(line))) return null;
+  const times = lines.map(Number);
   const oldest = times.reduce((a, b) => Math.min(a, b));
   return Number.isFinite(oldest) ? Math.max(0, Math.floor((nowMs - oldest * 1000) / 60_000)) : null;
 }

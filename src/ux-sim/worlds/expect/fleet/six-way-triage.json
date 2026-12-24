@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A line without a proof goes back alone, and the walk ends with every line met."
+    },
+    "fleet/SIX-WAYS-PREREQUISITE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An earlier cell that is not on main: the goal waits for it, the cell goes first, and the goal goes on from its own files when it lands."
+    },
+    "fleet/SIX-WAYS-SPLIT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A goal that is more than one body can do becomes one goal per line; together they are its lines, the fleet starts them first, and the goal waits."
+    },
+    "fleet/SIX-WAYS-PARTIAL": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The proven lines are delivered, the rest becomes a goal of its own, and the cell is not green while that one is open."
+    },
+    "fleet/SIX-WAYS-CRITERIA": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A line the code contradicts goes to the author once; a proof that shows less than its line is sent back, and after the second one the line stays open."
+    },
+    "fleet/SIX-WAYS-DONE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "What is on main already is closed with a scene that is green without a change; the word alone is not enough."
+    },
+    "fleet/SIX-WAYS-NOT-MONEY-NOR-SECRETS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Goals about secrets, money, deletion or customers, and refused rights, take none of the six ways."
+    }
+  }
+}

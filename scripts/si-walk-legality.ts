@@ -7,7 +7,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { graphDocument } from '../src/graph-v2/graph-document.js';
 
 export interface SiPipelineGraphSpec {
   readonly graphId: string;
@@ -51,7 +51,7 @@ interface RawSiPipelineYaml {
 
 /** `graphs/units/si-pipeline/si-pipeline.yaml` 에서 합법 전이 인접 맵을 로드한다. */
 export function loadSiPipelineAdjacency(yamlPath: string): SiPipelineGraphSpec {
-  const raw = parseYaml(readFileSync(yamlPath, 'utf8')) as RawSiPipelineYaml;
+  const raw = graphDocument(readFileSync(yamlPath, 'utf8'), yamlPath) as RawSiPipelineYaml;
   if (!raw || typeof raw !== 'object' || typeof raw.entry_node !== 'string' || !raw.entry_node) {
     throw new Error(`invalid si-pipeline yaml (missing entry_node): ${yamlPath}`);
   }

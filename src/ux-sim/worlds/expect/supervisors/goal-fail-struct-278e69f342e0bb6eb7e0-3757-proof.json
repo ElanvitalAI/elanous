@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-278E69F342E0BB6EB7E0-3757-PROOF": {
+      "expect": "green",
+      "greenSince": "FAIL-STRUCT-278E69F342E0BB6EB7E0-3757",
+      "reason": "A merged/closed PR resolves its land-graph merge-conflict incident on the sweep before the tick climbs; an open or unreadable PR still climbs, so the owner-sla card's cause is gone and the x3 signature cannot re-mint."
+    }
+  }
+}

@@ -50,7 +50,7 @@ const EXPECTED: Record<string, string> = {
   'incident-same-pr-rerefused-once': 'ticks 3 · requests 1 · cases 1',
   'incident-no-owner-coordinator': 'owner TC · basis fallback',
   'incident-pr-body-writer-wins': 'owner UX · basis pr-body',
-  'incident-owner-silent-escalates': 'ladder branch-seat,TC,OP · after 0 · state escalated',
+  'incident-owner-silent-escalates': 'ladder branch-seat,TC,RUN-DOCTOR · after 0 · state escalated',
   'incident-owner-push-resolves': 'resolved · landed · acted 1/1',
   'incident-flood-cap': 'tick1 8 · tick2 4 · deferred 4',
   'ready-excludes-gate-refused': 'ready 0 · gate-refused 1 · cause kept',

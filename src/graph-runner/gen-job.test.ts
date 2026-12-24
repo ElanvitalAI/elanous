@@ -43,6 +43,16 @@ describe('generation jobs', () => {
     expect(f.logs.at(-1)).toEqual({ provider: 'first', phase: 'cost', usd: 0.25 });
     expect(f.rows.size).toBe(0);
   });
+  test('empty provider file is not completed and retry reuses the paid job', async () => {
+    const f = fixture(); const p = f.provider('first', [{ state: 'done', resultId: 'result' }]);
+    p.instance.fetch = async () => ({ bytes: new Uint8Array(), mime: 'video/mp4' });
+    expect(await runGenJob(f.request([p.instance]), f.ports)).toMatchObject({ exit: 'needs-human', why: 'The result is ready but could not be kept: Provider returned an empty file' });
+    expect(f.stored).toEqual([]);
+    expect(f.rows.get('key')).toEqual({ provider: 'first', jobId: 'first-job' });
+    p.instance.fetch = async () => ({ bytes: new Uint8Array([7]), mime: 'video/mp4' });
+    expect(await runGenJob(f.request([p.instance]), f.ports)).toMatchObject({ exit: 'done', mediaRef: 'media:one' });
+    expect(p.submits()).toBe(1);
+  });
   test('event is only a wakeup and unknown IDs do not match', async () => {
     const f = fixture(); const p = f.provider('first', [{ state: 'done', resultId: 'result' }]);
     f.rows.set('key', { provider: 'first', jobId: 'first-job' });

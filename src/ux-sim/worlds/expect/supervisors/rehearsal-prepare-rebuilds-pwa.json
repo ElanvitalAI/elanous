@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REHEARSAL-PREPARE-REBUILDS-PWA": {
+      "expect": "green",
+      "greenSince": "0.4.27 REHEARSAL-PREPARE-REBUILDS-PWA",
+      "reason": "The real remote prepare and critpath CLI reuse the transferred release and reject a mismatched cut."
+    }
+  }
+}

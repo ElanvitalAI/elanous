@@ -97,6 +97,7 @@ export function liveClaimUntil(claim: CellClaim | null | undefined, owner: strin
 // ── open PRs naming a cell ──────────────────────────────────────────────────────────────────────────────────────────
 export interface OpenPrLike {
   readonly number?: number;
+  readonly branch?: string | null;
   readonly title?: string | null;
   readonly body?: string | null;
   readonly cell?: string | null;
@@ -129,18 +130,25 @@ export function titleHeadCells(title: string): string[] {
   return out;
 }
 
-/** Every cell id a PR names: its `cell` field · the title head form · `(CELL)` anywhere in the title · body `칸:` lines. */
+/** Every cell id a PR names, in the board's upper-case id form: its `cell` field · id-shaped tokens of its branch · the title
+ *  head form · `(CELL)` anywhere in the title · body `칸:` lines. CELL-PR-LINK-READ-BY-ASSIGN-REST-SHARED-LOOKUP — the one
+ *  shared lookup behind work next · work who · assignment, so a PR that names its cell only in the branch (or only in the body)
+ *  is still that cell's PR on every door. Over-collected inert tokens are harmless: the map is keyed by real board cell ids. */
 export function prCellIds(pr: OpenPrLike): Set<string> {
   const ids = new Set<string>();
-  if (pr.cell?.trim()) ids.add(pr.cell.trim());
+  const add = (id: string): void => { const up = id.toUpperCase(); if (ID_RE.test(up)) ids.add(up); };
+  if (pr.cell?.trim()) add(pr.cell.trim());
+  // branch tokens: split on `/` `_` `.` and spaces — never on `-` (ids keep their hyphens); a capsule UUID segment starts
+  // with a digit so it never passes ID_RE, and inert id-shaped tokens (a seat prefix) key nothing on a board.
+  for (const tok of (pr.branch ?? '').split(/[\/\s_.]+/u)) add(tok);
   const title = pr.title ?? '';
-  for (const id of titleHeadCells(title)) ids.add(id);
-  for (const m of title.matchAll(PAREN_RE)) ids.add(m[1]!);
+  for (const id of titleHeadCells(title)) add(id);
+  for (const m of title.matchAll(PAREN_RE)) add(m[1]!);
   for (const line of (pr.body ?? '').split(/\r?\n/u)) {
     const m = BODY_LINE_RE.exec(line);
     if (!m) continue;
     const head = m[1]!.split(/[(（—–]/u)[0]!.replace(/[`*]/g, ' ');
-    for (const tok of head.split(/[\s·,+/&]+/u)) if (ID_RE.test(tok)) ids.add(tok);
+    for (const tok of head.split(/[\s·,+/&]+/u)) add(tok);
   }
   return ids;
 }
@@ -247,14 +255,34 @@ export function cellBusyWhy(cell: BusyCell, facts: CellBusyFacts, p: CellBusyPol
 /** Goal statuses of a conductor goal still being built (queued for a batch · placed · autopsied for a retry · shipping). */
 export const CONDUCTOR_IN_FLIGHT = ['routed', 'written', 'verified', 'placed', 'autopsy', 'ship'] as const;
 
-/** cell id → why the fleet conductor holds it (its ledger goal row in flight on this board) · a harness ask (no cell) is skipped. */
-export function conductorGoalsInFlight(ledger: unknown, version: string): Map<string, string> {
-  const out = new Map<string, string>();
-  const goals = (ledger as { goals?: Record<string, { id?: string; version?: string; status?: string; host?: string; batch?: string; askRunId?: string }> } | null)?.goals;
-  if (!goals || typeof goals !== 'object') return out;
+/** In-flight goal rows of this board (the shared base of both conductor views) — a harness ask (no cell) is skipped. */
+function* inFlightGoalRows(ledger: unknown, version: string): Generator<{ key: string; g: { id?: string; version?: string; status?: string; host?: string; batch?: string; askRunId?: string; pr?: number | null } }> {
+  const goals = (ledger as { goals?: Record<string, { id?: string; version?: string; status?: string; host?: string; batch?: string; askRunId?: string; pr?: number | null }> } | null)?.goals;
+  if (!goals || typeof goals !== 'object') return;
   for (const [id, g] of Object.entries(goals)) {
     if (!g || g.askRunId || g.version !== version || !(CONDUCTOR_IN_FLIGHT as readonly string[]).includes(String(g.status))) continue;
-    out.set(g.id ?? id, `fleet conductor goal ${g.status}${g.host ? ` on ${g.host}` : ''}${g.batch ? ` (${g.batch})` : ''}`);
+    yield { key: g.id ?? id, g };
+  }
+}
+
+/** cell id → why the fleet conductor holds it (its ledger goal row in flight on this board · its `pr` when the goal names one) ·
+ *  a harness ask (no cell) is skipped. */
+export function conductorGoalsInFlight(ledger: unknown, version: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const { key, g } of inFlightGoalRows(ledger, version))
+    out.set(key, `fleet conductor goal ${g.status}${g.host ? ` on ${g.host}` : ''}${g.batch ? ` (${g.batch})` : ''}${typeof g.pr === 'number' ? ` · pr #${g.pr}` : ''}`);
+  return out;
+}
+
+/** cell id → the fleet conductor's in-flight goal PR numbers for it (the goal row's `pr`) — the fleet goal.pr half of the shared
+ *  lookup: work who includes them as the cell's evidence PRs (receipts · land ledger read for them too). */
+export function conductorGoalPrsInFlight(ledger: unknown, version: string): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  for (const { key, g } of inFlightGoalRows(ledger, version)) {
+    if (typeof g.pr !== 'number') continue;
+    const list = out.get(key) ?? [];
+    if (!list.includes(g.pr)) list.push(g.pr);
+    out.set(key, list);
   }
   return out;
 }

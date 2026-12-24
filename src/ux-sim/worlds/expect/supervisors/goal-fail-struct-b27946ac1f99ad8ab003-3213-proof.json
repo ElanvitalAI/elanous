@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-B27946AC1F99AD8AB003-3213-PROOF": {
+      "expect": "green",
+      "greenSince": "FAIL-STRUCT-B27946AC1F99AD8AB003-3213",
+      "reason": "C1: explicit holds are administrative stops, not fixable refusals — codeOf returns null and no TRAIN-MANAGER failure is minted. E1: without the held skip the same 22x/19PR rows re-mint code 'held' through the unknown route (defect present). U1: landed/state-merged/state-closed skips and the review-fail refusal path are unchanged."
+    }
+  }
+}

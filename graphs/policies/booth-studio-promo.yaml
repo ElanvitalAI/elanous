@@ -1,0 +1,27 @@
+version: 1
+print_dpi: 300
+bleed_mm: 3
+mm_per_inch: 25.4
+minimum_contrast: 4.5
+pieces:
+  - { id: invitation-a6, width_mm: 105, height_mm: 148, print: true }
+  - { id: poster-a3, width_mm: 297, height_mm: 420, print: true }
+  - { id: social-portrait, width_px: 1080, height_px: 1350 }
+  - { id: social-square, width_px: 1080, height_px: 1080 }
+  - { id: social-story, width_px: 1080, height_px: 1920 }
+  - { id: banner, width_px: 1200, height_px: 628 }
+  - { id: email-signature, width_px: 600, height_px: 200 }
+layout:
+  margin_ratio: 0.07
+  image_fraction: 0.48
+  title_ratio: 0.075
+  body_ratio: 0.045
+  min_font_ratio: 0.012
+  line_height: 1.22
+  gap_ratio: 0.02
+  qr_ratio: 0.16
+  qr_quiet_modules: 4
+  logo_ratio: 0.09 # height of the logo, of the shorter side
+  logo_width_fraction: 0.4 # at most this much of the booth picture
+  logo_pad_ratio: 0.018
+  preview_max_px: 360

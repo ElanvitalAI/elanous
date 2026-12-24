@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/NEW-RECORD-REOPENS-THE-ROW": {
+      "expect": "green",
+      "greenSince": "NEW-RECORD-REOPENS-THE-ROW",
+      "reason": "The judge reopens a refused row when its own sealed record changes and checks what that record actually shows."
+    }
+  }
+}

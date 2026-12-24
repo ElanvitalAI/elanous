@@ -67,8 +67,8 @@ export function restCells(summary: string, goal: { readonly id: string; readonly
     const id = `${goal.id}-REST-${name}`, proof = { kind: 'sim' as const, ref: `${device}/${id}`, status: 'new' as const };
     return { id, version: goal.version, priority: goal.priority, title: `${name}: remaining piece of ${goal.id}`, done: done!.trim(), source: `rest of ${goal.id}`, edge: '',
       contract: { contract: 'goal-contract@1', goal: id, sim: { device, status: 'exists' }, core: [{ id: 'C1', claim: done!.trim(), security4, proof }],
-        edges: [{ id: 'E1', case: `the piece of ${goal.id} already delivered stays as it is`, expect: 'pinned', proof }],
-        universe: [{ id: 'U1', universe: 'test', event: `a synthetic input for ${name} at the real entry point`, proof }] } };
+        edges: [{ id: 'E1', case: `the piece of ${goal.id} already delivered stays as it is when ${name} is added`, expect: 'pinned', proof }],
+        universe: [{ id: 'U1', universe: 'test', event: `a synthetic input for ${name} of ${goal.id} at the real entry point: ${done!.trim()}`, proof }] } };
   });
 }
 

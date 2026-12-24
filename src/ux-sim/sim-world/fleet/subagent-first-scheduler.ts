@@ -54,7 +54,9 @@ export async function schedulerScene(root: string, edge: 'mixed' | 'pressure' | 
   save(l); nodeAutopsy(d); l = readLedger(d);
   const once = writable.every(g => l.goals[g.id]!.isolationLevel === 'L3' && l.goals[g.id]!.attempts === 0 && l.goals[g.id]!.infraRequeues === 1);
   const redRow = l.goals[red.id]!;
-  const redStayed = redRow.isolationLevel === 'L2b' && !redRow.infraRequeues && redRow.attempts === 1 && redRow.status !== 'placed';
+  // An unnamed failure waits for the doctor; it must not spend an attempt or be re-placed as infrastructure.
+  const redStayed = redRow.isolationLevel === 'L2b' && !redRow.infraRequeues && redRow.attempts === 0
+    && redRow.status === 'autopsy' && redRow.cls === 'unclassified' && redRow.wait?.code === 'cause-unnamed';
   const probe = l.goals['item-0']!; probe.summary = 'workspace-tool-refused';
   for (let i = 0; i < 3; i++) { probe.status = 'autopsy'; l.goals[probe.id] = probe; save(l); nodeAutopsy(d); l = readLedger(d); Object.assign(probe, l.goals[probe.id]); }
   const bounded = probe.isolationLevel === 'L2b' && probe.infraRequeues === 2 && probe.attempts === 0;
@@ -68,7 +70,7 @@ export async function schedulerScene(root: string, edge: 'mixed' | 'pressure' | 
   const complete = new Set(launches.flatMap(b => b.goals)).size === 40;
   const ok = complete && share >= 0.7 && once && redStayed && bounded && retried && (edge !== 'storm' || proposals.length === 1)
     && kpi.cohorts.reduce((sum: number, r: any) => sum + r.success, 0) === 33 && kpi.subagentItemShare >= 0.7 && kpi.cohorts.every((r: any) => r.usablePerMemoryGbHour !== null && r.usablePerDiskGbHour !== null);
-  return { ok, complete, share, once, redStayed, bounded, retried, proposals, kpi, launches };
+  return { ok, complete, share, once, redStayed, redRow, bounded, retried, proposals, kpi, launches };
 }
 export const simWorldScenarios: readonly SimWorldScenario[] = (['mixed', 'pressure', 'storm'] as const).map(edge => ({
   id: edge === 'mixed' ? 'GOAL-CAPSULE-SUBAGENT-FIRST-SCHEDULER-PROOF' : `CAPSULE-SUBAGENT-FIRST-${edge.toUpperCase()}`,

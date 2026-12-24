@@ -138,3 +138,32 @@ test('an unsaved edit made before [적용] stays on screen with the keep-draft n
   act(() => r.unmount());
   queryClient.clear();
 });
+
+test('a save the daemon refuses is told by the step’s name; the draft stays on screen', async () => {
+  globals.window = {
+    matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+    localStorage: { getItem: () => null, setItem: () => {} }, addEventListener: () => {}, removeEventListener: () => {},
+  };
+  const d = daemon();
+  const refusal = Object.assign(new Error('nexus 422 on /v1/graphs/g/v2/apply: {"ok":false}'), {
+    status: 422, body: { issues: [{ check: 'owner-words', path: 'nodes[0].type', message: 'x' }] },
+  });
+  const client = new Proxy(d.client, { get: (t, k) => k === 'applyGraphV2' ? async () => { throw refusal; } : Reflect.get(t, k) });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let r!: ReturnType<typeof create>;
+  await act(async () => { r = create(<NexusProvider client={client} queryClient={queryClient}><WorkflowsPanel /></NexusProvider>); });
+  await flush();
+  await act(async () => { r.root.findAllByType('button').find((b) => b.props.title === 'g@h00000000000')!.props.onClick(); });
+  await flush();
+  await act(async () => { buttonByText(r.root, 'YAML')!.props.onClick(); });
+  const edited = STORED.replace('id: a, type', 'id: a, label: mine, type');
+  await act(async () => { r.root.findByType('textarea').props.onChange({ target: { value: edited } }); });
+  await act(async () => { buttonByText(r.root, 'Save')!.props.onClick(); });
+  await flush();
+  const alert = r.root.findAllByProps({ role: 'alert' }).map(text).join(' ');
+  expect(alert).toMatch(/: a$/);
+  expect(alert).not.toContain('nexus');
+  expect(r.root.findByType('textarea').props.value).toBe(edited);
+  act(() => r.unmount());
+  queryClient.clear();
+});

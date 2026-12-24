@@ -170,6 +170,11 @@
       "expect": "green",
       "reason": "A red main holds no landing of the system; a car goes back only for a red of its own.",
       "greenSince": "2026-12-23 SYSTEM-LANDS-ON-RED-MAIN"
+    },
+    "land/CANARY-DOORS-RUNS-LOW": {
+      "expect": "green",
+      "reason": "12-24 17:06: the opened landings were used up and the system stood 38 minutes unheard. The owner of landing is told below the warn line and at none, once a count, and a failing message store costs no landing.",
+      "greenSince": "2026-12-24 SYSTEM-LANDINGS-RUN-LOW"
     }
   }
 }

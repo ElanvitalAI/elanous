@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47938-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LAND-REPAIR-47938",
+      "reason": "The gate-desk interruption and CLI scenes survive the merge, and the simulated land tick rejects red and stale receipts before landing a same-head green."
+    }
+  }
+}

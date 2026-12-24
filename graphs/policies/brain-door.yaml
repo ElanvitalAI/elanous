@@ -111,10 +111,15 @@ fit:
   # Runs already sent count against their account before the snapshot shows them: 12-22 one codex account got 37 fleet runs in a row and its
   # weekly window went down about 4 points (0.1 each).
   run_pct: 0.1
-  # one_at_a_time_after: a brain whose last runs in one kind of body (capsule · mission) all ended without a result gets one new goal at a
-  # time there, and its first result opens it again by itself. 12-23: Claude in child harnesses stood at 0 of 5, below min_runs, so it
-  # stayed first in the order and took every goal. (0 = never)
-  success: { window_days: 7, min_runs: 10, gap_pct: 15, one_at_a_time_after: 5 }
+  # one_at_a_time_after: a brain that gave no answer this often on one server since its last result there gets one new goal at a time on that
+  # server. One that gave none on this many servers gets one at a time everywhere. Its first result opens it again by itself. (0 = never)
+  # Only `brain_faults` count. 12-24: work that a goal or a server ended had held every server back 43 times in one night.
+  # alone_max: when no other brain can take the work (login, share left and door on that host are looked at), the braked one goes on with at most
+  # this many at once in that kind of body. A brake without a second brain was a full stop (12-24 04:40). 12 = half of the 24 missions of a usual hour.
+  # not_the_brain: causes that lie with the goal or the host. They are no run of the brain, neither good nor bad.
+  # brain_faults: causes (fleet-failure-causes.yaml) that say the brain gave no answer. A login or a limit has its own hold.
+  success: { window_days: 7, min_runs: 10, gap_pct: 15, one_at_a_time_after: 5, alone_max: 12, brain_faults: [no-answer, relay-no-answer, tool-loop],
+    not_the_brain: [asks-to-split, needs-decision, no-change, main-already-green, test-not-on-main, repair-base-moved, push-refused, security-file-refused, repository-incomplete, worker-not-started, host-lost, renewal-stopped, brain-busy, github-cooldown] }
 
 # A consumer re-asks the door with its error at most this many times for one run before it stops and says why.
 failover:

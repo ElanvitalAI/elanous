@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50926": {
+      "expect": "green",
+      "greenSince": "SC-2011",
+      "reason": "An existing second checkout is repaired and re-admitted instead of replaced by a new first checkout."
+    }
+  }
+}

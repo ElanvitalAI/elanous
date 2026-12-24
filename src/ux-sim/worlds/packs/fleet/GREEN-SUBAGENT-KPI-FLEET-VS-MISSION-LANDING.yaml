@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GREEN-SUBAGENT-KPI-FLEET-VS-MISSION-LANDING
+    module: src/ux-sim/sim-world/fleet/GREEN-SUBAGENT-KPI-FLEET-VS-MISSION-LANDING.ts

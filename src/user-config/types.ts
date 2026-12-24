@@ -1209,6 +1209,8 @@ interface McpServerSpecBase {
   /** Explicitly pre-authorized outbound tools for this stable server id.
    * Omit or leave empty to fail closed until a grant is issued. */
   authorizedTools?: string[];
+  /** Tools requiring a fresh per-call chat approval. */
+  askTools?: string[];
 }
 
 /** Child-process MCP server. `command` is required; there is no URL. */

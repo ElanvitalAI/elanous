@@ -212,15 +212,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'KPI-OWN-SHIPPED',
     title: 'shipped tree: 0 unowned KPIs · 0 KPIs with two owners · 0 detectors nobody owns · one supervises row per detector · deleted detectors gone and named by the guardian sub that absorbed them',
     async run(ctx) {
+      // This scene's seeds rotate deleted declarations; the shipped tree is one immutable input snapshot.
+      const a = accountability(REPO);
+      const rows = new Map<string, string[]>();
+      for (const id of a.agents) {
+        const j = parse(readFileSync(join(REPO, 'graphs', 'loop-agents', id, 'agent.yaml'), 'utf8')) as { supervises?: Array<{ graph: string }> };
+        for (const s of j.supervises ?? []) rows.set(s.graph, [...(rows.get(s.graph) ?? []), id]);
+      }
+      const twice = [...rows].filter(([graph, owners]) => {
+        if (owners.length <= 1) return false;
+        if (new Set(owners).size !== owners.length) return true;
+        const decl = a.detectors.find(d => d.graph === graph);
+        const doc = decl ? parse(readFileSync(join(REPO, decl.file), 'utf8')) as { supervisors?: Array<{ ref: string; role: string }> } : null;
+        const primaries = doc?.supervisors?.filter(r => r.role === 'primary') ?? [];
+        // cos-capacity pairs COS (primary) with guardian (healer). Only explicitly paired healers are excluded.
+        return owners.filter(id => !(primaries.length === 1 && !primaries[0]!.ref.startsWith(`loop:${id}@`)
+          && doc?.supervisors?.some(r => r.role === 'healer' && r.ref.startsWith(`loop:${id}@`)))).length > 1;
+      }).map(([g]) => g);
+      const guardianDoc = parse(readFileSync(join(REPO, 'graphs', 'loop-agents', 'guardian', 'agent.yaml'), 'utf8')) as { subs?: Array<{ id?: string; absorbs?: readonly string[] }> };
       for (const seed of [ctx.seed, ctx.seed + 1, ctx.seed + 2, ctx.seed + 3, ctx.seed + 4]) {
-        const a = accountability(REPO);
-        const rows = new Map<string, number>();
-        for (const id of a.agents) {
-          const j = parse(readFileSync(join(REPO, 'graphs', 'loop-agents', id, 'agent.yaml'), 'utf8')) as { supervises?: Array<{ graph: string }> };
-          for (const s of j.supervises ?? []) rows.set(s.graph, (rows.get(s.graph) ?? 0) + 1);
-        }
-        const twice = [...rows].filter(([, n]) => n > 1).map(([g]) => g);
-        const guardianDoc = parse(readFileSync(join(REPO, 'graphs', 'loop-agents', 'guardian', 'agent.yaml'), 'utf8')) as { subs?: Array<{ id?: string; absorbs?: readonly string[] }> };
         const [gone, sub] = DELETED[seed % DELETED.length]!;
         ctx.recorder.event('sup:kpi-owners-shipped', { seed, top: a.top, unownedKpis: a.unownedKpis, dup: a.duplicateOwnerKpis, unownedDetectors: a.unownedDetectors, twice, gone });
         if (a.unownedKpis.length) return fail('unowned-kpis', JSON.stringify(a.unownedKpis));
@@ -228,7 +238,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (a.unownedDetectors.length) return fail('unowned-detectors', JSON.stringify(a.detectors.filter(d => !d.ok)));
         if (twice.length) return fail('supervised-twice', JSON.stringify(twice));
         // ⊕ memory-steward ⊕ brd ⊕ gate-desk (GATE-DESK 2b) ⊕ tc/mk/ux-super-agent (COORD-TEMPLATE-MK-UX) ⊕ fed-auditor (COORD-PROBE-30M)
-        if (JSON.stringify(a.top) !== '["admin","brd","dsp","fed-auditor","gate-desk","guardian","judge-butler","memory-steward","mk-super-agent","release-rocket","review-loop","run-doctor","steward-mail","tc-super-agent","train-manager","ux-super-agent"]') return fail('top-sixteen', JSON.stringify(a.top));
+        if (JSON.stringify(a.top) !== '["admin","brd","dsp","fed-auditor","fleet-lead","gate-desk","guardian","heal","judge-butler","memory-steward","mk-super-agent","pr-lead","release-rocket","review-loop","run-doctor","steward-mail","tc-super-agent","train-manager","trigger-steward","ux-super-agent"]') return fail('top-supervisors', JSON.stringify(a.top));
         if (existsSync(join(REPO, 'graphs', 'ops', `${gone}.yaml`))) return fail('deleted', `${gone}.yaml still ships`);
         const subRow = guardianDoc.subs?.find(entry => entry.id === sub);
         if (!subRow || !(subRow.absorbs ?? []).includes(gone)) return fail('absorbed-by', `${gone} not in guardian/${sub} absorbs`);

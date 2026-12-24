@@ -29,6 +29,11 @@ export interface GrantJobSpec {
   serverless?: ServerlessJobPolicy;
   /** a Meshy job: which Meshy task it creates (text-to-3d = input.prompt · image-to-3d = input.image_b64) · default text-to-3d */
   meshyTask?: 'text-to-3d' | 'image-to-3d';
+  /** Most triangles of an image → 3D model. Without it Meshy sends the raw mesh (millions of triangles, over the download cap). */
+  meshyMaxFaces?: number;
+  /** Ask for the bump, shine and metal pictures too (Meshy leaves them out unless asked): without them a model looks flat. */
+  meshyPbr?: boolean;
+  meshyTextureResolution?: '2k' | '4k' | '8k';
   /** an image job: the most photo bytes (decoded) it sends to the provider — larger is refused before anything is created or charged */
   maxImageBytes?: number;
   id: string;
@@ -111,7 +116,7 @@ export interface GrantPolicy {
   desktopHint: { pointerCacheMs: number; recordMinIntervalMs: number; criticalMinConfig: string | null };
   runpodServerlessHost?: { endpoint: string; usdPerHour: number };
   recovery?: { windowMs: number; maxAttempts: number; pollLeaseMs: number };
-  spotBrain?: { roles: string[]; turns: number; concurrent: number; maxOutput: number; timeoutMs: number; maxBytes: number };
+  spotBrain?: { roles: string[]; turns: number; tokensAll: number; bytesPerToken: number; concurrent: number; maxOutput: number; timeoutMs: number; maxBytes: number };
   rehearsal?: { bind: string; ttlMinutes: number };
   relay: { bind: string; port: number; publicBase: string | null; maxBodyBytes: number;
     /** CLASS-REDEEM-REBIND-UNUSED — how long a device may take back its own never-used seat without its retry key · 0 = off */
@@ -249,6 +254,16 @@ export function parseGrantPolicy(
     }
     if (j.max_body_bytes !== undefined) job.maxBodyBytes = positiveInt(j.max_body_bytes, 'max_body_bytes');
     if (job.provider === 'meshy') job.meshyTask = j.meshy_task === 'image-to-3d' ? 'image-to-3d' : 'text-to-3d';
+    if (j.meshy_max_faces !== undefined) job.meshyMaxFaces = positiveInt(j.meshy_max_faces, 'meshy_max_faces');
+    if (j.meshy_pbr !== undefined) {
+      if (typeof j.meshy_pbr !== 'boolean') throw new Error(`compute-grant policy: job ${id} meshy_pbr must be true or false`);
+      job.meshyPbr = j.meshy_pbr;
+    }
+    if (j.meshy_texture_resolution !== undefined) {
+      const size = j.meshy_texture_resolution;
+      if (size !== '2k' && size !== '4k' && size !== '8k') throw new Error(`compute-grant policy: job ${id} meshy_texture_resolution must be 2k, 4k or 8k`);
+      job.meshyTextureResolution = size;
+    }
     if (j.max_image_bytes !== undefined) job.maxImageBytes = positiveInt(j.max_image_bytes, 'max_image_bytes');
     if (job.provider === 'runpod-serverless') {
       job.serverless = parseServerlessJob(j.serverless, files.maxBytes);
@@ -291,6 +306,8 @@ export function parseGrantPolicy(
     spotBrain: r.spot_brain ? {
       roles: Array.isArray(r.spot_brain.roles) ? r.spot_brain.roles.filter((v: unknown) => typeof v === 'string') : [],
       turns: Math.min(3600, positiveInt(r.spot_brain.turns_per_hour, 'spot_brain.turns_per_hour')),
+      tokensAll: positiveInt(r.spot_brain.tokens_per_hour_all, 'spot_brain.tokens_per_hour_all'),
+      bytesPerToken: Math.min(4, positiveInt(r.spot_brain.bytes_per_token, 'spot_brain.bytes_per_token')),
       concurrent: Math.min(32, positiveInt(r.spot_brain.concurrent, 'spot_brain.concurrent')),
       maxOutput: Math.min(200_000, positiveInt(r.spot_brain.max_output, 'spot_brain.max_output')),
       timeoutMs: Math.min(3_600_000, positiveInt(r.spot_brain.timeout_ms, 'spot_brain.timeout_ms')),

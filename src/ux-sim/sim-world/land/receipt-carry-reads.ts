@@ -9,7 +9,7 @@ import { liveDeskStore, loadJobKinds, type PregateRatchet } from '../../../kit/g
 import { carryReceipt } from '../../../kit/receipt-carry/index.js';
 import type { SimWorldScenario } from '../types.js';
 
-const POOL = 'src/fleet-pool.ts', TEST = 'src/decide.test.ts', POLICY = 'graphs/policies/pool.yaml';
+export const POOL = 'src/fleet-pool.ts', TEST = 'src/decide.test.ts', POLICY = 'graphs/policies/pool.yaml';
 const bunTest = (name: string, body: string) => `import {test,expect} from 'bun:test'; ${body} test('${name}', () => {`;
 const PR: Record<string, string> = {
   'src/decide-proof.ts': "import { fits } from './fleet-pool.js'; export const placed = () => fits(100);",
@@ -18,7 +18,7 @@ const PR: Record<string, string> = {
   'src/part.test.ts': `${bunTest('part', "import {part} from './part.js';")} expect(part).toContain('pr'); });`,
 };
 
-function world(root: string) {
+export function world(root: string) {
   const repo = join(root, 'repo');
   const { CLAUDECODE: _c, AGENT: _a, REPL_ID: _r, ...env } = process.env; // under these bun drops the failure summary the check reads
   const git = (...args: string[]) => { const r = Bun.spawnSync(['git', ...args], { cwd: repo, env }); assert.equal(r.exitCode, 0, `${args.join(' ')} ${r.stderr}`); return r.stdout.toString().trim(); };
@@ -37,10 +37,10 @@ function world(root: string) {
   const head = commit(PR);
   const ask = (to: string, o: { head?: string; from?: string; old?: string } = {}) => carryReceipt({ repo, stateRoot: root, pr: 1, kind: 'cheap-check',
     oldHead: o.old ?? head, newHead: o.head ?? o.old ?? head, mainRange: { from: o.from ?? base, to } });
-  const check = (to: string, only?: string) => {
-    git('checkout', '-qf', '--detach', head); git('update-ref', 'refs/remotes/origin/main', to);
+  const check = (to: string, only?: string, of = head) => {
+    git('checkout', '-qf', '--detach', of); git('update-ref', 'refs/remotes/origin/main', to);
     const policy: PregateRatchet = { tests: [], timeoutSec: 60, perTestTimeoutSec: 60 }; // source: this scene's two small tests
-    const r = Bun.spawnSync(['bun', '-e', cheapScript({ head, main: to, ...(only ? { only } : {}) }, policy)], { cwd: repo, env });
+    const r = Bun.spawnSync(['bun', '-e', cheapScript({ head: of, main: to, ...(only ? { only } : {}) }, policy)], { cwd: repo, env });
     assert.ok(r.stdout.length, r.stderr.toString());
     return (JSON.parse(r.stdout.toString().trim().split('\n').at(-1)!) as { failures: string[] }).failures;
   };

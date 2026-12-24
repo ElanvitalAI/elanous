@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RECEIPTS-KEEP-A-SERVER, module: src/ux-sim/sim-world/supervisors/RECEIPTS-KEEP-A-SERVER.ts }

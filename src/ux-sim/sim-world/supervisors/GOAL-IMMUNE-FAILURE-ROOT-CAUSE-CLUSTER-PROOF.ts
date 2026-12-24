@@ -1,4 +1,7 @@
 import { strict as assert } from 'node:assert';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { mainRedStatePath } from '../../../kit/silence-sources/index.js';
 import { closeFailure, recordFailure } from '../../../kit/failure-inbox/index.js';
 import { closeAgenda } from '../../../kit/stage-capacity/council-node.js';
 import type { SimWorldScenario } from '../types.js';
@@ -48,14 +51,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: id + '-closure',
     title: 'Closed and future incidents stay out of the current cluster',
     async run({ universeRoot: root }) {
-      const report = { kind: 'host' as const, signature: 'lost' };
+      const report = { kind: 'host' as const, signature: 'lost', by: 'TRAIN-MANAGER', ref: 'fleet-capacity' };
       const first = recordFailure('Lost', report, root, now);
-      await closeFailure(first, 'host ready synthetic receipt', root, now + 1);
+      const receipt = mainRedStatePath(root);
+      mkdirSync(dirname(receipt), { recursive: true });
+      writeFileSync(receipt, JSON.stringify({ head: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', checkedAt: '2026-12-22T00:00:00.001Z' }));
+      await closeFailure(first, 'host ready aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', root, now + 1);
       const next = recordFailure('Lost again', report, root, now + 2);
       assert.equal(read(root).clusters[0]!.sampleId, first);
       const gap = read(root, now + 1);
       assert.deepEqual(gap.clusters, []);
-      assert.ok(gap.line.endsWith('failure cluster · none'));
+      assert.ok(gap.line.split('\n').includes('failure cluster · none'));
       assert.deepEqual(read(root, now + 2).clusters, [
         { kind: 'host', source: 'reported', signature: 'lost', open: 1, reports: 1, sampleId: next },
       ]);

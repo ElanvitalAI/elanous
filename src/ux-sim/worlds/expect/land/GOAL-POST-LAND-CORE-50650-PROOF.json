@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50650-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The two scenarios deleted by the review fail of PR #50650 are restored and registered again, and their source checks assert current main's guard branch and batched gcloud project map."
+    }
+  }
+}

@@ -29,6 +29,13 @@ export function dropRetry(db: Database, graphId: string, window: string, by: str
   return { graphId, window, dropped: true, attempt: row.attempt, input };
 }
 
+/** OLDER-ASK-DOES-NOT-REPLACE: close the waiting retries that ask for this commit on every host. A request for named hosts is no such ask and goes on. Returns how many were closed. */
+export function closeNamedRetries(db: Database, graphId: string, sha: string, why: string, now = new Date()): number {
+  const rows = db.query("SELECT window, status, attempt, event_input FROM graph_trigger_fires WHERE graph_id = ? AND status = 'retry-wait'").all(graphId) as Row[];
+  const lost = (r: Row) => { const a = asks(r.event_input ? JSON.parse(r.event_input) as Record<string, unknown> : null); return a.sha === sha && !a.hosts; };
+  return rows.filter(r => lost(r) && setAside(db, graphId, r, why, now.toISOString())).length;
+}
+
 /** What a request asks for: the hosts it names (null = every host) and the exact commit, if it names one. */
 function asks(input: Record<string, unknown> | null) {
   const names = String(input?.hosts ?? '').trim().split(/\s+/u).filter(Boolean);

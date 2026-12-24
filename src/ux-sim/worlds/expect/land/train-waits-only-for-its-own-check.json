@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-WAITS-ONLY-FOR-ITS-OWN-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "WAIT-ONLY-FOR-YOUR-OWN-CHECK: on 12-24 three green cars were put down on the check of another car."
+    }
+  }
+}

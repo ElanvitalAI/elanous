@@ -3,6 +3,7 @@
 // PWA `/settings#personas` — create from presets and edit persona profiles.
 
 import { useCallback, useEffect, useState } from 'react';
+import { useUnsavedEdit } from '@/lib/unsaved-edit';
 
 import { Button } from '@/components/ui/button';
 import type { PersonaEdits, PersonaPresetEntry, PersonaWireEntry } from '@/nexus/client';
@@ -256,6 +257,7 @@ interface PersonaRowProps {
 function PersonaRow({ persona, edit, onDraftChange, onSave }: PersonaRowProps) {
   const draft = { ...personaDraft(persona), ...edit?.draft };
   const dirty = Object.keys(changedPersonaEdits(persona, draft)).length > 0;
+  useUnsavedEdit(dirty);
   const saving = edit?.saving ?? false;
   const remaining = MAX_DESCRIPTION_LENGTH - draft.description.length;
   const overLimit = remaining < 0;

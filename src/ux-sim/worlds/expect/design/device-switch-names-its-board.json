@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DEVICE-SWITCH-NAMES-ITS-BOARD": {
+      "expect": "green",
+      "reason": "The shipped board event refuses a switch for a different board without writing either file, while matching and boardless events still persist.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

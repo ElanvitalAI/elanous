@@ -53,7 +53,7 @@ function parseInventory(value: unknown): MacrophageScrap[] {
 }
 
 function subscriberNodes(): readonly GraphNodeSpec[] {
-  const parsed = parseGraphTemplateYaml(readFileSync(SUBSCRIBER_GRAPH, 'utf8'), 'graphs/release/macrophage-subscriber.yaml');
+  const parsed = parseGraphTemplateYaml(readFileSync(SUBSCRIBER_GRAPH, 'utf8'), 'graphs/release/macrophage-subscriber.yaml', SUBSCRIBER_GRAPH);
   if (parsed.errors.length || !parsed.template) throw new Error(`invalid macrophage subscriber graph: ${parsed.errors.map((error) => error.message).join('; ')}`);
   return parsed.template.nodes;
 }

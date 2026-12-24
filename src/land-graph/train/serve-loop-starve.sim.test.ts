@@ -37,7 +37,7 @@ async function scene(resolveWindow: (prs: number[]) => Promise<unknown>, prsIn: 
 }
 
 test('policy: the shipped serve resolves in a child (rollback = inline)', () => {
-  expect(policy.intake.resolve).toEqual({ mode: 'child', timeoutSec: 600 });
+  expect(policy.intake.resolve).toEqual({ mode: 'child', timeoutSec: 600, parts: 3 });
 });
 
 test('old inline resolve (spawnSync) starves the loop: the finished shard child is seen only after the resolve — RED shape', async () => {
@@ -57,6 +57,28 @@ test('child resolve: the shard child is seen on time and the loop keeps ticking 
     expect((r.out as { cars: { pr: number }[] }).cars.map((c) => c.pr)).toEqual([101, 102, 103]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('A-LOOK-IN-PARTS: three children read the window side by side, the answer keeps its order, and a child that fails leaves only its own PRs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'serve-starve-'));
+  try {
+    const bin = join(dir, 'bin.ts'), took: number[][] = [], asked: number[][] = [], prs = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+    writeFileSync(bin, `const a = process.argv.slice(6), share = a[0] === '--share' ? Number(a.splice(0, 2)[1]) : 1, prs = a.map(Number);
+await new Promise((r) => setTimeout(r, ${RESOLVE_MS})); // the work of a look
+if (prs.includes(7)) process.exit(3);
+if (prs.includes(12)) await new Promise((r) => setTimeout(r, 300)); // the first part ends last
+process.stdout.write(JSON.stringify({ cars: prs.slice(1).map((pr) => ({ pr, share })), skipped: [{ pr: prs[0], why: 'merge conflict with main: a.ts', wait: 'clash-with-main', hold: { head: 'a'.repeat(40) } }] }) + '\\n');\n`);
+    for (const parts of [1, 3]) {
+      const t0 = performance.now(), out = await childResolve({ timeoutMs: 30_000, bin, parts: () => parts, clashes: async found => { asked.push(found.map(c => c.pr)); } })(parts === 1 ? prs.filter(pr => pr !== 7) : prs); took.push([performance.now() - t0]);
+      if (parts === 1) { expect(out.cars.map(c => c.pr)).toEqual([11, 10, 9, 8, 6, 5, 4, 3, 2, 1]); expect(out.cars[0]).toMatchObject({ share: 1 }); continue; }
+      expect(out.cars.map(c => c.pr)).toEqual([11, 10, 9, 3, 2, 1]); expect(out.cars[0]).toMatchObject({ share: 3 });
+      expect(out.skipped.map(s => [s.pr, !!s.transient])).toEqual([[12, false], [8, true], [7, true], [6, true], [5, true], [4, false]]);
+    }
+    expect(took[1]![0]!).toBeLessThan(2 * RESOLVE_MS); // three parts one after the other would take three times the work
+    expect(asked).toEqual([[12, 4]]); // repair is asked for once and in the order of the queue, whichever part ended first; a single child asks by itself
+    // few PRs stay in one child
+    expect((await childResolve({ timeoutMs: 30_000, bin, parts: () => 3 })([1, 2, 3])).cars[0]).toMatchObject({ share: 1 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 30_000); // three looks of 1.5 s and their children
 
 test('a failing or overrunning resolve child = every PR a transient skip (the lines stay queued)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'serve-starve-'));

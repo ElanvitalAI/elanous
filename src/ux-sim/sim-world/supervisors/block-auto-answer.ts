@@ -6,7 +6,7 @@
 //      re-offer · A (the cell is the hand's own open PR) → proceed · B (kind receipt) → proceed: the door re-offers the cell to
 //      the hand first · C live writer → release · C stale writer → proceed · D (--about launch-path) → proceed · crown
 //      (--about money) → no answer row, ONE decision mail to OP that the steward wakes on · no rule → waits (no row, no mail)
-//      · a block on TC (not a steward recipient) → waits · the hand's answer mail per answered block, once (idempotent key)
+//      · a receipt block on TC is answered too · the hand's answer mail per answered block, once (idempotent key)
 //   T2 answer row — OP answers by changing the cell (cell-touch) → the block view persists a row · the hand changes the
 //      cell again → the block is STILL answered (the 11-29 20:2x loss) · control: a block nobody answered stays blocked
 //   T3 trust — every shipped system sender (BLOCK-CLOCK · JUDGE-BUTLER · DSP ⊕ its old address · LAND-GRAPH · ORCHESTRATOR · GUARDIAN ·
@@ -57,7 +57,7 @@ function tableScene(seed: number, root: string, policy: StewardMailPolicy): SimW
   const blocks: Array<[OpenBlock, string]> = [
     [b('A-OTHER', hand(1)), 'A:release'], [b('A-OWN', hand(2)), 'A:proceed'], [b('B-REC', hand(3), { kind: 'receipt' }), 'B:proceed'],
     [b('C-LIVE', hand(4)), 'C:release'], [b('C-STALE', hand(4)), 'C:proceed'], [b('D-LAUNCH', hand(5), { about: 'launch-path' }), 'D:proceed'],
-    [b('K-MONEY', hand(6), { about: 'money' }), 'crown'], [b('Q-NONE', hand(6)), 'wait'], [b('T-TC', hand(6), { on: 'TC', kind: 'receipt' }), 'wait'],
+    [b('K-MONEY', hand(6), { about: 'money' }), 'crown'], [b('Q-NONE', hand(6)), 'wait'], [b('T-TC', hand(6), { on: 'TC', kind: 'receipt' }), 'B:proceed'],
   ];
   writeFileSync(cellBlocksPath(root), blocks.map(([x]) => JSON.stringify({ op: 'block', ...x } satisfies CellBlockRow)).join('\n') + '\n');
   const mails: Mail[] = [];
@@ -77,9 +77,9 @@ function tableScene(seed: number, root: string, policy: StewardMailPolicy): SimW
   }
   const rows = readBlockAnswers(blockAnswersPath(root));
   const rowCells = rows.map((r) => r.cell).sort().join(',');
-  if (rowCells !== 'A-OTHER,A-OWN,B-REC,C-LIVE,C-STALE,D-LAUNCH') return fail('table-rows', `seed ${seed}: ${rowCells}`);
+  if (rowCells !== 'A-OTHER,A-OWN,B-REC,C-LIVE,C-STALE,D-LAUNCH,T-TC') return fail('table-rows', `seed ${seed}: ${rowCells}`);
   const handMails = mails.filter((m) => m.key.endsWith(':answer'));
-  if (handMails.length !== 6 || handMails.some((m) => !m.body.startsWith('[COS · 자동 답 '))) return fail('table-hand-mail', `seed ${seed}: ${handMails.length}`);
+  if (handMails.length !== 7 || handMails.some((m) => !m.body.startsWith('[COS · 자동 답 '))) return fail('table-hand-mail', `seed ${seed}: ${handMails.length}`);
   const crown = mails.filter((m) => m.key.endsWith(':crown'));
   if (crown.length !== 1 || crown[0]!.to !== 'OP' || crown[0]!.kind !== 'decision') return fail('table-crown-mail', `seed ${seed}: ${JSON.stringify(crown)}`);
   const crownRoute = stewardRoute({ id: 1, from: 'COS', to: 'OP', kind: crown[0]!.kind, intent: 'decision', refs: crown[0]!.refs, body: crown[0]!.body }, policy);

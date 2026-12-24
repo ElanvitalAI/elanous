@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/COREFIX-49813": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Long titles leave both handoff states visible in the shipped space strip."
+    }
+  }
+}

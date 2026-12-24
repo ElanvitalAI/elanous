@@ -383,7 +383,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const { sub: route, credit } = subRoute(T0);
         const r2 = w.pulse(at(3), { fuel: true });
         ctx.recorder.event('guardian:fuel-route-next', { route, credit, k: k?.value ?? null, respawn: r2.spawned });
-        if (route.join(',') !== 'third,default') return fail('route-not-moved', route.join(','));
+        if (route.join(',') !== 'third,fourth,default') return fail('route-not-moved', route.join(','));
         if (!credit.includes('team')) return fail('until-reset-credits-lost', credit.join(','));
         if (k?.ok !== true || !k.value.includes('codex:team 100% 건너뜀') || !k.value.includes('소진·경로 잔존 0 · 건너뜀 1')) return fail('fuel-false-miss', k?.value ?? '-');
         if (w.posts.some(p => p.key.startsWith('guardian-fuel'))) return fail('fuel-card-noise', w.posts.map(p => p.key).join(','));

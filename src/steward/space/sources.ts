@@ -467,11 +467,11 @@ export const pullLedgerPath = (root: string): string => join(root, 'steward', 'w
 /** seat → latest `eln work next` call within the last 2 h. */
 export function readPulls(root: string, nowMs: number): Record<string, number> {
   const path = pullLedgerPath(root);
-  if (!existsSync(path)) return {};
   const out: Record<string, number> = {};
-  // The ledger is 739 MB on 12-22; two hours of it are 1-5 MB, inside the 16 MB tail.
+  const { datedLedgerFiles } = require('../../kit/audit-ledger/dated.js') as typeof import('../../kit/audit-ledger/dated.js');
+  // The ledger is 739 MB on 12-22; two hours of it are 1-5 MB, inside each 16 MB tail.
   const { readJsonlTail } = require('../../kit/work-pull/hand-switch-live.js') as typeof import('../../kit/work-pull/hand-switch-live.js');
-  for (const row of readJsonlTail(path)) {
+  for (const file of datedLedgerFiles(path)) for (const row of readJsonlTail(file)) {
     const at = typeof row.at === 'string' ? Date.parse(row.at) : NaN;
     if (typeof row.seat === 'string' && Number.isFinite(at) && nowMs - at <= 2 * 3_600_000 && at > (out[row.seat] ?? 0)) out[row.seat] = at;
   }

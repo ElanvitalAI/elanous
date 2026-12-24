@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-FD305E36C39A3ABD26F9-3484-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "spot-image-no-node.test.ts matches spotNodeProof return type from 5965a99e47b8 and reverts to TS2769 when undone."
+    }
+  }
+}

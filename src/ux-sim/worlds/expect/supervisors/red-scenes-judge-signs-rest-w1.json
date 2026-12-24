@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-JUDGE-SIGNS-REST-W1": {
+      "expect": "green",
+      "reason": "An unreadable scene result is not evidence and the judge does not complete its cell; other readable results remain available.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

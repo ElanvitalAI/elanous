@@ -77,3 +77,37 @@ test('a catch-watch hit queues one live ad-hoc meeting between cron windows',() 
     expect(db.query("SELECT reason FROM graph_trigger_fires ORDER BY window").all().at(-1)).toEqual({reason:'dirty:17, hot:hot.ts, merge-rate'});
   } finally { db.close(); }
 });
+test('a deferred flow decision is recorded as one unexecuted decision', () => {
+  const input = world();
+  const map = buildOverlapMap([], loadOverlapPolicy(), loadLivenessPolicy(), now, () => []);
+  const agenda = gather(root, now, { map, version: null, unmeasured: ['overlap not measured'] });
+  const result = runFlowNode({ input, nodeInput: { operation: 'act' }, outputs: { gather: agenda, chair: { choice: 'defer', rationale: 'Insufficient evidence' } } }, now);
+  expect(result).toMatchObject({ outcome: 'ok', kind: 'defer' });
+  const lines = readFileSync(join(root, 'flow-council/decisions.jsonl'), 'utf8').trim().split('\n');
+  expect(lines).toHaveLength(1);
+  expect(JSON.parse(lines[0]!)).toMatchObject({ kind: 'defer', owner: 'TC', executed: false, rationale: 'Insufficient evidence', target: {} });
+});
+test('retrying the same deferred decision does not append it twice', () => {
+  const input = world();
+  const map = buildOverlapMap([], loadOverlapPolicy(), loadLivenessPolicy(), now, () => []);
+  const agenda = gather(root, now, { map, version: null, unmeasured: ['overlap not measured'] });
+  const ctx = { runId: 'same-meeting', input, nodeInput: { operation: 'act' }, outputs: { gather: agenda, chair: { choice: 'defer', rationale: 'Insufficient evidence' } } };
+  expect(runFlowNode(ctx, now)).toMatchObject({ outcome: 'ok' });
+  rmSync(join(root, 'flow-council/last-tick.json'));
+  expect(runFlowNode(ctx, now + 1000)).toMatchObject({ outcome: 'ok' });
+  const path = join(root, 'flow-council/decisions.jsonl');
+  expect(readFileSync(path, 'utf8').trim().split('\n')).toHaveLength(1);
+  expect(runFlowNode({ ...ctx, runId: 'different-meeting' }, now)).toMatchObject({ outcome: 'ok' });
+  expect(readFileSync(path, 'utf8').trim().split('\n')).toHaveLength(2);
+});
+test('concurrent retries of one deferred meeting leave one record', async () => {
+  const input = world();
+  const map = buildOverlapMap([], loadOverlapPolicy(), loadLivenessPolicy(), now, () => []);
+  const agenda = gather(root, now, { map, version: null, unmeasured: ['overlap not measured'] });
+  const ctx = { runId: 'concurrent-meeting', input, nodeInput: { operation: 'act' }, outputs: { gather: agenda, chair: { choice: 'defer' } } };
+  const module = new URL('../../../kit/flow-council/node.ts', import.meta.url).href;
+  const code = `import {runFlowNode} from ${JSON.stringify(module)}; await runFlowNode(${JSON.stringify(ctx)}, ${now});`;
+  const children = [1, 2].map(() => Bun.spawn([process.execPath, '-e', code], { stdout: 'pipe', stderr: 'pipe' }));
+  expect(await Promise.all(children.map(child => child.exited))).toEqual([0, 0]);
+  expect(readFileSync(join(root, 'flow-council/decisions.jsonl'), 'utf8').trim().split('\n')).toHaveLength(1);
+}, 30000);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STORYBOARD-DIRECTOR-P3": {
+      "expect": "green",
+      "reason": "Director cost, fallback, stop and catalog refusal are exercised in isolation.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+run:
+  command: >-
+    bun -e 'await import(process.env.ELANOUS_GRAPH_DIR+"/../../src/kit/quality/daily-holes.ts").then(m=>m.dailyHolesMain())'
+  timeout_ms: 120000

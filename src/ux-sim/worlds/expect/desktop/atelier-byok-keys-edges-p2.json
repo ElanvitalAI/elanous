@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-BYOK-KEYS-EDGES-P2": {
+      "expect": "green",
+      "reason": "Atelier tab and seat badge race coverage.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

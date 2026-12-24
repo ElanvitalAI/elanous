@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-491655": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-491655",
+      "reason": "The CLEAR proof is discoverable on a hand board and E4 processes the exact missing-scene request and reopens."
+    }
+  }
+}

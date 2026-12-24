@@ -8,7 +8,9 @@ import { isInsideOpsRoot } from '../../../instance/test-write-guard.js';
 import { FALLBACK_HQ_GATE_POLICY } from '../../../kit/hq-query-gate/index.js';
 import { createReadModel } from '../../../kit/hq-query-gate/read-model.js';
 import { lookOnlyDeps, peekDeps, workNextAcrossBoards, type WorkNextBoards } from '../../../kit/work-pull/board-walk.js';
-import { liveWorkNextBoards, liveWorkNextContext, type WorkNextContext } from '../../../kit/work-pull/board-walk-live.js';
+import { liveWorkNext, liveWorkNextBoards, liveWorkNextContext, type WorkNextContext } from '../../../kit/work-pull/board-walk-live.js';
+import { runWorkNextCli } from '../../../steward/space/work-next-cli.js';
+import { mergedPrNumbers } from '../../../release-loop/green-triage.js';
 import { addItem, listChecklist, setItem, setWriterIf } from '../../../release-loop/checklist.js';
 import type { WorkNextDeps } from '../../../steward/space/work-next.js';
 import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioContext, type SimWorldScenarioOutcome } from '../types.js';
@@ -34,7 +36,68 @@ async function runSeed(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
   const root = tempFallback ?? candidate;
   mkdirSync(root, { recursive: true });
   setElanousConfigDir(root, 'programmatic');
+  const previousState = process.env.ELANOUS_STATE_DIR;
+  const previousStateSource = process.env.ELANOUS_STATE_DIR_SOURCE;
+  process.env.ELANOUS_STATE_DIR = root;
+  process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
   try {
+    // C1: use the command's shared live entry, with multiple merged repairs and a free cell.
+    const peekVersion = '9.9.10';
+    const pullVersion = '9.9.11';
+    const merged = [991001, 991002, 991003, 991005];
+    const unlanded = 991004;
+    const log = merged.map((pr) => `${'b'.repeat(40)}\tfix (#${pr})`).join('\n');
+    const parsed = mergedPrNumbers(log);
+    if (merged.some((pr) => !parsed.has(pr)) || parsed.has(unlanded)) {
+      return simWorldFailure(`Merge facts should contain ${merged.join(',')} and exclude ${unlanded}; observed ${[...parsed].join(',')}.`);
+    }
+    const context = () => liveWorkNextContext(Date.now(), {
+      readOpenPrs: () => [openPr(unlanded)], receipts: () => [], verdicts: () => [], lanes: () => undefined,
+      active: () => new Map([['HAND-99', Date.now()]]), mergeLog: () => ({ log, shallow: false }),
+    });
+    for (const pr of merged.slice(0, 3)) {
+      const id = `LAND-REPAIR-${pr}`;
+      addItem(peekVersion, { id, title: `repair #${pr}`, priority: 'P1', doneCriterion: 'tests pass' });
+      setItem(peekVersion, id, { status: 'yellow' }, 'sim');
+    }
+    const free = `FREE-COMMAND-${ctx.seed}`;
+    addItem(peekVersion, { id: free, title: 'free work', priority: 'P1', doneCriterion: 'tests pass' });
+    const boardPath = join(root, 'release', 'features.sqlite');
+    const boardBefore = readFileSync(boardPath);
+    const peek = liveWorkNext('HAND-10', { version: peekVersion, ctx: context(), peek: true });
+    if (peek.code !== 0 || peek.cell.id !== free) return simWorldFailure(`Peek should offer ${free}; observed ${JSON.stringify(peek)}.`);
+    const boardAfter = readFileSync(boardPath);
+    if (!boardBefore.equals(boardAfter)) return simWorldFailure(`Peek should preserve ${boardBefore.length} board bytes unchanged; observed different bytes (${boardAfter.length} bytes).`);
+    for (const pr of merged.slice(0, 3)) {
+      const status = listChecklist(peekVersion).items.find((i) => i.id === `LAND-REPAIR-${pr}`)?.status;
+      if (status !== 'yellow') return simWorldFailure(`Peek should leave repair ${pr} yellow; observed ${status}.`);
+    }
+
+    // E1/U1: invoke the shipped command twice with independent live contexts and no claimable cell.
+    for (const pr of [merged[3]!, unlanded]) {
+      const id = `LAND-REPAIR-${pr}`;
+      addItem(pullVersion, { id, title: `repair #${pr}`, priority: 'P1', doneCriterion: 'tests pass' });
+      setItem(pullVersion, id, { status: 'yellow', ...(pr === unlanded ? { disposition: 'block' as const } : {}) }, 'sim');
+    }
+    const landedId = `LAND-REPAIR-${merged[3]}`;
+    const openId = `LAND-REPAIR-${unlanded}`;
+    const pullBoardPath = boardPath;
+    let afterFirst: Buffer | undefined;
+    for (let n = 1; n <= 2; n++) {
+      const lines: string[] = [];
+      const code = await runWorkNextCli({ seat: `HAND-${10 + n}`, version: pullVersion, ctx: context(), json: true, write: (line) => lines.push(line) });
+      if (code !== 3) return simWorldFailure(`Pull ${n} should return code 3 with no work; observed ${code}: ${lines.join(' ')}.`);
+      let answer: { code?: number; version?: string } | undefined;
+      try { answer = JSON.parse(lines[0] ?? ''); } catch { /* report missing command output below */ }
+      if (answer?.code !== 3 || answer.version !== pullVersion) return simWorldFailure(`Pull ${n} should output code 3 for board ${pullVersion}; observed ${lines.join(' ') || 'no output'}.`);
+      const statuses = listChecklist(pullVersion).items;
+      const landedStatus = statuses.find((i) => i.id === landedId)?.status;
+      const openStatus = statuses.find((i) => i.id === openId)?.status;
+      if (landedStatus !== 'done' || openStatus !== 'yellow') return simWorldFailure(`Pull ${n} should leave landed done and open yellow; observed ${landedStatus} and ${openStatus}.`);
+      const bytes = readFileSync(pullBoardPath);
+      if (n === 1) afterFirst = bytes;
+      else if (!afterFirst!.equals(bytes)) return simWorldFailure(`Second pull should leave ${afterFirst!.length} board bytes unchanged; observed different bytes (${bytes.length} bytes).`);
+    }
     const prLanded = 990000 + ctx.seed * 10 + 1;
     const prOpen = 990000 + ctx.seed * 10 + 2;
     const repairLandedId = `LAND-REPAIR-${prLanded}`;
@@ -178,6 +241,10 @@ async function runSeed(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
     });
     return { ok: true };
   } finally {
+    if (previousState === undefined) delete process.env.ELANOUS_STATE_DIR;
+    else process.env.ELANOUS_STATE_DIR = previousState;
+    if (previousStateSource === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE;
+    else process.env.ELANOUS_STATE_DIR_SOURCE = previousStateSource;
     if (prev === undefined) resetElanousConfigDir();
     else setElanousConfigDir(prev, prevSource ?? 'programmatic');
     if (tempFallback) rmSync(tempFallback, { recursive: true, force: true });

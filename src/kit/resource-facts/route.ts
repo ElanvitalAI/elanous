@@ -26,7 +26,7 @@ import type { HostFact, HostRole, ResourceFacts } from './types.js';
 import { selectFrom, tryHostTagSchema, type HostTagSchema } from './host-tags.js';
 import { capacityRouteOrder, loadCapacityPolicy, validDiskFreeMb, type CapacityPolicy } from './capacity.js';
 import { eligibleKnob, eligibleOverride } from './cap-knobs.js';
-import { barredGateHostSet, movedGateHostSet } from './check-pool.js';
+import { barredGateHostSet, landingGateHostSet } from './check-pool.js';
 import { readSpotOnboardFailures, type SpotOnboardFailure } from '../res-organs/world-rows-live.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 
@@ -78,6 +78,10 @@ export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagS
   const role = PURPOSE_ROLE[purpose];
   const no = (why: string): Eligibility => ({ host: f.host, ok: false, why, fact: f });
   if (purpose === 'ta-launch' && f.tags?.includes('role:judge-body')) return no('Judge body has not drained');
+  // LENT-SPOT-PROVES-FIRST: a spot of the lending pool has the `hand` role alone, and cheap checks, judge bodies, hand tabs and install canaries
+  // ask for `hand` too. Work ran there from its first minute, so it was never without work and never proven clean, and the fleet never got it
+  // (12-24: two spots, one for 5.5 h; after cheap checks were kept off, judge scenes held one for another hour). Only a fleet goal goes there.
+  if (purpose !== 'ta-launch' && f.tags?.includes('pool:warm')) return no('kept for one fleet job at a time');
   // Unknown classes are worker-only until explicitly declared HQ-essential.
   if (f.hq && !liveHqLoadPolicy()?.essential.includes(purpose)) return no('HQ is reserved for essential workloads');
   const registryBlockReason = registryBlock(f, purpose);
@@ -110,7 +114,7 @@ export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagS
 
 function movedHostsForPurpose(purpose: RoutePurpose, hosts: readonly HostFact[], stateRoot?: string, nowMs?: number): Set<string> {
   return (purpose === 'pregate' || purpose === 'cheap-check')
-    ? (purpose === 'pregate' ? barredGateHostSet : movedGateHostSet)(hosts, { ...(stateRoot ? { stateRoot } : {}), ...(nowMs !== undefined ? { nowMs } : {}) })
+    ? (purpose === 'pregate' ? barredGateHostSet : landingGateHostSet)(hosts, { ...(stateRoot ? { stateRoot } : {}), ...(nowMs !== undefined ? { nowMs } : {}) })
     : new Set<string>();
 }
 

@@ -13,6 +13,7 @@
 //          the Play's own facts (path · boundary calls) / 수복과 인계 = count over the policy cap is refused before any Play.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import type { EdgeAxis, EdgeReport, EdgeRow, PlayAssumptionSet, PlayStub } from '../../nexus/api/weave-play-wire.js';
 import { loadPlayGraph, playDir, playWeave, type PlayDetail } from './play.js';
 import { loadWeavePlayPolicy, type WeavePlayPolicy } from './policy.js';
@@ -158,10 +159,16 @@ export async function runEdgeScenarios(input: {
   }
   const passed = rows.filter(r => r.pass).length;
   const completed = rows.filter(r => r.pass && r.status === 'done').length;
-  const repairs = rows.filter(r => !r.pass || r.status !== 'done').map(r => ({
-    scenario: r.id, target: r.target, playId: r.playId,
-    suggestion: `${r.target}: ${edgeRepairSuggestion(r.axis)}. Replay this edge after repairing the recipe.`,
-  }));
+  const document = parseYaml(input.yaml) as { nodes?: Array<{ id?: string; with?: { step?: { verb?: string; role?: string; name?: string }; approval?: string; goal?: string } }> };
+  const repairs = rows.filter(r => !r.pass || r.status !== 'done').map(r => {
+    const index = document.nodes?.findIndex(node => node.id === r.target) ?? -1;
+    const node = index >= 0 ? document.nodes![index] : undefined;
+    const step = node?.with?.step;
+    const words = step?.verb && step.role && step.name ? `${step.verb} ${step.role} «${step.name}»` : node?.with?.approval ?? node?.with?.goal;
+    const label = words ? `${r.target} · Step ${index + 1} · ${words}` : r.target;
+    return { scenario: r.id, target: r.target, playId: r.playId,
+      suggestion: `${label}: ${edgeRepairSuggestion(r.axis)}. Replay this edge after repairing the recipe.` };
+  });
   return { count: rows.length, seed: input.seed, passed, rate: rows.length ? passed / rows.length : 0, rows,
     robustness: { completed, total: rows.length, label: `Robustness ${completed}/${rows.length}` }, repairs };
 }

@@ -77,3 +77,6 @@ harvested_commit_ratio_min: 1
 hand_relaunch_fresh_min: 30
 migrate_min_interval_min: 60
 turn_boundary_deadline_min: 15
+
+# Grace for detached test-universe holders before ownership is checked.
+holder_orphan_min_age_min: 10

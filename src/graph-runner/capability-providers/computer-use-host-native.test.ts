@@ -27,16 +27,59 @@ import {
 
 const request = { type: 'session.create', data: { mode: 'dry-run', target_app: 'FixtureApp' } };
 
-function arrange(apply?: NativeInputBackend['apply'], dom?: DomLayer) {
+function arrange(apply?: NativeInputBackend['apply'], dom?: DomLayer, observeModals?: import('./computer-use-host-native.js').NativeHostOptions['observeModals']) {
   const brain = fakeBrain();
   const rows: ScreenLedgerRow[] = [];
   const received: NativeInputCommand[] = [];
   const backend: NativeInputBackend = { platform: 'synthetic',
     apply: apply ?? (async input => { received.push(input); return { applied: true }; }) };
   const host = createNativeComputerUseHost({ gateway: brain.host.gateway, policy: brain.host.policy,
-    dom, backend, ledger: { append: row => { rows.push(row); } }, brain: (req, signal) => brain.host.bind(req, signal) });
+    dom, observeModals, backend, ledger: { append: row => { rows.push(row); } }, brain: (req, signal) => brain.host.bind(req, signal) });
   return { brain, rows, received, host };
 }
+
+test('host checks fresh modal observations before dispatch', async () => {
+  const windows = [
+    { id: 'base', app: 'FixtureApp', approvedApp: 'FixtureApp', modal: false, z: 0, bounds: [0, 0, 500, 500] as const },
+    { id: 'first', app: 'FixtureApp', approvedApp: 'FixtureApp', modal: true, z: 1, bounds: [20, 20, 300, 300] as const },
+    { id: 'top', app: 'FixtureApp', approvedApp: 'FixtureApp', modal: true, z: 2, bounds: [100, 100, 100, 100] as const },
+  ];
+  const { host, received } = arrange(undefined, undefined, async () => windows);
+  const signal = new AbortController().signal;
+  const session = await host.bind(request, signal);
+  try {
+    expect(await session.execute({ cmd_id: 'top', line: 'click 120 120' }, signal)).toMatchObject({ ok: true });
+    expect(await session.execute({ cmd_id: 'background', line: 'click 30 30' }, signal)).toMatchObject({ ok: false, applied: false, reason: 'Action is outside the top modal.' });
+    windows.push({ ...windows[0]!, id: 'unexpected', app: 'other', z: 3 });
+    expect(await session.execute({ cmd_id: 'unexpected', line: 'click 120 120' }, signal)).toMatchObject({ ok: false, applied: false, reason: 'Unexpected screen.' });
+    expect(received.map(command => command.cmdId)).toEqual(['top']);
+  } finally { await session.close(); }
+});
+
+test('typing proceeds with only the approved window and stops when another app comes in front', async () => {
+  const base = { id: 'base', app: 'FixtureApp', approvedApp: 'FixtureApp', approvedTarget: true, modal: false, z: 1, bounds: [0, 0, 500, 500] as const };
+  const windows = [base];
+  const { host, received } = arrange(undefined, undefined, async () => windows);
+  const signal = new AbortController().signal;
+  const session = await host.bind(request, signal);
+  try {
+    expect(await session.execute({ cmd_id: 'first', line: 'type hello' }, signal)).toMatchObject({ ok: true });
+    windows.push({ ...base, id: 'new', app: 'other', approvedTarget: false, z: 2 });
+    expect(await session.execute({ cmd_id: 'second', line: 'type again' }, signal)).toMatchObject({ ok: false, applied: false });
+    expect(received.map(input => input.cmdId)).toEqual(['first']);
+  } finally { await session.close(); }
+});
+
+test('an unreadable modal observation is refused without input', async () => {
+  const { host, received } = arrange(undefined, undefined, async () => [null] as never);
+  const signal = new AbortController().signal;
+  const session = await host.bind(request, signal);
+  try {
+    expect(await session.execute({ cmd_id: 'unreadable', line: 'click 120 120' }, signal))
+      .toMatchObject({ ok: false, applied: false, reason: 'Screen observation is incomplete.' });
+    expect(received).toEqual([]);
+  } finally { await session.close(); }
+});
 
 test('a drag applied as stop arrives is recorded but never reported as successful', async () => {
   const controller = new AbortController();

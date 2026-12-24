@@ -151,6 +151,7 @@ interface TrainClaimObserved {
   readonly readyPr: number;
   readonly skipWhy: string | null;
   readonly boarded: readonly number[];
+  readonly skipped: readonly { pr: number; why: string }[];
 }
 
 /** U2 — the train resolves its cars against an in-flight single-lane claim. */
@@ -183,7 +184,7 @@ async function trainResolvesAgainstClaim(ctx: { readonly universeRoot: string; r
     refreshes: 1,
     failures: 0,
   };
-  const snapPath = localGitLatestPath(state, { slug: null });
+  const snapPath = localGitLatestPath(state, { slug: null, cwd: repo });
   mkdirSync(dirname(snapPath), { recursive: true });
   writeFileSync(snapPath, `${JSON.stringify(snapState)}\n`);
 
@@ -222,6 +223,7 @@ async function trainResolvesAgainstClaim(ctx: { readonly universeRoot: string; r
     readyPr,
     skipWhy: resolved.skipped.find((s) => s.pr === claimedPr)?.why ?? null,
     boarded: resolved.cars.map((c) => c.pr),
+    skipped: resolved.skipped,
   };
 }
 

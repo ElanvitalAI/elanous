@@ -1,6 +1,7 @@
 import { isWindowsHost } from './windows.js';
 import { grokLoginProbe } from '../../grok/cli-policy.js';
 import { brainLoginProbe } from '../../secret/codex-cli-mirror.js';
+import { GATE_POOL_MIRROR_PATH } from '../../task-orchestrator/surfaces/pod-mirror-seed.js';
 // kit/host-readiness — HOST-READINESS-GATE (0.4.20 P0 · 대표 12-19 06:0x «신병(새 호스트) 준비가 제대로 되어 있는지 절차가 별도로»).
 //
 // S: 12-18 night — eight spot workers joined the gate pool with bun but no node: pregate focused «/usr/bin/env: node» and the ratchet's
@@ -19,16 +20,22 @@ import { missionLaunchProbe, resourceProbes } from './resource-probes.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { onboardKindOf, parseOnboardDone, type OnboardDone, type OnboardKind } from '../onboard-done/index.js';
 import { billingTier, isSpotFact, workerMarket } from '../resource-facts/spot-fact.js';
 import { DISK_FREE_KB } from '../resource-facts/capacity.js';
+import { NOT_READY } from '../resource-facts/host-tags.js';
+import { loadRoomPolicy, stopGb, type RoomPolicy } from '../../guardian/host-room-table.js';
 import { missingCapabilities, laneBlocks, laneRequires, lifecycleBlocks, loadReadinessContract, notReadyRemedy, PROBES, resourceKindOf, type HostKind, type NotReadyRemedy, type ReadinessContract, type RoleCheckId } from './contract.js';
 import { missionScratchProbe } from '../../agent-mission/mission-scratch.js';
 import { clampOpsNumber, withOpsValuesText } from '../ops-values/reader.js';
+import { behindMain, mainCopyProbe, type MainCopyPolicy, type MainLine } from './main-copy.js';
+import { SOURCE_MANAGED_DIR_CHECK, SOURCE_MANAGED_MARK_CHECK } from '../remote-hand/cloud-vm-ready.js';
 
-export const READINESS_CHECKS = ['tailnet', 'bun', 'node', 'git', 'repo', 'repo_fresh', 'node_modules', 'disk', 'memory', 'clock'] as const;
+export const READINESS_CHECKS = ['tailnet', 'bun', 'node', 'git', 'repo', 'repo_fresh', 'node_modules', 'disk', 'memory', 'clock', 'mirror_clean', 'source_managed', 'source_whole', 'history_whole'] as const;
 export type ReadinessCheckId = typeof READINESS_CHECKS[number] | 'ssh' | RoleCheckId | 'gh' | 'codex' | 'platform' | 'defender' | 'long_paths' | 'claude' | 'agy';
 export type ReadinessVerdict = 'ready' | 'not-ready';
+export type ReadinessMoment = 'bake' | 'start' | 'sweep';
 
 export interface ReadinessPolicy {
   readonly windows?: { readonly required: ReadonlySet<ReadinessCheckId>; readonly purposes: readonly string[] };
@@ -40,8 +47,11 @@ export interface ReadinessPolicy {
   readonly podMinGb?: number;
   readonly roleChecks?: Record<string, string[]>;
   readonly required: ReadonlySet<ReadinessCheckId>;
+  readonly when?: Readonly<Partial<Record<ReadinessCheckId, readonly ReadinessMoment[]>>>;
   readonly nodeMinMajor: number;
   readonly maxRepoLagH: number;
+  /** The copy of main on a rented worker: brought up to date past the first two numbers, no work past the last. */
+  readonly mainCopy?: MainCopyPolicy;
   readonly repoPaths: readonly string[];
   readonly native: readonly string[];
   /** RESOURCE-READINESS-CONTRACT gate_runtime: files (HOME-relative) the RES pregate runtime binding executes */
@@ -49,7 +59,9 @@ export interface ReadinessPolicy {
   readonly toolchainBinaries: readonly string[];
   readonly scratchHours: number;
   readonly scratchMaxMiB: number;
+  /** the line of a machine nobody has classed yet: an image, a new server. A known host has its own (`withDiskLine`). */
   readonly minFreeGb: number;
+  readonly room: RoomPolicy;
   readonly minTotalGb: number;
   readonly maxSkewS: number;
 }
@@ -86,7 +98,7 @@ const WORD = /^[A-Za-z0-9][A-Za-z0-9._/@+-]*$/u;
 const PATHISH = /^[A-Za-z0-9$/][A-Za-z0-9$._/:-]*$/u;
 
 /** Parse graphs/policies/host-readiness.yaml. Pure. */
-export function parseReadinessPolicy(text: string): { policy: ReadinessPolicy | null; errors: string[] } {
+export function parseReadinessPolicy(text: string, room: RoomPolicy = loadRoomPolicy()): { policy: ReadinessPolicy | null; errors: string[] } {
   const errors: string[] = [];
   let j: unknown;
   try { j = parse(text); } catch (e) { return { policy: null, errors: [`yaml: ${e instanceof Error ? e.message : String(e)}`] }; }
@@ -98,6 +110,14 @@ export function parseReadinessPolicy(text: string): { policy: ReadinessPolicy | 
   const ck = (id: string): Record<string, unknown> => (isObj(c[id]) ? c[id] as Record<string, unknown> : {});
   const required = new Set<ReadinessCheckId>(['ssh']);
   for (const id of READINESS_CHECKS) if (ck(id).required === true) required.add(id);
+  const when: Partial<Record<ReadinessCheckId, ReadinessMoment[]>> = {};
+  for (const [id, value] of Object.entries(c)) {
+    if (!isObj(value) || value.when === undefined) continue;
+    if (!Array.isArray(value.when) || value.when.some(m => !['bake', 'start', 'sweep'].includes(m))) {
+      errors.push(`checks.${id}.when: list of bake, start or sweep required`); continue;
+    }
+    when[id as ReadinessCheckId] = value.when as ReadinessMoment[];
+  }
   const repoPaths = strs(ck('repo').paths);
   const native = strs(ck('node_modules').native);
   const gateRuntimeFiles = strs(ck('gate_runtime').files);
@@ -124,12 +144,15 @@ export function parseReadinessPolicy(text: string): { policy: ReadinessPolicy | 
       recoveryDebounceS: sw.recovery_debounce_s === undefined ? 120
         : Math.min(3600, Math.max(1, Math.floor(num(sw.recovery_debounce_s, 'sweep.recovery_debounce_s', errors)))),
       concurrency: Math.max(1, Math.floor(num(sw.concurrency, 'sweep.concurrency', errors, 1))), probeTimeoutS: num(sw.probe_timeout_s, 'sweep.probe_timeout_s', errors, 1), askAgainAfterS: num(sw.ask_again_after_s, 'sweep.ask_again_after_s', errors, 1), endsWithinS: num(sw.ends_within_s, 'sweep.ends_within_s', errors, 1), startWithinS: num(sw.start_within_s, 'sweep.start_within_s', errors, 1), cleanupTimeoutS: num(sw.cleanup_timeout_s, 'sweep.cleanup_timeout_s', errors, 1), pathPrefix },
-    required,
+    required, when,
     nodeMinMajor: num(ck('node').min_major, 'checks.node.min_major', errors, 1),
     maxRepoLagH: required.has('repo_fresh')
       ? Math.min(8760, Math.max(1, num(ck('repo_fresh').max_lag_h, 'checks.repo_fresh.max_lag_h', errors, -Infinity))) : Infinity,
+    ...(ck('repo_fresh').stop_min !== undefined && { mainCopy: {
+      refreshMin: num(ck('repo_fresh').refresh_min, 'checks.repo_fresh.refresh_min', errors, 1), refreshMerges: num(ck('repo_fresh').refresh_merges, 'checks.repo_fresh.refresh_merges', errors, 1),
+      stopMin: num(ck('repo_fresh').stop_min, 'checks.repo_fresh.stop_min', errors, 1) } }),
     repoPaths, native, gateRuntimeFiles, toolchainBinaries,
-    minFreeGb: num(ck('disk').min_free_gb, 'checks.disk.min_free_gb', errors),
+    minFreeGb: room.classes.fixed.stop_gb, room,
     minTotalGb: num(ck('memory').min_total_gb, 'checks.memory.min_total_gb', errors),
     maxSkewS: num(ck('clock').max_skew_s, 'checks.clock.max_skew_s', errors, 1),
   };
@@ -165,6 +188,11 @@ export function probeScript(p: ReadinessPolicy, tags: readonly string[] = [], al
     'echo "git=$(git --version 2>/dev/null | head -1)"',
     'if command -v tailscale >/dev/null 2>&1; then tailscale status >/dev/null 2>&1 && echo tailnet=ok || echo tailnet=down; elif [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then /Applications/Tailscale.app/Contents/MacOS/Tailscale status >/dev/null 2>&1 && echo tailnet=ok || echo tailnet=down; else echo tailnet=absent; fi',
     `${checkoutScript(p.repoPaths)}; echo "repo=$R"`,
+    `mirror="$HOME/${GATE_POOL_MIRROR_PATH}"; ` + 'if [ ! -e "$mirror" ] && [ ! -L "$mirror" ]; then echo mirror_clean=ok; elif [ -f "$mirror/HEAD" ] && [ -d "$mirror/objects" ] && [ -d "$mirror/refs" ] && [ "$(git -C "$mirror" rev-parse --is-bare-repository 2>/dev/null)" = true ]; then echo mirror_clean=ok; else echo mirror_clean=invalid; fi',
+    `repo="$R"; if [ -n "$repo" ] && ${SOURCE_MANAGED_DIR_CHECK} && ${SOURCE_MANAGED_MARK_CHECK}; then echo source_managed=ok; else echo source_managed=unmanaged-or-worktree; fi`,
+    // zsh on the Macs keeps `history` for itself: setting it ends the whole probe.
+    'whole=ok; hist=ok; if [ -z "$R" ]; then whole=unknown; hist=unknown; else G=$(git -C "$R" rev-parse --absolute-git-dir 2>/dev/null) || { whole=unknown; hist=unknown; }; if [ -n "$G" ]; then for D in "$G" "$mirror"; do if [ "$D" = "$mirror" ] && [ ! -e "$D" ]; then continue; fi; if [ ! -d "$D/objects/pack" ]; then whole=unknown; else stale=$(find "$D/objects/pack" -type f \\( -name "tmp_pack_*" -o -name "*.lock" \\) -mmin +10 -print 2>/dev/null) || whole=unknown; [ -z "$stale" ] || whole=unfinished-pack; fi; done; if [ -d "$mirror" ]; then main=$(git -C "$mirror" rev-parse --verify refs/heads/main 2>/dev/null) && git -C "$mirror" cat-file -e "$main^{commit}" 2>/dev/null || whole=missing-main; else main=$(git -C "$R" rev-parse --verify refs/remotes/origin/main 2>/dev/null) && git -C "$R" cat-file -e "$main^{commit}" 2>/dev/null || whole=missing-main; fi; if [ -e "$G/shallow" ]; then [ -r "$G/shallow" ] || hist=unknown; while IFS= read -r commit; do git -C "$R" cat-file -e "$commit^{commit}" 2>/dev/null || hist=missing-commit; done < "$G/shallow" || hist=unknown; fi; fi; fi; echo "source_whole=$whole"; echo "history_whole=$hist"',
+    mainCopyProbe,
     'if [ -n "$R" ] && [ -n "$(git -C "$R" config user.name)" ] && [ -n "$(git -C "$R" config user.email)" ]; then echo git_identity=ok; else echo git_identity=missing; fi',
     'for tool in gh codex; do if command -v "$tool" >/dev/null 2>&1; then echo "$tool=ok"; else echo "$tool=missing"; fi; done',
     ...(p.toolchainBinaries.filter(b => b !== 'node' && b !== 'bun' && b !== 'git').length
@@ -209,12 +237,14 @@ export interface CheckResult { readonly id: ReadinessCheckId; readonly ok: boole
 /** Pure: judge one probe. `answered` = the ssh probe ran (a transport failure is the liveness pulse's, not a readiness verdict).
  *  `skewS` = |remote epoch − the HQ's clock at the probe midpoint| · null = unmeasured. */
 export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy, skewS: number | null, tipEpoch: number | null = null,
-  role: { hqVersion: string | null; maxPatchLag: number; missedBuild?: string } = { hqVersion: null, maxPatchLag: 0 }): { verdict: 'ready' | 'not-ready'; checks: CheckResult[]; failed: string[]; passed: string[]; repoLagH?: number; toolchain?: ToolchainFacts } {
-  const r = (id: ReadinessCheckId, ok: boolean, value: string): CheckResult => ({ id, ok, value, required: p.required.has(id) });
+  role: { hqVersion: string | null; maxPatchLag: number; missedBuild?: string; main?: MainLine | null; mostFresh?: boolean } = { hqVersion: null, maxPatchLag: 0 }, moment: ReadinessMoment = 'sweep'): { verdict: 'ready' | 'not-ready'; checks: CheckResult[]; failed: string[]; passed: string[]; repoLagH?: number; toolchain?: ToolchainFacts } {
+  const requiredAt = (id: ReadinessCheckId) => p.required.has(id) && (p.when?.[id]?.includes(moment) ?? true);
+  const r = (id: ReadinessCheckId, ok: boolean, value: string): CheckResult => ({ id, ok, value, required: requiredAt(id) });
   const kb = (k: string): number | null => { const v = Number(probe[k]); return probe[k] !== undefined && probe[k] !== '' && Number.isFinite(v) ? v : null; };
   const major = nodeMajor(probe.node);
   const free = kb('disk_free_kb'); const mem = kb('mem_total_kb');
   const head = kb('head_epoch');
+  const behind = p.mainCopy ? behindMain(probe, role.main) : null;
   const lag = tipEpoch && head && head > 0 ? Math.max(0, tipEpoch - head) / 3600 : null;
   const readings = { ...probe,
     root_disk: (kb('root_free_kb') ?? -1) >= p.minFreeGb * 1048576 ? 'ok' : 'low or unmeasured',
@@ -226,22 +256,29 @@ export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy
     r('bun', !!probe.bun, probe.bun || 'missing'),
     r('node', major !== null && major >= p.nodeMinMajor, probe.node ? `${probe.node} (min ${p.nodeMinMajor})` : 'missing'),
     r('git', !!probe.git, probe.git || 'missing'),
+    r('mirror_clean', probe.mirror_clean === 'ok', probe.mirror_clean || 'unknown'),
+    r('source_managed', probe.source_managed === 'ok', probe.source_managed || 'unknown'),
+    r('source_whole', probe.source_whole === 'ok', probe.source_whole || 'unknown'),
+    r('history_whole', probe.history_whole === 'ok', probe.history_whole || 'unknown'),
     r('repo', !!probe.repo, probe.repo || `none of ${p.repoPaths.join(' · ')}`),
     ...(!p.required.has('repo') || !probe.repo ? [] : [
-      tipEpoch === null ? { ...r('repo_fresh', false, 'unmeasured — HQ origin/main tip unavailable'), required: !!p.windows && p.required === p.windows.required && p.required.has('repo_fresh') }
+      // Closed only when most other copies are fresh: when all are old the fault is HQ's sending, and old work is better than none.
+      behind && p.mainCopy ? { ...r('repo_fresh', behind.merges === 0 || behind.minutes <= p.mainCopy.stopMin, `its main is ${behind.minutes} min and ${behind.merges} merges behind (max ${p.mainCopy.stopMin} min)`), ...(role.mostFresh === false && { required: false }) }
+        : tipEpoch === null ? { ...r('repo_fresh', false, 'unmeasured — HQ origin/main tip unavailable'), required: !!p.windows && p.required === p.windows.required && requiredAt('repo_fresh') }
         : r('repo_fresh', lag !== null && lag <= p.maxRepoLagH,
           lag === null ? 'checkout HEAD unavailable' : `${lag.toFixed(1)} h behind origin/main (max ${p.maxRepoLagH} h)`),
     ]),
     r('node_modules', probe.native === 'ok' || (!p.native.length && !!probe.modules), probe.modules ? `${probe.modules} native ${probe.native ?? '?'}` : 'no node_modules'),
     // SPOT-READY-REQUIRES-DEPS-INSTALLED: native modules are required, so a missing pty_spawn line is a failed check
     // (the probe used to print nothing when node_modules was absent, and the lane then treated it as unmeasured).
-    // required is forced: pty_spawn is not a policy `checks.*.required` id, but node-pty in `native` means the lane cannot admit without it.
-    ...(p.native.includes('node-pty') ? [{ ...r('pty_spawn', probe.pty_spawn === 'ok', probe.pty_spawn || 'unmeasured (node_modules or node-pty missing)'), required: true }] : []),
+    // The native list is for POSIX gate hosts, not the separate Windows base policy.
+    // Require the PTY probe only when native dependencies are required by the policy.
+    ...(p.required.has('node_modules') && p.native.includes('node-pty') && (!p.windows || p.required !== p.windows.required) ? [{ ...r('pty_spawn', probe.pty_spawn === 'ok', probe.pty_spawn || 'unmeasured (node_modules or node-pty missing)'), required: true }] : []),
     r('disk', free !== null && free / 1048576 >= p.minFreeGb, free !== null ? `${Math.round(free / 1048576)} GB free (min ${p.minFreeGb})` : 'unmeasured'),
     r('memory', mem !== null && mem / 1048576 >= p.minTotalGb, mem !== null ? `${Math.round(mem / 1048576)} GB (min ${p.minTotalGb})` : 'unmeasured'),
     r('clock', skewS !== null && skewS <= p.maxSkewS, skewS !== null ? `${Math.round(skewS)} s skew (max ${p.maxSkewS})` : 'unmeasured'),
     // role checks: the contract's probe registry judges them · never part of the base verdict (required false)
-    ...Object.values(PROBES).flatMap(fn => (fn === 'base' ? [] : [fn(readings, role)])).map(c => ({ ...c, required: p.required.has(c.id) })),
+    ...Object.values(PROBES).flatMap(fn => (fn === 'base' ? [] : [fn(readings, role)])).map(c => ({ ...c, required: requiredAt(c.id) })),
   ];
   if (p.windows && p.required === p.windows.required) {
     checks.push(r('platform', probe.os === 'Windows' && !!probe.arch && probe.platform_tag === 'ok', probe.platform_tag === 'missing' ? 'Add os:windows tag and remeasure' : probe.os || 'unmeasured'));
@@ -252,7 +289,7 @@ export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy
   const verdict = failed.length ? 'not-ready' : 'ready';
   const passed = [...(verdict === 'ready' ? ['base'] : []), ...checks.filter(c => c.ok).map(c => c.id)];
   const toolchain = judgeToolchain(probe, p, major);
-  return { verdict, checks, failed, passed, ...(lag !== null && { repoLagH: lag }), ...(toolchain ? { toolchain } : {}) };
+  return { verdict, checks, failed, passed, ...(behind ? { repoLagH: Number.isFinite(behind.minutes) ? Math.floor(behind.minutes / 30) / 2 : 8760 } : lag !== null && { repoLagH: lag }), ...(toolchain ? { toolchain } : {}) };
 }
 
 function judgeToolchain(probe: Record<string, string>, p: ReadinessPolicy, nodeMaj: number | null): ToolchainFacts | undefined {
@@ -308,6 +345,19 @@ export function readinessCurrent(f: Pick<ReadinessHostFact, 'readiness' | 'regis
   // Only a probe that observed this exact transition can resolve a clock tie.
   if (measured === changed && r.probeHealthRevision !== undefined && r.probeHealthRevision === f.registryHealthRevision) return r;
   return measured > changed ? r : undefined;
+}
+
+/** DISK-LADDER-ONE-TABLE: a host needs the free disk its class needs (host-room.yaml), not one number for all. 12-24: a Mac with 22 GB left was
+ *  judged against 30 GB while its class stops at 50. A host that failed on it passes again a little above the line. */
+export const withDiskLine = (p: ReadinessPolicy, f: ReadinessHostFact): ReadinessPolicy =>
+  ({ ...p, minFreeGb: stopGb({ paid: f.paid ?? false, preemptible: f.preemptible, tags: f.tags }, p.room, !!f.readiness?.failed.includes('disk')) });
+
+/** What a host's row says about its health while its current readiness is «not-ready» · null = nothing. The row said «healthy» for an hour on
+ *  12-24 while the same row's readiness said «not-ready: disk». Read back by its first words, so only this reason is lifted. */
+export function notReadyNote(meta: Readonly<Record<string, unknown>> | undefined): string | null {
+  const row = readinessCurrent({ readiness: readinessRowOf(meta?.readiness),
+    ...(typeof meta?.registryHealthAt === 'string' && { registryHealthAt: meta.registryHealthAt }), ...(typeof meta?.registryHealthRevision === 'number' && { registryHealthRevision: meta.registryHealthRevision }) });
+  return row?.verdict === 'not-ready' && meta?.hq !== true ? `${NOT_READY}${row.failed.join(', ') || 'unknown'}`.slice(0, 160) : null;
 }
 
 /** THE admission check (resource-facts eligibility): why this host may not take `purpose` work yet · null = admitted. Pure. */
@@ -453,7 +503,7 @@ let cached: { info: string[]; at: number; path: string; contractPath: string; le
 // Use the trigger's minute step as the lookahead. An unknown schedule must not suppress refreshes.
 function sweepIntervalMs(): number {
   try {
-    const trigger = parse(readFileSync(join(REPO, 'graphs/triggers/host-readiness.yaml'), 'utf8'));
+    const trigger = readGraphFile(join(REPO, 'graphs/triggers/host-readiness.yaml'));
     const step = /^\*\/(\d+) \* \* \* \*$/u.exec(trigger.loop.trigger.cron);
     if (step) return Math.min(60, Math.max(1, Number(step[1]))) * 60_000;
   } catch { /* fall through to conservative refresh */ }
@@ -469,7 +519,6 @@ export function loadReadinessPolicy(path = readinessPolicyPath()): ReadinessPoli
 }
 
 function readPolicy(path: string): ReadinessPolicy {
-  // HOST-READINESS-DISK-FLOOR-OPS-KEY: checks.disk.min_free_gb is an operating value (eln ops-value set · never a value PR).
   const { policy, errors } = parseReadinessPolicy(withOpsValuesText('host-readiness.yaml', readFileSync(path, 'utf8')));
   if (!policy) throw new Error(`host-readiness.yaml ${errors.join(' · ')}`);
   return policy;

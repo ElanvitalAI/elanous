@@ -1,4 +1,5 @@
 import { coreProofSettled, openCore, readReviewProof, reviewScenePass, type ReviewProof } from '../review-loop/proof.js';
+import { isUnparsedFailPlaceholder } from '../review-loop/unparsed-placeholder.js';
 // kit/stage-ledger/review — REVIEW-STAGE-ONE-LEDGER (0.4.1 P1 · 대표 11-30 20:3x · 우산 STAGE-LEDGER-1TO1).
 //
 // S: review state was scattered across five stores: land graph review-required rows, land-graph-cli readTerraReview
@@ -553,6 +554,11 @@ function appendTransition(
           && (cur.state === 'requested' || (cur.state === 'result' && !cur.reviewed)))
         // REVIEW-LEDGER-WRITE-GAP-FU ②: a gap row is not a review — a new request after it opens a NEW id (never the gap's)
         && !(cur.state === 'result' && cur.gap)
+        // One unknown-count result is not a completed review. Count distinct attempts while holding the ledger lock.
+        && !(input.via === 'land-train' && cur.state === 'result' && cur.verdict?.toLowerCase() === 'fail'
+          && ((cur.must.length > 0 && cur.must.every(isUnparsedFailPlaceholder))
+            || (cur.must.length === 0 && !cur.findings && !cur.securityReviewed))
+          && new Set(read.rows.filter(r => r.subject === subject && r.phase === 'result' && r.meta?.reviewed === true).map(r => r.id)).size === 1)
         && !(input.via === 'land-train' && cur.state === 'requested' && input.refreshAfterMs !== undefined
           && now.getTime() - Date.parse(cur.trainAskedAt ?? cur.requestedAt) >= input.refreshAfterMs)) {
         // JUD-KINGDOM-LOOP-TAKEOVER: a scoped (security-4) request on a head that is still only requested, or whose last result reviewed

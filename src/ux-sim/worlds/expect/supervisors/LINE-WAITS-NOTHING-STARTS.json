@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LINE-WAITS-NOTHING-STARTS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The desk tick calls the line owner once for a sustained eligible queue without confirmed starts, and closes the incident when work starts."
+    }
+  }
+}

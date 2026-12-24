@@ -16,7 +16,7 @@ import { git, rig } from './spot-edge-conductor.js';
 import { runFleetBatch, loadFleetBatchPolicy, liveBatchHost } from '../../../worker/fleet-batch.js';
 import { liveBatchRemote } from '../../../worker/fleet-batch-remote.js';
 
-export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' | 'short' | 'wrong' | 'drift' | 'race' | 'foreign' | 'retry' | 'one' | 'infra' | 'fixed' | 'busy' | 'slow',
+export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' | 'short' | 'wrong' | 'drift' | 'race' | 'foreign' | 'retry' | 'one' | 'infra' | 'fixed' | 'busy' | 'slow' | 'refusal',
   create?: (repo: string, number: number, ...args: Parameters<NonNullable<CanaryHost['gh']>>) => string) {
   mkdirSync(root,{ recursive: true });
   const devices: CapsuleDevice[] = [];
@@ -26,6 +26,8 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
     await capsule(root,i === 2 && mode === 'fault' ? 'repo' : 'implement','bash','',
       { spot: mode === 'spot', origin: devices[0]?.origin, ready: d => devices.push(d) });
   }
+  if (mode === 'refusal') writeFileSync(join(devices[0]!.origin, 'hooks', 'pre-receive'),
+    '#!/bin/sh\necho "cannot lock ref https://demo-user:demo-password@example.invalid/ ghp_abcdefghijklmnopqrstuvwxyz1234567890" >&2\nexit 1\n', { mode: 0o755 });
   const allSpot = mode === 'spot';
   // FLEET-CANARY-ONE-PROBE: fault breaks an observe (repair) probe only — the gating implement probe passes, so bulk opens.
   const opens = mode === 'infra' || allSpot || mode === 'open' || mode === 'race' || mode === 'fault' || mode === 'one' || mode === 'fixed' || mode === 'busy' || mode === 'slow';
@@ -49,7 +51,7 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
     if (mode === 'drift') writeFileSync(join(d.hq,'..','drift'),'');
   };
   // short/retry: no host takes work → canary-short · fixed: two hosts and no spot (min_spot 1), as on 12-22 → a fixed server stands in · one: a single spot host is enough for the gating probe.
-  const hosts = devices.map(({host},i) => ({ host, preemptible: allSpot || i === 2 || mode === 'one', source: 'ledger' as const, roles: ['hand' as const],
+  const hosts = devices.map(({host},i) => ({ host, preemptible: allSpot || i === 2 || mode === 'one' || (mode === 'wrong' && i === 0), source: 'ledger' as const, roles: ['hand' as const],
     readiness: { verdict: mode === 'short' || mode === 'retry' ? 'not-ready' as const : 'ready' as const, failed: [], passed: ['base','work_tree','git_identity','eln_version','gh','codex'], at: new Date().toISOString() }, hq: false, paid: false, paidApproved: false, health: 'healthy' as const, priority: i, ncpu: 8, ...(mode === 'busy' ? { load1: 60 } : {}), note: null })); // busy: 12-23, every server above its cores
   const facts = { ...resourceFacts({ ledgerPath: join(root,'world'), policyFile: join(root,'policy') }), hosts };
   if (allSpot) {
@@ -79,7 +81,12 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
     git(repo,['config','user.name','SimKit']); git(repo,['config','user.email','sim@example.invalid']);
     let branch = '';
     const head = () => git(d.origin,['rev-parse',branch]).trim();
-    return { repo, seams: { ...d.seams, readPr: () => ({ state: 'OPEN', branch, head: head(), base: sha, crossRepository: false }) },
+    return { repo, seams: { ...d.seams,
+      exec: (argv) => {
+        if (mode === 'wrong' && d === gate && argv.at(-1)?.includes('base.bundle')) throw Error('head-mismatch');
+        return d.seams.exec!(argv);
+      },
+      readPr: () => ({ state: 'OPEN', branch, head: head(), base: sha, crossRepository: false }) },
       gh(args, publication) {
         if (args[1] === 'list') return '';
         if (args[1] === 'create' && args.includes('--draft')) {
@@ -166,6 +173,7 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
   const factsSeen = db.query('SELECT fact FROM installs').values().flat();
   db.close();
   assert.deepEqual(factsSeen,[opens ? 'fleet-canary-open' : 'fleet-canary-pending'],JSON.stringify(rows));
+  if (mode === 'refusal') return rows;
   if (mode === 'infra') {
     // The failed preflight, the two observe probes, then the retry of the gating one. None goes back to the host that failed.
     assert.equal(launched.length,4);
@@ -213,7 +221,7 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
   assert.equal(rows.length,3);
   assert.deepEqual(rows.map(r => r.goal.split('-')[0]).sort(),['implement','repair','repair']);
   assert(rows.every(r => r.installSha === sha && r.kind === 'fleet-canary'));
-  assert.equal(rows.filter(r => r.spot).length,allSpot ? 3 : 1);
+  assert.equal(rows.filter(r => r.spot).length,allSpot ? 3 : mode === 'wrong' ? 2 : 1);
   assert.equal(rows.filter(r => r.stage === 'S10' && r.reason === 'ok' && r.sha && r.pr).length,allSpot || mode === 'open' || mode === 'race' ? 3 : 2,JSON.stringify(rows));
   if (mode === 'wrong' || mode === 'drift' || mode === 'foreign') {
     const { detail, stage, reason, owner } = rows.find(r => r.goal.startsWith('implement'));

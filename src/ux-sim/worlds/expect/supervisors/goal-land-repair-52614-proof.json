@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52614-PROOF": {
+      "expect": "green",
+      "reason": "The spot Node proof ignores host overrides, and landing requires a green receipt for the current head.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

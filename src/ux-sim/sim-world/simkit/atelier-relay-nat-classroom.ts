@@ -6,7 +6,8 @@ import { debug } from '../../../debug/log.js';
 import type { LogRecord } from '../../../mss/logging/record.js';
 import { COMPUTE_GRANT_POLICY_PATH, parseGrantPolicy } from '../../../kit/compute-grant/policy.js';
 import { resetLegacyPeerLimitWarningForTest, withRelayOverlay } from '../../../kit/compute-grant/relay-peer.js';
-import { makeGrantRelay, REFUSAL_TEXT } from '../../../kit/compute-grant/relay.js';
+import { makeGrantRelay, REFUSAL_TEXT, type GrantAuditRow } from '../../../kit/compute-grant/relay.js';
+import { GrantStore } from '../../../kit/compute-grant/store.js';
 import { SIMKIT_METRIC_EVENT } from '../../simkit/receipt.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 import {
@@ -64,6 +65,12 @@ export interface RelayNatClassroomResult {
   overlayNextValidStatus: number | null;
   overlayNextValidCode: string | null;
   overlayNextValidHasSeat: boolean;
+  overlayPeerUnknown: number;
+  overlayPeerBlockedStatus: number;
+  overlayPeerBlockedCode: string | null;
+  overlayDeviceUnknown: number;
+  overlayDeviceBlockedStatus: number;
+  overlayDeviceBlockedCode: string | null;
   rateLimitedAuditCount: number;
   secretFree: boolean;
 }
@@ -292,6 +299,37 @@ export async function runRelayNatClassroom(opts: RelayNatClassroomOptions = {}):
     );
     if (overlayNextValid.body.token) allTokens.push(overlayNextValid.body.token);
 
+    // Exercise the configured peer ceiling, not just its parsed value. The
+    // successful redemption above is deliberately not part of this budget.
+    let overlayPeerUnknown = overlayTyposUnknownOk;
+    for (let i = overlayExpectedTypos; i < overlayExpectedPeerLimit; i++) {
+      const response = await postOverlayRedeem(overlayWrongCode, `overlay-peer-${String(i).padStart(4, '0')}`, 'Student');
+      if (response.status === 404 && response.body.error?.code === 'unknown-code') overlayPeerUnknown++;
+    }
+    const overlayPeerBlocked = await postOverlayRedeem(overlayWrongCode, 'overlay-peer-overflow', 'Student');
+
+    // A fresh relay isolates the device limit from the already-full peer bucket.
+    const deviceOverride = 2;
+    const devicePolicy = parseGrantPolicy(withRelayOverlay(packagedRaw, {
+      relay: { redeem_fail_per_device_per_min: deviceOverride },
+    }));
+    const deviceRelay = makeGrantRelay({
+      store, policy: () => devicePolicy, adapters: {}, keyFor: async () => null,
+      peer: () => '203.0.113.43', record: (row) => audit.push(row),
+    });
+    const postDevice = async () => {
+      const response = await deviceRelay.handle(new Request(`${RELAY_ORIGIN}/v1/grant/redeem`, {
+        method: 'POST', body: JSON.stringify({ code: overlayWrongCode, install: 'overlay-device-0001', name: 'Student' }),
+      }));
+      return { status: response.status, body: await response.json() as RedeemJson };
+    };
+    let overlayDeviceUnknown = 0;
+    for (let i = 0; i < deviceOverride; i++) {
+      const response = await postDevice();
+      if (response.status === 404 && response.body.error?.code === 'unknown-code') overlayDeviceUnknown++;
+    }
+    const overlayDeviceBlocked = await postDevice();
+
     const seatsByGrant = {
       llm: store.seats(primaryGrantId).length,
       meshy: store.seats(meshyGrantId).length,
@@ -341,6 +379,12 @@ export async function runRelayNatClassroom(opts: RelayNatClassroomOptions = {}):
       overlayNextValidStatus: overlayNextValid.status,
       overlayNextValidCode: overlayNextValid.body.error?.code ?? null,
       overlayNextValidHasSeat: Boolean(overlayNextValid.body.seat),
+      overlayPeerUnknown,
+      overlayPeerBlockedStatus: overlayPeerBlocked.status,
+      overlayPeerBlockedCode: overlayPeerBlocked.body.error?.code ?? null,
+      overlayDeviceUnknown,
+      overlayDeviceBlockedStatus: overlayDeviceBlocked.status,
+      overlayDeviceBlockedCode: overlayDeviceBlocked.body.error?.code ?? null,
       rateLimitedAuditCount,
       secretFree,
     };
@@ -348,6 +392,130 @@ export async function runRelayNatClassroom(opts: RelayNatClassroomOptions = {}):
     world?.store.close();
     if (ownedRoot) rmSync(root, { recursive: true, force: true });
   }
+}
+
+// Each sealed event owns a fresh relay and store; no case decides a product response.
+async function sealedClassroomCases(root: string): Promise<string[]> {
+  const classEvent = async (tag: string, count: number) => {
+    const dir = join(root, tag);
+    mkdirSync(dir, { recursive: true });
+    const w = createRelayLoad40World({ root: dir, random: seededRandom(1), jitterMs: 0, holdFirst3d: false, inject429: false });
+    const wrong = w.classCode === 'ELN-2222-2222' ? 'ELN-3333-3333' : 'ELN-2222-2222';
+    const post = async (code: string, i: number) => {
+      const response = await w.relay.handle(new Request(`${RELAY_ORIGIN}/v1/grant/redeem`, {
+        method: 'POST', body: JSON.stringify({ code, install: `sealed-class-${String(i).padStart(4, '0')}`, name: `Student ${i}` }),
+      }));
+      const body = await response.json() as RedeemJson;
+      return response.status === 200 ? (body.seats?.length === 3 && !body.missing?.length ? 200 : 'incomplete-seats') : response.status;
+    };
+    try {
+      const typos = [];
+      for (let i = 0; i < 12; i++) typos.push(await post(wrong, i));
+      const redemptions = [];
+      for (let i = 0; i < count; i++) redemptions.push(await post(w.classCode, i));
+      return { typos, redemptions };
+    } finally { w.store.close(); }
+  };
+
+  const withSimpleRelay = async (event: (h: {
+    post: (code: string, install: string) => Promise<{ status: number; code: string | null; seat: boolean }>;
+    good: string; bad: string; advance: (ms: number) => void; audit: GrantAuditRow[];
+  }) => Promise<unknown>) => {
+    let clock = Date.UTC(2026, 11, 16);
+    const store = new GrantStore(':memory:', () => new Date(clock));
+    const raw = parseYaml(readFileSync(COMPUTE_GRANT_POLICY_PATH, 'utf8'));
+    const policy = parseGrantPolicy(withRelayOverlay(raw, { relay: { redeem_fail_per_device_per_min: 3, redeem_fail_per_peer_per_min: 20 } }));
+    const audit: GrantAuditRow[] = [];
+    const relay = makeGrantRelay({ store, policy: () => policy, adapters: {}, keyFor: async () => null,
+      peer: () => '203.0.113.40', now: () => clock, record: row => audit.push(row) });
+    const grant = store.createGrant({ label: 'Class', provider: 'runpod', secretRef: 'SYNTHETIC', budgetMicros: 40_000_000,
+      perSeatMicros: 1_000_000, expiresAt: '2099-01-01T00:00:00.000Z', allow: [],
+      runsPerHour: policy.defaults.runsPerSeatPerHour, concurrent: policy.defaults.concurrentPerSeat });
+    const good = store.share(grant.id, 40, null).code;
+    const bad = good === 'ELN-2222-2222' ? 'ELN-3333-3333' : 'ELN-2222-2222';
+    const post = async (code: string, install: string) => {
+      const response = await relay.handle(new Request(`${RELAY_ORIGIN}/v1/grant/redeem`, {
+        method: 'POST', body: JSON.stringify({ code, install, name: 'Student' }),
+      }));
+      const body = await response.json() as RedeemJson;
+      return { status: response.status, code: body.error?.code ?? null, seat: Boolean(body.seat) };
+    };
+    try { return await event({ post, good, bad, advance: ms => { clock += ms; }, audit }); }
+    finally { store.close(); }
+  };
+  const valid = { status: 200, code: null, seat: true };
+  const wrong = { status: 404, code: 'unknown-code', seat: false };
+  const limited = { status: 429, code: 'rate-limited', seat: false };
+  const noisy = () => withSimpleRelay(async h => {
+    const attempts = [];
+    for (let i = 0; i < 3; i++) attempts.push(await h.post(h.bad, 'noisy-device-0001'));
+    return [attempts, await h.post(h.good, 'noisy-device-0001'), await h.post(h.good, 'neighbor-device-0001')];
+  });
+  const rotating = () => withSimpleRelay(async h => {
+    const attempts = [];
+    for (let i = 0; i < 20; i++) attempts.push(await h.post(h.bad, `rotate-device-${String(i).padStart(4, '0')}`));
+    return [attempts, await h.post(h.good, 'rotate-device-overflow')];
+  });
+  const rows: Array<{ part: string; event: () => Promise<unknown>; expect: unknown }> = [
+    { part: 'C1.1 forty class devices redeem', event: () => classEvent('c11', 40), expect: { typos: Array(12).fill(404), redemptions: Array(40).fill(200) } },
+    { part: 'C1.2 guessing device refused alone', event: noisy, expect: [Array(3).fill(wrong), limited, valid] },
+    { part: 'C1.3 rotating IDs hit address budget', event: rotating, expect: [Array(20).fill(wrong), limited] },
+    { part: 'E1.1 twelve mistyping devices redeem', event: () => classEvent('e11', 12), expect: { typos: Array(12).fill(404), redemptions: Array(12).fill(200) } },
+    { part: 'E1.2 repeating device limited alone', event: noisy, expect: [Array(3).fill(wrong), limited, valid] },
+    { part: 'E1.3 rotating install IDs limited', event: rotating, expect: [Array(20).fill(wrong), limited] },
+    { part: 'E1.4 successes do not consume budgets', event: () => withSimpleRelay(async h => {
+      const successes = [];
+      for (let i = 0; i < 5; i++) successes.push(await h.post(h.good, `success-device-${String(i).padStart(4, '0')}`));
+      const device = [];
+      for (let i = 0; i < 3; i++) device.push(await h.post(h.bad, 'success-device-0000'));
+      const deviceBlocked = await h.post(h.good, 'success-device-0000');
+      const peer = [];
+      for (let i = 0; i < 17; i++) peer.push(await h.post(h.bad, `peer-device-${String(i).padStart(4, '0')}`));
+      return [successes, device, deviceBlocked, peer, await h.post(h.good, 'peer-device-overflow')];
+    }), expect: [Array(5).fill(valid), Array(3).fill(wrong), limited, Array(17).fill(wrong), limited] },
+    { part: 'E1.5 window expires after one minute', event: () => withSimpleRelay(async h => {
+      const attempts = [];
+      for (let i = 0; i < 3; i++) attempts.push(await h.post(h.bad, 'clock-device-0001'));
+      h.advance(59_999);
+      const before = await h.post(h.good, 'clock-device-0001');
+      h.advance(1);
+      return [attempts, before, await h.post(h.good, 'clock-device-0001')];
+    }), expect: [Array(3).fill(wrong), limited, valid] },
+    { part: 'E1.6 rate limited audit', event: () => withSimpleRelay(async h => {
+      const attempts = [];
+      for (let i = 0; i < 3; i++) attempts.push(await h.post(h.bad, 'audit-device-0001'));
+      const refused = await h.post(h.good, 'audit-device-0001');
+      return [attempts, refused, h.audit.filter(a => a.event === 'redeem' && a.outcome === 'refused' && a.code === 'rate-limited').length];
+    }), expect: [Array(3).fill(wrong), limited, 1] },
+    { part: 'U1.1 forty devices use real relay', event: () => classEvent('u11', 40), expect: { typos: Array(12).fill(404), redemptions: Array(40).fill(200) } },
+  ];
+  const firstDifference = (expected: unknown, observed: unknown, path = 'result'): string | null => {
+    if (JSON.stringify(expected) === JSON.stringify(observed)) return null;
+    if (Array.isArray(expected) && Array.isArray(observed)) {
+      if (expected.length !== observed.length) return `${path}.length: expected ${expected.length}, observed ${observed.length}`;
+      for (let i = 0; i < expected.length; i++) {
+        const difference = firstDifference(expected[i], observed[i], `${path}[${i}]`);
+        if (difference) return difference;
+      }
+    } else if (expected && observed && typeof expected === 'object' && typeof observed === 'object') {
+      for (const key of new Set([...Object.keys(expected), ...Object.keys(observed)])) {
+        const difference = firstDifference((expected as Record<string, unknown>)[key], (observed as Record<string, unknown>)[key], `${path}.${key}`);
+        if (difference) return difference;
+      }
+    }
+    return `${path}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`;
+  };
+  const failures: string[] = [];
+  for (const row of rows) {
+    try {
+      const observed = await row.event();
+      const difference = firstDifference(row.expect, observed);
+      if (difference) failures.push(`${row.part}: ${difference}`);
+    } catch (error) {
+      failures.push(`${row.part}: expected event completion, observed exception ${String(error)}`);
+    }
+  }
+  return failures;
 }
 
 export function evaluateRelayNatClassroom(r: RelayNatClassroomResult): SimWorldScenarioOutcome {
@@ -416,6 +584,15 @@ export function evaluateRelayNatClassroom(r: RelayNatClassroomResult): SimWorldS
       `dual-overlay limit=${r.overlayResolvedPeerLimit}/${r.overlayExpectedPeerLimit} warn=${r.overlayWarnObserved} typos=${r.overlayTyposUnknownOk}/${r.overlayExpectedTypos} next=${r.overlayNextValidStatus}/${r.overlayNextValidCode ?? 'ok'} seat=${r.overlayNextValidHasSeat}`,
     );
   }
+  const policyCases = [
+    { part: 'C1.2 device policy override', event: [r.overlayDeviceUnknown, r.overlayDeviceBlockedStatus, r.overlayDeviceBlockedCode], expect: [2, 429, 'rate-limited'] },
+    { part: 'C1.3 address policy override', event: [r.overlayPeerUnknown, r.overlayPeerBlockedStatus, r.overlayPeerBlockedCode], expect: [r.overlayExpectedPeerLimit, 429, 'rate-limited'] },
+  ];
+  for (const row of policyCases) {
+    if (JSON.stringify(row.event) !== JSON.stringify(row.expect)) {
+      failures.push(`${row.part}: expected ${JSON.stringify(row.expect)}, observed ${JSON.stringify(row.event)}`);
+    }
+  }
   if (r.rateLimitedAuditCount < 3) {
     failures.push(`rateLimitedAudit=${r.rateLimitedAuditCount}`);
   }
@@ -443,7 +620,10 @@ export const simWorldScenarios: SimWorldScenario[] = [
         overlayNextValidStatus: r.overlayNextValidStatus,
         rateLimitedAuditCount: r.rateLimitedAuditCount,
       });
-      return evaluateRelayNatClassroom(r);
+      const failures = await sealedClassroomCases(join(ctx.universeRoot, 'sealed-classroom-cases'));
+      const legacy = evaluateRelayNatClassroom(r);
+      if (!legacy.ok) failures.push(`existing scene checks: expected all checks pass, observed ${legacy.diff}`);
+      return failures.length ? { ok: false, reason: 'relay-nat-classroom', diff: failures.join('\u2028') } : { ok: true };
     },
   },
 ];

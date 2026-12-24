@@ -25,6 +25,7 @@ import {
   appendLedger, classifyGhCall, GH_DOOR_ENV, GOVERNOR_EXIT, governorWho, ledgerWho, liveGhGovernorDeps, observeGhCall, checkGhLimits, reserveCallerRead,
   type GhCallClass, type GovernorDeps,
 } from '../gh-governor/index.js';
+import { ifChanged, issueThatTells, sampledAsker, splitAnswer, type Asked } from './changed-only.js';
 import { landTrainStampDecision, landTrainStampLine } from '../gh-governor/land-train-stamp.js';
 import { liveGhProxyPolicy, type GhProxyPolicy } from './policy.js';
 import { localGhAnswer, snapshotFileOpenPrs, type LocalAnswerDeps } from './local-answer.js';
@@ -116,7 +117,7 @@ export const readCacheKey = (args: readonly string[], scope: string, env: NodeJS
 
 export const readCacheDir = (stateRoot: string): string => join(stateRoot, 'gh-proxy', 'read-cache');
 
-interface CacheEntry { readonly t: number; readonly status: number; readonly out: string; readonly err: string }
+interface CacheEntry { readonly t: number; readonly status: number; readonly out: string; readonly err: string; /** GitHub's tag of this answer */ readonly tag?: string }
 
 function readEntry(path: string): CacheEntry | null {
   try {
@@ -140,15 +141,18 @@ function tryLock(path: string, staleMs: number): boolean {
   return false;
 }
 
-/** Delete cache files older than prune_sec, at most once per prune_sec (a marker file's mtime). Never throws. */
-function pruneCache(dir: string, nowMs: number, pruneSec: number): void {
+/** Answers with this prefix can be asked again by their tag, so they are kept longer. */
+const TAGGED = 'tagged-';
+
+/** Delete cache files older than prune_sec (a tagged answer: tagged_prune_sec), at most once per prune_sec (a marker file's mtime). Never throws. */
+function pruneCache(dir: string, nowMs: number, pruneSec: number, taggedPruneSec: number): void {
   const marker = join(dir, '.pruned');
   try { if (nowMs - statSync(marker).mtimeMs < pruneSec * 1000) return; } catch { /* first prune */ }
   try {
     for (const f of readdirSync(dir)) {
       if (f === '.pruned') continue;
       const p = join(dir, f);
-      try { if (nowMs - statSync(p).mtimeMs > pruneSec * 1000) unlinkSync(p); } catch { /* raced */ }
+      try { if (nowMs - statSync(p).mtimeMs > (f.startsWith(TAGGED) && f.endsWith('.json') ? taggedPruneSec : pruneSec) * 1000) unlinkSync(p); } catch { /* raced */ }
     }
     try { utimesSync(marker, new Date(nowMs), new Date(nowMs)); } catch { writeFileSync(marker, ''); }
   } catch { /* the cache must never fail a call */ }
@@ -205,6 +209,8 @@ export interface DoorOptions {
   readonly commonDir?: (cwd: string) => string | null;
   /** GH-QUOTA-BURN-1204: local answers (git · snapshot file) · undefined = live when the governor is live · null = off. */
   readonly local?: LocalAnswerDeps | null;
+  /** The program that asked · undefined = read from the table of processes, for a sample, when the governor is live. */
+  readonly asker?: () => Asked | undefined;
 }
 
 const liveIo = (): DoorIo => ({
@@ -223,7 +229,10 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
   if (!real) { io.err(Buffer.from('[gh-door] real gh not found on PATH (gh shims skipped) — install gh or fix PATH\n')); return 127; }
   const childEnv: NodeJS.ProcessEnv = { ...env, [GH_DOOR_ENV]: '1', [GH_REAL_ENV]: real };
   delete childEnv[GH_SHIM_ACTIVE_ENV];
-  let spawned = false;
+  let spawned = false, asked: Asked | undefined | null = null;
+  const asker = o.asker ?? (o.governor === undefined ? () => sampledAsker() : () => undefined);
+  /** Looked up once, and only for a call that reached GitHub. */
+  const who = (g: GovernorDeps): GovernorDeps => { if (asked === null) { asked = undefined; safe(() => { asked = asker(); }); } return asked ? { ...g, ...asked } : g; };
   try {
     const c = classifyGhCall(args);
     if (c.kind === 'meta') { spawned = true; return (await runChild(real, args, childEnv, 'inherit', io)).status; }
@@ -253,10 +262,10 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
     }
     const policy = o.policy === undefined ? liveGhProxyPolicy() : o.policy;
     const now = gov?.now ?? Date.now;
-    if (gov && policy && policy.shim.readCacheSec > 0 && isCacheableRead(c, args, io.stdoutIsTTY)) {
+    if (gov && policy && policy.shim.readCacheSec > 0 && env.ELN_GH_FRESH !== '1' && isCacheableRead(c, args, io.stdoutIsTTY)) {
       const dir = readCacheDir(gov.stateRoot);
       const key = readCacheKey(args, readScope(args, o.cwd ?? process.cwd(), env, o.commonDir), env);
-      const file = join(dir, `${key}.json`);
+      const issue = issueThatTells(args), tagged = issue !== null, file = join(dir, `${tagged ? TAGGED : ''}${key}.json`);
       const lock = join(dir, `${key}.lock`);
       const ttlMs = policy.shim.readCacheSec * 1000;
       const serve = (e: CacheEntry): number => {
@@ -286,13 +295,29 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
         const admission = reserveCallerRead(gov, c);
         if (!admission.allow) { io.err(Buffer.from(admission.message + '\n')); return GOVERNOR_EXIT; }
         spawned = true;
+        const known = tagged ? readEntry(file) : null; let tag: string | undefined;
+        if (issue) {
+          // The tag is read before the answer it stands for: a change between the two is seen by the next question.
+          const question = ifChanged(issue, known?.tag), q = classifyGhCall(question);
+          if (checkGhLimits(who(gov), q).allow) {
+            const a = await runChild(real, question, childEnv, 'capture', io), said = splitAnswer(a.stdout);
+            if (said.status === 304 && known) {
+              safe(() => appendLedger(who(gov), { ...ledgerWho(who(gov)), k: c.kind, w: 0, l: `${c.label} unchanged`, o: 'cache' }));
+              safe(() => writeEntry(file, { ...known, t: now() }));
+              io.out(Buffer.from(known.out, 'base64'));
+              return 0;
+            }
+            safe(() => observeGhCall(who(gov), q, { exitCode: a.status, output: a.stderr.toString('utf8') }));
+            if (said.status === 200) tag = said.tag;
+          }
+        }
         const r = await runChild(real, args, childEnv, 'capture', io);
-        safe(() => observeGhCall(gov, c, { exitCode: r.status, output: `${r.stderr.toString('utf8')}\n${r.stdout.length < 4096 ? r.stdout.toString('utf8') : ''}` }));
+        safe(() => observeGhCall(who(gov), c, { exitCode: r.status, output: `${r.stderr.toString('utf8')}\n${r.stdout.length < 4096 ? r.stdout.toString('utf8') : ''}` }));
         io.out(r.stdout);
         if (r.stderr.length) io.err(r.stderr);
         if (r.status === 0 && r.stdout.length + r.stderr.length <= policy.shim.readCacheMaxBytes) {
-          safe(() => writeEntry(file, { t: now(), status: 0, out: r.stdout.toString('base64'), err: r.stderr.toString('base64') }));
-          safe(() => pruneCache(dir, now(), policy.shim.readCachePruneSec));
+          safe(() => writeEntry(file, { t: now(), status: 0, out: r.stdout.toString('base64'), err: r.stderr.toString('base64'), ...(tag ? { tag } : {}) }));
+          safe(() => pruneCache(dir, now(), policy.shim.readCachePruneSec, policy.shim.readCacheTaggedPruneSec));
         }
         return r.status;
       } finally {
@@ -305,7 +330,7 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
     }
     spawned = true;
     const r = await runChild(real, args, childEnv, 'tee-stderr', io);
-    if (gov) safe(() => observeGhCall(gov, c, { exitCode: r.status, output: r.stderr.toString('utf8') }));
+    if (gov) safe(() => observeGhCall(who(gov), c, { exitCode: r.status, output: r.stderr.toString('utf8') }));
     return r.status;
   } catch (e) {
     if (spawned) { io.err(Buffer.from(`[gh-door] bookkeeping error after gh ran: ${String(e).slice(0, 200)}\n`)); return 1; }

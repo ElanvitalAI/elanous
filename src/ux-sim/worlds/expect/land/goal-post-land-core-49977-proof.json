@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-49977-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-49977",
+      "reason": "The real research fanout verifies a browser-only citation via fetch-first and preserves search and failed-read outcomes."
+    }
+  }
+}

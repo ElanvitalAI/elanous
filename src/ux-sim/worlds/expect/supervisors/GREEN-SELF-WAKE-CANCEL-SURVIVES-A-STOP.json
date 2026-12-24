@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GREEN-SELF-WAKE-CANCEL-SURVIVES-A-STOP":{"expect":"green","greenSince":"2026-12-24","reason":"Nested transactions cannot empty the wake file before registry commit."}}}

@@ -36,6 +36,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     // 1) 수리 전 — 회수된 정적 임대의 잔재(0600 메타, 사본은 이미 소거)가 남아 있으면
     //    resolver 는 «키 없음»으로 접지 않고 revoked 로 던져야 한다.
     mkdirSync(metaDir, { recursive: true, mode: 0o700 });
+    mkdirSync(copiesDir, { recursive: true, mode: 0o700 });
     writeFileSync(join(metaDir, `${cacheName}.json`), JSON.stringify({
       format: STATIC_LEASE_COPY_FORMAT, leaseId, kind: 'static', id: 'openrouter',
       cacheName, target: 'spot-instance',

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-459593": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Synthetic mail intake preserves the requested boundary; live diagnosis and confirmation remain unmeasured."
+    }
+  }
+}

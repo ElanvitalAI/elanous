@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-CHECK-KNOWS-TODAYS-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LAND-CHECK-KNOWS-TODAYS-MAIN",
+      "reason": "A check of the landing train gives a result on a spot whose main is three hours old, and a copy that cannot be moved is left as it is."
+    }
+  }
+}

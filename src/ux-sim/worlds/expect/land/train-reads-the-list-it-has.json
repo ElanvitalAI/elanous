@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-READS-THE-LIST-IT-HAS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The list files, their reader, the resolve, the train and the hold file; the refresh under way, the check and the merge command are given."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-890E932A671AA6525D27-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-890E932A671AA6525D27 repair",
+      "reason": "The named Bun test passes on the checked-out revision; removing the origin fixture in an isolated test copy reproduces the named work_tree failure. Landing on main is not assumed."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49773": {
+      "expect": "green",
+      "reason": "The actual board thumbnail identifies mismatched nested containers and omitted layers.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

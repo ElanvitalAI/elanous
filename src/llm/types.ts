@@ -266,6 +266,8 @@ export interface LLMOpts extends LLMRequestHooks {
   usageSite?: string;
   /** Source of the model actually sent (observation only; never changes routing). */
   llmCallSelectionSource?: LlmCallSelectionSource;
+  /** Why the brains before this one did not answer (observation only · PAID-CALL-SAYS-WHO-AND-WHY). */
+  llmCallPassedOver?: string;
   /**
    * ⭐⭐⭐ `B3`(2026-08-19 · 대표 지시 ②) — ***턴 «안»으로 들어오는 사용자 발화의 배수구.***
    *
@@ -374,6 +376,8 @@ export interface LLMOpts extends LLMRequestHooks {
 export interface LLMProvider {
   name: string;               // 'grok' | 'openai' | 'anthropic' | 'local'
   defaultModel: string;
+  /** No provider-owned process remains alive between streamed turns. */
+  processFreeBetweenTurns?: boolean;
   available(): boolean;
   /** Stream chunks of assistant text. Yields delta strings. Kept for
    *  callers that don't use tools — internally calls streamChat and

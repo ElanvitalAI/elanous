@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-487557": {
+      "expect": "green",
+      "reason": "Partial: the review request reaches TC intake with its boundary; review closure and pushed head remain unmeasured.",
+      "greenSince": "TC-MAIL-487557"
+    }
+  }
+}

@@ -24,7 +24,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const failure = (at: Date) => hostObservation({ host, signal: 'ssh', ok: false,
       source: 'sim:transport', by: 'GUARDIAN', at: at.toISOString(), detail: 'class=ssh-refused' });
     recordHostObservations(Array.from({ length: policy.downAfterConsecutiveFail }, (_, i) =>
-      failure(new Date(now.getTime() - (policy.downAfterConsecutiveFail - i) * 1000))), ledgerPath);
+      failure(new Date(now.getTime() - (policy.downAfterConsecutiveFail - i) * policy.probeTimeoutSec * 1000))), ledgerPath);
     const tick = () => liveHostHealthTick(now, { ledgerPath, stateRoot: root, leases: [],
       probe: name => name === host ? [failure(now)] : [],
     });
@@ -47,7 +47,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // A transport observer need not know the SSH class; the reconciler's down transition is sufficient.
     recordHostObservations(Array.from({ length: policy.downAfterConsecutiveFail }, (_, i) => hostObservation({
       host: unclassified, signal: 'push', ok: false, rc: 128, source: 'sim:transport', by: 'GUARDIAN',
-      at: new Date(now.getTime() - (policy.downAfterConsecutiveFail - i) * 1000).toISOString(),
+      at: new Date(now.getTime() - (policy.downAfterConsecutiveFail - i) * policy.probeTimeoutSec * 1000).toISOString(),
     })), ledgerPath);
     const third = tick();
     checks.unclassified = third.applied.some(t => t.host === unclassified && t.to === policy.downHealth)
@@ -57,7 +57,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const restored = writeHost({ op: 'set', host, by: 'GUARDIAN', reason: 'Synthetic recovery',
       health: policy.readyHealth }, { ledgerPath, now });
     recordHostObservations(Array.from({ length: policy.downAfterConsecutiveFail }, (_, i) =>
-      failure(new Date(next.getTime() - i))), ledgerPath);
+      failure(new Date(next.getTime() - i * policy.probeTimeoutSec * 1000))), ledgerPath);
     const again = liveHostHealthTick(next, { ledgerPath, stateRoot: root, leases: [], probe: () => [] });
     checks.recurrence = restored.result === 'applied' && again.applied.some(t => t.host === host && t.to === policy.downHealth)
       && failures(root).some(r => r.id === row?.id && r.count === 2);

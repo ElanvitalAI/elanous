@@ -2,9 +2,13 @@ import { tmpdir } from 'node:os';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { simWorldScenarios } from './GOAL-LAND-REPAIR-49204-PROOF.js';
+import { simWorldScenarios as placement } from './GATE-PLACEMENT-ONE-DOOR-LIVE-LOAD.js';
+import { simWorldScenarios as landing } from './GOAL-LAND-REPAIR-49204-PROOF.js';
 
-test('synthetic guardian load reaches all four real placement doors and only a matching receipt lands', async () => {
+for (const [name, simWorldScenarios] of [
+  ['all four real placement doors preserve review fallback order', placement],
+  ['all four placement doors and only a matching receipt lands', landing],
+] as const) test(name, async () => {
   const root = mkdtempSync(join(tmpdir(), 'gate-scene-test-'));
   try {
     const result = await simWorldScenarios[0]!.run({

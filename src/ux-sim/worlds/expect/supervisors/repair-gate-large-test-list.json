@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-GATE-LARGE-TEST-LIST": {
+      "expect": "green",
+      "reason": "Changed and same-name tests run before other selected tests and failures stay red.",
+      "greenSince": "2026-12-24 REPAIR-GATE-LARGE-TEST-LIST"
+    }
+  }
+}

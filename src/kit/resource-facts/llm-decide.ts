@@ -235,7 +235,7 @@ export function decideLlmAccounts(input: DecideInput): LlmAccountDecision {
       const sample = state?.credits?.[`${id}:credits`];
       rows.push({ id, provider, account, capPercent: ap.capPercent, level, creditLevel, credits, skip, demote, tierDown, routable, subscriptionRoutable: !skip.value, rotateAtPercent: skip.value ? 0 : ap.capPercent ?? 100, uses: ap.uses,
         pay: ap.pay ?? {}, creditFloor: ap.creditFloor, dailyCreditBudget: ap.dailyCreditBudget,
-        creditBalance: typeof sample?.balance === 'number' ? sample.balance : null, creditSpentToday: typeof sample?.spent === 'number' ? sample.spent : null });
+        creditBalance: typeof sample?.balance === 'number' && !sample.key ? sample.balance : null, creditSpentToday: typeof sample?.spent === 'number' ? sample.spent : null });
     }
     if (!rows.length) continue;
     const LR = (l: Level) => ['L0', 'L1', 'L2', 'L3'].indexOf(l);

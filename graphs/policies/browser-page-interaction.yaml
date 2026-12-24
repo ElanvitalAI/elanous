@@ -1,0 +1,9 @@
+# BROWSER-PRESS-WHAT-IT-SEES: bounded receipts and exact dismissal vocabulary.
+delta_max_lines: 40
+same_failure_limit: 3
+notice_labels: [cookie, cookies, notice, 쿠키, 알림]
+dismiss_labels: [close, dismiss, reject all, necessary only, not now, 닫기, 모두 거부, 필수만, 나중에, 지금 안 함, ×, ✕]
+never_dismiss_labels: [accept all, agree, subscribe, continue, 모두 동의, 동의, 구독, 계속]
+screenshot_geometry_nodes: 2000
+drag_steps: 12
+failure_keys_per_page: 32

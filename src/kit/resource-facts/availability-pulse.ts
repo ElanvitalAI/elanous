@@ -13,7 +13,7 @@ import { probeHost, writeHostFacts, type HostProbe, type ProbeDeps } from '../..
 
 function probeFact(fact: HostFact, deps: ProbeDeps): HostProbe {
   const windows = fact.tags?.some(tag => tag === 'os:windows' || tag === 'platform:windows');
-  return probeHost(fact.host, { ...deps, windows });
+  return { ...probeHost(fact.host, { ...deps, windows }), ...(fact.hq && { hq: true }), room: { paid: fact.paid, preemptible: fact.preemptible, tags: fact.tags } };
 }
 
 /** Standalone Guardian ticks use the same platform selection without the lease-only readiness sweep. */
@@ -78,7 +78,7 @@ interface Ports {
 
 function scanFacts(hosts: readonly HostFact[], answers: readonly HostProbe[], now: Date,
   freshness: NonNullable<AvailabilityPolicy['freshness']>, ports: Ports) {
-  const active = hosts.filter(h => h.state === 'active' && (h.source !== 'default' || h.hq));
+  const active = hosts.filter(h => h.state === 'active' && h.registryHealth !== 'standby' && (h.source !== 'default' || h.hq));
   const seen = new Map(answers.map(p => [p.host, p]));
   const extra: HostProbe[] = [];
   const conditions = active.flatMap(h => {

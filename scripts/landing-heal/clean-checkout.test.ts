@@ -103,6 +103,9 @@ test('missing merge commit is fetched before worktree add and then verified loca
     ['cat-file', '-e', `${sha}^{commit}`], ['worktree', 'add', '--detach', expect.any(String), sha],
     ['worktree', 'remove', '--force', expect.any(String)],
   ]);
+  expect(calls[0]?.env?.GIT_NO_LAZY_FETCH).toBe('1');
+  expect(calls[1]?.env).toBeUndefined();
+  expect(calls[2]?.env?.GIT_NO_LAZY_FETCH).toBe('1');
   expect(existsSync(calls[3]!.args[3]!)).toBe(false);
 });
 

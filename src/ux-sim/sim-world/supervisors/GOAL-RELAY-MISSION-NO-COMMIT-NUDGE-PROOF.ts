@@ -47,7 +47,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     } catch (failure) {
       return { ok: false, diff: `empty-answer: ${String(failure)}` };
     }
-    for (const mode of ['ship-retry', 'ship-refused'] as const) {
+    for (const mode of ['ship-retry', 'ship-refused', 'ship-wait'] as const) {
       ctx.recorder.step(mode);
       const r = await runMission(join(ctx.universeRoot, mode), mode);
       try {
@@ -57,15 +57,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           assert.deepEqual(r.waits, [shipRetryMs]);
           assert.deepEqual(r.shipRows.map(row => [row.attempt, row.outcome, row.retry ?? null]), [[1, 'refused', true], [2, 'shipped', null]]);
           assert.match(String(r.shipRows[0]?.detail), /^fetch: /);
-        } else {
+        } else if (mode === 'ship-refused') {
           assert.equal(r.status, 'failed');
-          assert.equal(r.shipRepos.length, shipAttempts);
-          assert.deepEqual(r.waits, Array.from({ length: shipAttempts - 1 }, (_, i) => shipRetryMs * (i + 1)));
+          assert.equal(r.shipRepos.length, 1);
+          assert.deepEqual(r.waits, []);
+          assert.equal(r.pending, null);
           assert.match(String(r.error), /HQ shipment refused for mission .* after \d+ attempt\(s\); branch capsule\/\S+ kept on sim-spot in \S+: shipment-worker-failed \(fetch: /);
           // the conductor reads branch and checkout from these very words, and ships the branch itself
           assert.deepEqual(refusedShipment(String(r.error), conductor), { branch: /branch (\S+)/.exec(String(r.error))![1], repo: r.gitDir });
           const c = classifyEnvelope(String(r.error), conductor);
           assert.deepEqual([c.cls, c.action], ['hq-shipment-refused', 'retry']);
+        } else {
+          assert.equal(r.status, 'running');
+          assert.equal(r.error, undefined);
+          assert.deepEqual(r.shipments, []);
+          assert.equal(r.shipRepos.length, shipAttempts);
+          assert.ok(r.shipRepos.every(repo => repo === r.gitDir));
+          assert.deepEqual(r.waits, Array.from({ length: shipAttempts - 1 }, (_, i) => shipRetryMs * (i + 1)));
+          assert.equal(r.pending?.state, 'waiting');
+          assert.equal(r.pending?.attempts, shipAttempts);
+          assert.equal(r.pending?.repo, r.gitDir);
+          assert.match(String(r.pending?.lastError), /shipment-worker-failed.*fetch:/);
+          assert.deepEqual(r.shipRows.map(row => row.outcome), ['refused', 'refused', 'waiting']);
         }
       } catch (failure) {
         return { ok: false, diff: `${mode}: ${String(failure)}` };

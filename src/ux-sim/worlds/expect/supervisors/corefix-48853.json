@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48853": {
+      "expect": "green",
+      "reason": "Pull pregate accepts heads supported by the execution entry point and settles the job.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

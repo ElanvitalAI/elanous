@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49723": {
+      "expect": "green",
+      "reason": "Seat-cell formation and dormant explanations describe the open snapshot rather than an arrival window.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

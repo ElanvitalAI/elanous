@@ -339,21 +339,22 @@ export interface SavedR1 {
   /** The r1 cores still open after the latest gated round (`r1Gate.open`) · null = no gated round yet. */
   readonly open: readonly string[] | null;
 }
-export function readSavedRounds(pr: number, root: string): Pick<InterRoundInput, 'rounds' | 'rejected'> & { unreadable: number; r1: SavedR1 | null } {
+export function readSavedRounds(pr: number, root: string): Pick<InterRoundInput, 'rounds' | 'rejected'> & { unreadable: number; unreadableFiles: string[]; files: string[]; r1: SavedR1 | null } {
   const dir = join(root, 'review-results');
   let names: string[];
   // #46224 terra r4: no directory = nothing saved yet · a directory that cannot be listed is unreadable history (callers fail closed).
-  try { names = readdirSync(dir); } catch (e) { return { rounds: [], rejected: [], unreadable: (e as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : 1, r1: null }; }
+  try { names = readdirSync(dir); } catch (e) { const missing = (e as NodeJS.ErrnoException).code === 'ENOENT'; return { rounds: [], rejected: [], unreadable: missing ? 0 : 1, unreadableFiles: missing ? [] : ['*'], files: [], r1: null }; }
   let unreadable = 0;
+  const unreadableFiles: string[] = [];
   // OP 12-14 20:5x: the r1 evaluation the hand door saved (earliest row carrying a valid one) and the latest gate's open cores.
   let r1At = ''; let r1: Omit<SavedR1, 'open'> | null = null; let gateAt = ''; let open: string[] | null = null;
   const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
   const byHead = new Map<string, ReviewRoundIn & { at: string }>();
   const rejected: string[] = [];
   for (const name of names) {
-    if (!name.endsWith('.json') || !name.includes(`-${pr}-`)) continue;
+    if (!name.endsWith('.json') || (!name.startsWith(`pr-${pr}-`) && !name.startsWith(`triage-${pr}-`))) continue;
     let row: Record<string, unknown>;
-    try { row = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Record<string, unknown>; } catch { if (name.startsWith(`pr-${pr}-`)) unreadable += 1; continue; }
+    try { row = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Record<string, unknown>; } catch { if (name.startsWith(`pr-${pr}-`)) { unreadable += 1; unreadableFiles.push(name); } continue; }
     if (name.startsWith(`triage-${pr}-`)) {
       for (const r of Array.isArray(row.rejected) ? row.rejected : []) if (r && typeof (r as { text?: unknown }).text === 'string') rejected.push((r as { text: string }).text);
       continue;
@@ -384,5 +385,5 @@ export function readSavedRounds(pr: number, root: string): Pick<InterRoundInput,
     });
   }
   const rounds = [...byHead.values()].sort((a, b) => a.at.localeCompare(b.at)).map(({ at: _at, ...r }) => r);
-  return { rounds, rejected, unreadable, r1: r1 ? { ...r1, open } : null };
+  return { rounds, rejected, unreadable, unreadableFiles, files: names.filter(n => n.startsWith(`pr-${pr}-`) && n.endsWith('.json')), r1: r1 ? { ...r1, open } : null };
 }

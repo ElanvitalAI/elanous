@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/NAMED-BASE-IS-ORIGINS-COMMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 NAMED-BASE-IS-ORIGINS-COMMIT",
+      "reason": "The server's own main is a month old and GitHub's is new. A goal with the base main starts on the new commit; a commit, a parked branch and no base stay as they were."
+    }
+  }
+}

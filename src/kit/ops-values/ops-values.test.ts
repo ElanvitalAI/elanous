@@ -8,14 +8,15 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { applyOverlay, checkValue, parseOpsRegistry, ruleFor, type OpsValueRow } from './index.js';
+import { applyOverlay, checkValue, ruleFor, type OpsValueRow } from './index.js';
 import { opsCachePath, opsRegistryPath, repoRoot, resetOpsValuesMemo, resolveOpsValues, setOpsValue, showRows, syncSnapshot, unsetOpsValue, withOpsValues } from './live.js';
 import { OpsValueStore } from './store.js';
+import { readOpsRegistry } from './registry.js';
 import { liveHandPoolScalePolicy } from '../hand-pool-scale/live.js';
 import * as pack from '../resource-facts/llm-pack.js';
 import * as mix from '../resource-facts/llm-mix.js';
 
-const REG = parseOpsRegistry(parse(readFileSync(opsRegistryPath(), 'utf8')));
+const REG = readOpsRegistry(opsRegistryPath());
 const yamlOf = (f: string): unknown => parse(readFileSync(join(repoRoot(), 'graphs', 'policies', f), 'utf8'));
 const MAX = 'burst-actuators.yaml#hand_pool.max_hands';
 const MIN_K = 'burst-actuators.yaml#hand_pool.min_hands';

@@ -39,7 +39,7 @@ ops-step:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/ops-work/step.ts"'
   timeout_ms: 1900000 # longest step = rail install 30 min (rail-now.sh multi-host ssh 800 s per host, in parallel) + margin
 ops-script-census:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/ops-work/census.ts"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/ops-work/census.ts'
   timeout_ms: 120000 # crontab -l · plutil per LaunchAgent · one ps · ≤ max_per_tick incident raises
 
 tab-utilization-tick:

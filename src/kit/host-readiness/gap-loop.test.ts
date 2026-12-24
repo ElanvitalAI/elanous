@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setElanousConfigDir, resetElanousConfigDir } from '../../elanous-config-dir.js';
 import { capabilityGaps, handoffGaps, loadGapPolicy, type CapabilityGap } from './gap-loop.js';
+import { repairs } from './normalize.js';
 import { failures, promoteRepeatFailures, recordHealResult } from '../failure-inbox/index.js';
 import { liveWriteRows } from './live.js';
 import { resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
@@ -143,4 +144,32 @@ test('local gate host satisfies B-PREGATE via root_disk without repeating data_d
     tags: ['role:gate', 'billing:fixed'],
   };
   expect(capabilityGaps(fixedGate, now, p).find(g => g.bundle === 'B-PREGATE')?.missing).toEqual(['data_disk']);
+});
+
+test('FAIL-STRUCT-8F287FD90EDE0F9EC3F5-1814: spot gate host triggers spot-kit when both data_disk and root_scratch fail, not when either passes', () => {
+  const spotGate: HostFact = {
+    ...fact(['gate'], ['base', 'gate_runtime', 'gate_mirror', 'pty_spawn', 'root_disk']),
+    host: 'spot-gate-1',
+    paid: true,
+    paidApproved: true,
+    preemptible: true,
+    tags: ['role:gate', 'billing:spot'],
+  };
+  const sweep = (dataOk: boolean, scratchOk: boolean) => ({
+    host: spotGate.host,
+    kind: 'relay' as const,
+    outcome: 'ready' as const,
+    failed: [],
+    passed: ['ssh', 'tailnet', 'base'],
+    checks: [
+      { id: 'data_disk' as const, ok: dataOk, value: dataOk ? 'ok' : 'unmeasured', required: false },
+      { id: 'root_scratch' as const, ok: scratchOk, value: scratchOk ? 'ok' : 'unmeasured', required: false },
+    ],
+    why: 'ready',
+    measuredAt: new Date(now).toISOString(),
+  });
+  expect(repairs(spotGate, sweep(false, false))).toEqual(['spot-kit']);
+  expect(repairs(spotGate, sweep(false, true))).toEqual([]);
+  expect(repairs(spotGate, sweep(true, false))).toEqual([]);
+  expect(repairs(spotGate, { ...sweep(false, false), checks: [sweep(false, false).checks[0]!] })).toEqual(['spot-kit']);
 });

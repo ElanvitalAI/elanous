@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-VOICE-COMMAND-BROWSER": {
+      "expect": "green",
+      "greenSince": "0.4.27",
+      "reason": "Synthetic speech takes the real voice router and desktop pane path; unknown speech makes no browser action."
+    }
+  }
+}

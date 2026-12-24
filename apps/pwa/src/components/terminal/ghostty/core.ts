@@ -210,6 +210,7 @@ export function loadGhosttyRuntime(url = '/app/libghostty/ghostty-vt.wasm'): Pro
 }
 
 const SCRATCH_BYTES = 64;
+const SCROLLBACK_MAX_BYTES = 10_000_000;
 
 export class GhosttyTerminalCore {
   private readonly rt: GhosttyRuntime;
@@ -350,6 +351,19 @@ export class GhosttyTerminalCore {
     this.ok('ghostty_terminal_get(scrollbar)', rt.call('ghostty_terminal_get', this.terminal, this.k.term('SCROLLBAR'), this.scratch));
     const view = rt.view();
     return { total: Number(view.getBigUint64(this.scratch, true)), offset: Number(view.getBigUint64(this.scratch + 8, true)), len: Number(view.getBigUint64(this.scratch + 16, true)) };
+  }
+
+  /**
+   * How many lines stay above the screen. The core alone keeps 10,000 bytes (326 lines of 200 columns), and its byte limit
+   * goes before a line limit: both are set. Memory is taken as lines come; the bound is for lines where every word has its colour.
+   */
+  setScrollback(lines: number): void {
+    this.ensureActive();
+    const rt = this.rt;
+    for (const [option, value] of [['SCROLLBACK_MAX_BYTES', SCROLLBACK_MAX_BYTES], ['SCROLLBACK_MAX_LINES', lines]] as const) {
+      rt.view().setUint32(this.scratch, value, true);
+      this.ok(`ghostty_terminal_set(${option})`, rt.call('ghostty_terminal_set', this.terminal, rt.enumValue('GhosttyTerminalOption', option), this.scratch));
+    }
   }
 
   /** Moves the viewport by `delta` rows (negative = up into scrollback); 'bottom' returns to the live screen. */

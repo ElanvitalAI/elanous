@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRID-BODY-SKILLS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A body reads the skill its envelope names; a missing, changed or too long skill is refused before work."
+    },
+    "supervisors/GRID-BODY-SKILLS-BORROWED": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The goal HQ makes for a borrowed server carries the same skill text as the one of the captain."
+    },
+    "supervisors/GRID-SAME-FILES-ONE-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Two pieces on one file whose skills do not fit together keep both changes (follow-up of #55808)"
+    },
+    "supervisors/GRID-FINISHED-PIECE-HOLDS-ITS-GROUP": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "After a captain is replaced, pieces that a finished piece holds together go to one body."
+    }
+  }
+}

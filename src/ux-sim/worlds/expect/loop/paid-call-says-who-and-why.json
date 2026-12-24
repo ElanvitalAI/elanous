@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/PAID-CALL-SAYS-WHO-AND-WHY": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Each llm.call outcome row names the caller, the model and why the subscriptions before it did not answer; keys are redacted and overload failover reads the row as before."
+    }
+  }
+}

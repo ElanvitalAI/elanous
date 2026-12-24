@@ -1,16 +1,28 @@
 # Daily executor adapter. Initial planning estimates in minutes, independent of recipe timeouts.
 command: bun scripts/release-loop/desktop-build-node.ts --daily
+# DESKTOP-SIGNED-BEFORE-PUBLISH (0.4.27 · 12-24): the apps are built and signed from the prepared package (about 04:12), side by side, so
+# they go out right after `publish` and not 2 h 20 min later (0.4.24). `public: true` = writes a public address: never before `publish`
+# is done. The two public ends write one pointer file, so they run one after the other, whichever is ready first.
 steps:
-  - { id: desktop-build, needs: verify, minutes: 20 }
-  - { id: desktop-win-sign, needs: desktop-build, minutes: 10 }
-  - { id: desktop-win-feed-stage, needs: desktop-win-sign, minutes: 1 }
-  - { id: desktop-feed-publish, needs: desktop-win-feed-stage, minutes: 2 }
+  - { id: desktop-build, needs: [prepare], minutes: 20 }
+  - { id: desktop-win-sign, needs: [prepare], minutes: 28 }
+  - { id: desktop-win-feed-stage, needs: [desktop-win-sign], minutes: 1 }
+  - { id: desktop-feed-publish, needs: [publish, desktop-win-feed-stage], minutes: 2, public: true }
+  - { id: desktop-mac-feed, needs: [publish, desktop-build], minutes: 3, public: true }
+# A version before this one keeps the order its cut was made with.
+early_from: 0.4.27
+steps_before:
+  - { id: desktop-build, needs: [verify], minutes: 20 }
+  - { id: desktop-win-sign, needs: [desktop-build], minutes: 10 }
+  - { id: desktop-win-feed-stage, needs: [desktop-win-sign], minutes: 1 }
+  - { id: desktop-feed-publish, needs: [desktop-win-feed-stage], minutes: 2 }
 # DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL (P0 · 0.4.19 Windows feed skipped by a verify flake · 12-18): verify is advisory for
 # the release, so the desktop tail also accepts verify's soft-fail waiver and an OP/REL mark with a ref. It still blocks when
 # the verify receipt names a cause the installers depend on — the public release installs another version than this cut
 # (installers are built from the cut ⊕ the prepared CLI package, so a failed install in the graph env is advisory: the
 # 0.4.19 graph rerun failed install rc 1 while a hand rerun passed). Gate code: src/kit/release-desktop-gate. A block is
-# never silent: ledger row `desktop-blocked` ⊕ one OP card.
+# never silent: ledger row `desktop-blocked` ⊕ one OP card. From 0.4.27 on the public steps wait for `publish`, not for verify; a verify
+# that has already named a hard cause still blocks them.
 verify_gate:
   accept: [soft-fail, mark]
   desktop_hard_causes: [cli-version]

@@ -75,7 +75,7 @@ export async function runLookaheadScene(root: string): Promise<LookaheadSceneRes
   await tick(d3);
   const under = { batches: launches3.map(x => x.ids.length), hosts: launches3.map(x => x.host) };
 
-  // ④ at target (25 of 20) → still one batch goes out (never idle while there are cells)
+  // ④ over target (25 of 20) → the free room is still filled (the target is a floor, it never slows the fleet)
   const launches4: Array<{ host: string; ids: string[] }> = [];
   const d4: ConductorDeps = { now: NOW, dir: join(root, 'at'), runId: 'r4', policy, ports: ports({ '0.4.5': many }, ['hand-a', 'hand-b', 'hand-c'], { lands: 25, target: 20 }, launches4) };
   mkdirSync(d4.dir, { recursive: true });
@@ -102,9 +102,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: r.lookahead.outcome === 'candidates' && eq(r.lookahead.placed, [['NEXT-P0', '0.4.6'], ['LATER-P0', '0.4.7'], ['NEXT-P1', '0.4.6']]), reason: 'an empty working board did not pull P0-first goals from the next boards with their board recorded' },
       { ok: r.lookahead.goalHead === 'NEXT-P0 — implement board cell NEXT-P0 (0.4.6 · P0) to its done-when, with a SimKit sim scene as the evidence.', reason: 'the default goal is not «implement to done-when»' },
       { ok: eq(r.eligible, { freshClaim: 'claimed by HAND-33', staleClaim: null, handOwner: 'owner HAND-AGY-4', claudeOp: 'owner OP/claude', decision: 'dispatch kind decision', unsetKind: null, blocked: 'disposition block', coordinator: null }), reason: 'eligibility did not follow the cell fields' },
-      { ok: eq(r.under, { batches: [6, 6, 3], hosts: ['hand-a', 'hand-b', 'hand-c'] }), reason: 'under target the deficit was not placed across the free hosts' },
-      { ok: eq(r.atTarget.batches, [6]), reason: 'at target the conductor did not keep one batch going' },
-      { ok: eq(r.wanted, [{ want: 15, room: 18, deficit: 15 }, { want: 6, room: 18, deficit: 0 }, { want: 14, room: 14, deficit: null }, { want: 0, room: 0, deficit: 20 }]), reason: 'goals per tick did not follow room ⊕ deficit' },
+      { ok: eq(r.under, { batches: [6, 6, 6], hosts: ['hand-a', 'hand-b', 'hand-c'] }), reason: 'under target the room was not filled across the free hosts' },
+      { ok: eq(r.atTarget.batches, [6, 6, 6]), reason: 'over target the conductor left free slots empty' },
+      { ok: eq(r.wanted, [{ want: 18, room: 18, deficit: 15 }, { want: 18, room: 18, deficit: 0 }, { want: 14, room: 14, deficit: null }, { want: 0, room: 0, deficit: 20 }]), reason: 'goals per tick did not follow the room' },
     ];
     for (const check of checks) ctx.recorder.event('conductor.check', check);
     const failed = checks.find(c => !c.ok);

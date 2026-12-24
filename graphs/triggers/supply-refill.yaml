@@ -7,7 +7,7 @@ loop:
   description: Restore the working board from ordered sources and check the next fleet report.
   managed_by: trigger-registry
   owner: BRD
-  trigger: { cron: '*/10 * * * *' }
+  trigger: { cron: '2-59/10 * * * *' }
   goal: { kind: file-mtime, path: '{stateRoot}/supply-refill/verified.json' }
   failure: { goal_deadline_min: 30, max_attempts: 1, backoff_sec: [60] }
 entry_node: measure

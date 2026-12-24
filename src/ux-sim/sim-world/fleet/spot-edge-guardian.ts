@@ -128,7 +128,7 @@ async function sceneD(root: string, seed: number) {
 function sceneJ(seed: number) {
   const pol = loadSpotPolicy();
   const now = T0;
-  const facts = (o: Partial<SpotFacts> = {}): SpotFacts => ({ at: now.toISOString(), autoscale: null, monthSpendUsd: 0, load: {}, leases: [],
+  const facts = (o: Partial<SpotFacts> = {}): SpotFacts => ({ at: now.toISOString(), autoscale: { at: now.toISOString(), pressureOn: true, sustained: true, why: 'sim desk queue', onDemandStartAllowed: false }, monthSpendUsd: 0, load: {}, leases: [],
     demand: { extra: 3, why: 'sim desk queue' }, runRateUsd: 0, hoursLeft: 24, spotMonthUsd: 0, phase: 'hq_local', worldHosts: null, ...o });
   // reclaimed-then-relaunched rows of the last hour: every one launched (instanceId) and gone again
   const storm = (n: number): SpotFleet => {

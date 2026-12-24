@@ -9,11 +9,18 @@ topLevelFields:
     - nodes
     - edges
   optional:
+    - unit
     - cap
+    - grow
     - loop
     - terminal
     - policy
     - allow
+    - forbid
+    - title
+    - description
+    - lane
+    - legacy
     - observe
     - packs
     - sims
@@ -27,6 +34,10 @@ graphFields:
     - purpose
   optional:
     - ext
+    - title
+    - description
+    - lane
+    - legacy
   layers:
     - flow
     - unit
@@ -40,11 +51,29 @@ loopFields:
   - parent
   - stage
   - trigger
+  - relations
+  - title
+  - description
+  - lane
+  - legacy
   - scope
   - authority
   - budget
   - stop_when
   - ext
+# Words that only a graph of our own (a file in graphs/ of this program) may write. Anywhere else they are unknown words.
+# runnerFields reach the runner as written, and the runner's own parser checks them.
+runnerFields:
+  graph: [unit, terminal_status, max_parallel_nodes, journey_stages, state, docs_only_gate_skip, allowance, run_contract, gates]
+  loop: [title, description]
+  node: [needs, resource_locks, journey_stage, progress, phases, terminal_stages, fan_out, skip_when, emits, subscribes, supervisors, decision, allowance]
+  edge: [branches, join, warning_branches, fallback, observed, when]
+# readerFields are read from the file itself by our other tools (trigger registry, guardian, release loop). The runner never gets them.
+readerFields:
+  graph: [launcher, body, runner_inputs, ops, dry_run_await_approval, triggers, heal_edges, phases, schema, recipes, stem, owner, progenitors, pool, cytokines, cron_entry, push_to_pr, roles, schedule]
+  loop: [owner, goal, failure, managed_by, from_agent, cutover_after, absorbs, inputs, exec_request, voice, effect, group, cadence_policy, lane, legacy]
+  node: [group, role, notify, covers, orchestration_id, entrypoint]
+  edge: [reason]
 loopBudgetFields:
   - runs_per_day
   - llm_calls
@@ -54,6 +83,15 @@ nodeFields:
     - id
   optional:
     - type
+    - recipe
+    - title
+    - description
+    - lane
+    - legacy
+    - connectors
+    - gate
+    - action
+    - auto
     - call
     - call_entry
     - cap
@@ -73,6 +111,10 @@ nodeFields:
     - browser
     - computer
     - input
+    - irreversible
+    - account  # WEAVE-USER-BUILDS-BY-WORDS C2 — the account an Elan uses; the live preview lists it before the first live run
+    - costUsd  # WEAVE-USER-BUILDS-BY-WORDS C2 — the Elan's declared per-run cost estimate; summed on the card
+    - why   # the reason that a step ending in failure gives; the authoring check asks for it (failure-reason-lint)
     - ext
 edgeFields:
   required:
@@ -81,6 +123,10 @@ edgeFields:
     - to
     - on
     - map
+    - title
+    - description
+    - lane
+    - legacy
     - ext
   triggers:
     - outcome
@@ -157,3 +203,4 @@ releaseCompat:
   recipePrefixes:
     - cmd
     - approval
+    - handler

@@ -1,4 +1,6 @@
 import pack from '../../../../graphs/policies/booth-studio-gen3d.yaml';
+import { clearOfCentre } from './booth-forms.js';
+import { freePlace, standUnder, usualHeightM } from './prop-sizes.js';
 
 export function parsePropPolicy(raw: unknown) {
   const { props } = (raw ?? {}) as { props?: Record<string, unknown> };
@@ -30,7 +32,7 @@ const halfTurnDeg = fullTurnDeg / 2;
 const magic = new TextEncoder().encode('glTF');
 type Vec3 = readonly [number, number, number];
 export type PropBounds = { min: Vec3; max: Vec3 };
-type Floor = { widthM: number; depthM: number };
+type Floor = { widthM: number; depthM: number; form?: string };
 type Position = { x: number; z: number };
 type FileError = 'error.propExtension' | 'error.propSize' | 'error.propMagic';
 type PropStatus = {
@@ -59,21 +61,24 @@ export async function readPropGlb(file: Pick<File, 'name' | 'size' | 'arrayBuffe
   return key ? { ok: false, status: { level: 'error', key } } : { ok: true, bytes };
 }
 
-export function placeProp(bounds: PropBounds, heightM: number, floor: Floor, position: Position, rotationDeg: number) {
+export function placeProp(bounds: PropBounds, heightM: number, floor: Floor, position: Position, rotationDeg: number, name?: string) {
   const [minX, minY, minZ] = bounds.min;
   const [maxX, maxY, maxZ] = bounds.max;
   const scale = heightM / (maxY - minY);
   const width = (maxX - minX) * scale;
   const depth = (maxZ - minZ) * scale;
+  const stand = name === undefined ? null : standUnder(name, heightM, { widthM: width, depthM: depth });
+  const wide = Math.max(width, stand?.sideM ?? 0), deep = Math.max(depth, stand?.sideM ?? 0);
   const rotationRad = rotationDeg * Math.PI / halfTurnDeg;
   const cos = Math.abs(Math.cos(rotationRad));
   const sin = Math.abs(Math.sin(rotationRad));
-  const limitX = Math.max(0, (floor.widthM - (width * cos + depth * sin)) / 2);
-  const limitZ = Math.max(0, (floor.depthM - (width * sin + depth * cos)) / 2);
-  const x = clamp(position.x, -limitX, limitX);
-  const z = clamp(position.z, -limitZ, limitZ);
+  const limitX = Math.max(0, (floor.widthM - (wide * cos + deep * sin)) / 2);
+  const limitZ = Math.max(0, (floor.depthM - (wide * sin + deep * cos)) / 2);
+  const halfX = (wide * cos + deep * sin) / 2, halfZ = (wide * sin + deep * cos) / 2;
+  const { x, z } = clearOfCentre(floor, { x: halfX, z: halfZ }, { x: clamp(position.x, -limitX, limitX), z: clamp(position.z, -limitZ, limitZ) });
   return {
-    scale, x, y: -minY * scale, z, rotationRad,
+    scale, x, y: -minY * scale + (stand?.heightM ?? 0), z, rotationRad, stand,
+    halfX, halfZ,
     centerX: (minX + maxX) / 2,
     centerZ: (minZ + maxZ) / 2,
     clamped: x !== position.x || z !== position.z,
@@ -83,6 +88,7 @@ export function placeProp(bounds: PropBounds, heightM: number, floor: Floor, pos
 type Prop = {
   id: string;
   name: string;
+  shelfId?: string;
   bounds: PropBounds;
   heightM: number;
   rotationDeg: number;
@@ -91,7 +97,7 @@ type Prop = {
 
 export type PropState = { props: readonly Prop[]; selectedId: string | null };
 export type PropAction =
-  | { type: 'add'; id: string; name: string; bounds: PropBounds; faces: number; heightM?: number }
+  | { type: 'add'; id: string; name: string; shelfId?: string; bounds: PropBounds; faces: number; heightM?: number }
   | { type: 'select'; id: string | null }
   | { type: 'move'; id: string; position: Position }
   | { type: 'set-height'; id: string; heightM: number }
@@ -106,7 +112,7 @@ export function propReducer(state: PropState, action: PropAction, floor: Floor):
   const info = (next: PropState, key: PropStatus['key']): PropResult => ({ state: next, status: { level: 'info', key } });
   const error = (key: PropStatus['key']): PropResult => ({ state, status: { level: 'error', key } });
   const height = (value: number): number => clamp(value, propPolicy.minHeightM, propPolicy.maxHeightM);
-  const fit = (prop: Prop) => placeProp(prop.bounds, prop.heightM, floor, prop.position, prop.rotationDeg);
+  const fit = (prop: Prop) => placeProp(prop.bounds, prop.heightM, floor, prop.position, prop.rotationDeg, prop.name);
   if (action.type === 'fit-floor') {
     const props = state.props.map(prop => {
       const { x, z, clamped } = fit(prop);
@@ -125,10 +131,11 @@ export function propReducer(state: PropState, action: PropAction, floor: Floor):
     if (![...min, ...max].every(Number.isFinite) || max.some((v, i) => !Number.isFinite(v - min[i]) || v < min[i]) || max[1] <= min[1]) {
       return error('error.propLoad');
     }
-    const requested = action.heightM ?? propPolicy.defaultHeightM;
+    const requested = action.heightM ?? usualHeightM(action.name, action.bounds);
     if (!Number.isFinite(requested)) return error('error.propHeight');
-    const prop: Prop = { id: action.id, name: action.name, bounds: action.bounds, heightM: height(requested), rotationDeg: 0, position: { x: 0, z: 0 } };
-    if (!Number.isFinite(fit(prop).scale)) return error('error.propLoad');
+    const asked: Prop = { id: action.id, name: action.name, shelfId: action.shelfId, bounds: action.bounds, heightM: height(requested), rotationDeg: 0, position: { x: 0, z: 0 } };
+    if (!Number.isFinite(fit(asked).scale)) return error('error.propLoad');
+    const prop: Prop = { ...asked, position: freePlace(floor, state.props.map(fit), (x, z) => fit({ ...asked, position: { x, z } })) };
     const key = action.faces > propPolicy.warnFaces ? 'status.propHeavy' : prop.heightM !== requested ? 'status.propHeightClamped' : 'status.propAdded';
     return info({ props: [...state.props, prop], selectedId: prop.id }, key);
   }
@@ -168,6 +175,6 @@ export function handlePropEvent(event: { type: 'booth.prop.requested'; action: P
 export function propRenderPlan(state: PropState, floor: Floor) {
   return state.props.map(prop => ({
     id: prop.id,
-    ...placeProp(prop.bounds, prop.heightM, floor, prop.position, prop.rotationDeg),
+    ...placeProp(prop.bounds, prop.heightM, floor, prop.position, prop.rotationDeg, prop.name),
   }));
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-PR-LINK-REST-SHARED-LOOKUP": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The shared prCellIds lookup answers branch-only, body-only and fleet goal.pr PRs identically on every door; the old title-only matcher missed body-only PRs."
+    }
+  }
+}

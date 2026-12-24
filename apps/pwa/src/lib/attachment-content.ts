@@ -75,6 +75,13 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(binary);
 }
 
+/** A saved name may hold a space, # or %, and a Windows path has a drive and backslashes: the daemon must get the same path back. */
+export function localFileUri(path: string): string {
+  const windows = /^[A-Za-z]:[\\/]/.test(path);
+  const parts = (windows ? path.replaceAll('\\', '/') : path).split('/');
+  return `file://${windows ? '/' : ''}${parts.map((part, i) => windows && i === 0 ? part : encodeURIComponent(part)).join('/')}`;
+}
+
 /** Build the daemon-bound `userContent` ContentBlock[] for the active
  *  turn. Q1=B order: text first, then each attachment block.
  *
@@ -106,6 +113,7 @@ export async function buildPromptUserContentFromAttachments(
           type: 'image',
           mimeType: att.mediaType,
           data,
+          ...(att.path ? { uri: localFileUri(att.path) } : {}),
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

@@ -126,11 +126,51 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         emit: line => ctx.recorder.event('institution.event', { ...line }),
       });
       assert.ok(failAttempts >= 1, 'failed start request must reach startElan');
+      // Check effects independently of the refusal text: a refusal can still leak a start or a claim.
+      const leakedRows = failLedger().list().length;
+      assert.equal(failStarts, 0, `E1 failed request started ELANs: expected 0, observed ${failStarts}`);
+      assert.equal(failResult.elans.length, 0, `E1 failed request recorded ELANs: expected 0, observed ${failResult.elans.length}`);
+      assert.equal(leakedRows, 0, `E1 failed request left ledger rows: expected 0, observed ${leakedRows}`);
       assert.ok(refusals.every(reason => reason.includes('done_when is required')) && refusals.length > 0,
         'startElan must refuse the request because it lacks done-when');
       assert.equal(failStarts, 0, 'failed live ELAN start request must leave starts === 0');
       assert.equal(failResult.elans.length, 0, 'failed live ELAN start request must record 0 elans');
       assert.equal(failLedger().list().length, 0, 'failed live ELAN start request must leave ledger rows.length === 0');
+
+      // A valid completion condition does not turn a capacity refusal into a start or a ledger claim.
+      const capacityRoot = join(root, 'capacity-refusal');
+      const capacityLedger = () => createElanLedger(join(capacityRoot, 'ledger'), now);
+      resetElanWorldCache();
+      let capacityAttempts = 0;
+      let capacityStarted = 0;
+      let capacityRefused = 0;
+      const capacityReasons: string[] = [];
+      const capacityStart = templateElanStart(async (_template, request) => {
+        capacityAttempts++;
+        const handle = await startElan(request, {
+          ...deps, ledger: capacityLedger,
+          worldGuide: async () => ({ ...world, name: 'capacity-refusal', host: { ...world.host, freeRamMb: 0 } }),
+        });
+        if ('refused' in handle) { capacityRefused++; capacityReasons.push(handle.refused); }
+        else capacityStarted++;
+        return 'refused' in handle ? handle : { handle, close() {} };
+      }, 'organ:land-stage', workspace, (event, data) => ctx.recorder.event(event, data));
+      const capacityResult = await driveLiveOrgan({ spec: liveSpec, units: [{ id: 'part-a', goal: 'Repair the refused PR', doneWhen: ['probe:pr-ready'] }],
+        maxTicks: 3, tickEveryMs: 1 }, {
+        start: capacityStart,
+        door: { async open(_need, _brain, open) { const handle = await open(); return 'refused' in handle ? handle : { body: `elan:${handle.elan}`, handle }; }, release() {} },
+        brainOf: () => ({ declared: null, grade: null, route: 'sim-brain', family: 'sim', channel: 'native', model: 'sim:model', skipped: [] }),
+        tick: (facts, time, ports) => runOrganTick(liveSpec, join(capacityRoot, 'institution'), facts, time, ports),
+        now, sleep: async () => { await new Promise(r => setTimeout(r, 1)); },
+        emit: line => ctx.recorder.event('institution.event', { ...line }),
+      });
+      const capacityRows = capacityLedger().list().length;
+      assert.equal(capacityRows, 0, `E1 refused request left ledger rows: expected 0, observed ${capacityRows}`);
+      assert.ok(capacityAttempts > 0 && capacityAttempts === capacityRefused, `E1 expected at least one refused start and no accepted attempts, observed ${capacityRefused} refusals in ${capacityAttempts} attempts`);
+      assert.ok(capacityReasons.every(reason => reason.includes('no organ capacity')), `E1 refusal reason: expected no organ capacity, observed ${JSON.stringify(capacityReasons)}`);
+      assert.equal(capacityStarted, 0, `E1 capacity refusal started ELANs: expected 0, observed ${capacityStarted}`);
+      assert.equal(capacityResult.elans.length, 0, `E1 capacity refusal reported ELANs: expected 0, observed ${capacityResult.elans.length}`);
+      resetElanWorldCache();
 
       // The synthetic trigger uses the real graph dispatcher, with only its shell device faked.
       const graphRoot = join(root, 'graph');

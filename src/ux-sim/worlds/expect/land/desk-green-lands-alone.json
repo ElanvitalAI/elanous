@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DESK-GREEN-LANDS-ALONE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The live fast check and the desk's store; the receipt and its age are given."
+    },
+    "land/ONLY-ITS-OWN-ARE-MEASURED": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The serve loop, the door's words and the shipped policy; the queue and the share are given."
+    },
+    "land/TRAIN-MAIN-MOVED-ELSEWHERE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real merge step of the direct landing; git, the lease file and GitHub are given."
+    },
+    "land/LOOKS-AT-ITS-OWN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The serve loop, its ledger rows and the shipped policy; the queue, the share and the heads are given."
+    },
+    "land/HOLD-LIFTED-WAKES": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The serve loop and the shipped policy; the queue, the hold book and what a read answers are given."
+    }
+  }
+}

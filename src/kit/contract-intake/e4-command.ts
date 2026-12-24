@@ -11,6 +11,7 @@ import type { GoalContract } from '../goal-contract/index.js';
 import { evidenceCommandResolution } from '../../release-loop/checklist.js';
 import { parseEvidenceRunCommand, simRunEvidenceCommand, testEvidenceCommand } from '../../release-loop/checklist-evidence-run.js';
 import type { ChecklistItem } from '../../release-loop/checklist.js';
+import { failingFile } from '../failure-inbox/close-evidence.js';
 
 type ProofRow = { readonly id?: string; readonly proof?: { readonly kind?: string; readonly ref?: string } };
 const DEVICE_ROW = /\/BUILD-SIM-DEVICE$/u;
@@ -25,6 +26,11 @@ export const CORE_PROOF_ABSENT = 'core-proof-absent';
 export function contractEvidenceCommand(cellId: string, contract: unknown, exists: (repoRel: string) => boolean,
   parse: (command: string) => { argv: string[] } | { refused: string } = parseEvidenceRunCommand): E4Derived {
   const c = contract as Partial<GoalContract> | null | undefined;
+  const redFile = c?.red_test && failingFile({ kind: 'main-red', ref: c.red_test });
+  if (redFile && exists(redFile)) {
+    const command = testEvidenceCommand([redFile]);
+    if (!('refused' in parse(command))) return { outcome: 'derived', command, universe: 'test', from: `red test ${redFile}` };
+  }
   const rows: ProofRow[] = (Array.isArray(c?.core) ? c!.core : []) as ProofRow[];
   if (!rows.length) return { outcome: 'none', reason: `${CORE_PROOF_ABSENT}: no core proof rows` };
   const unregistered: string[] = [];

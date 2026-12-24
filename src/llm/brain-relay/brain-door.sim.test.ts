@@ -1,7 +1,7 @@
 // B1–B4 launch dev --implement through the production headless driver.
 // The child uses the real model router, relay client, goal loop and tools.
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { runHeadlessGoalLoopPty } from '../../self-implement/headless-elanous-driver';
@@ -33,6 +33,12 @@ async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | nul
   // A capsule on a worker keeps its config and its state in one derived `.elanous-test` root. Any other test root boots with the fake brain.
   const universe = join(root, '.elanous-test');
   mkdirSync(workdir);
+  const fakeBin = join(root, 'bin');
+  mkdirSync(fakeBin);
+  // No repository or PR exists in this checkout; fail closed rather than querying GitHub.
+  const fakeGh = join(fakeBin, 'gh');
+  writeFileSync(fakeGh, '#!/bin/sh\nexit 1\n');
+  chmodSync(fakeGh, 0o755);
   writeFileSync(join(workdir, 'evidence.txt'), 'checkout fixture evidence\n');
   const auditPath = join(root, 'audit.jsonl');
   writeFileSync(auditPath, '');
@@ -53,7 +59,7 @@ async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | nul
       maxWaitSec: 35, maxHardWaitSec: 40, pollMs: 1_000,
       childEnv: {
         // The deterministic gate gives the test a synthetic home with no Bun installation.
-        PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter),
+        PATH: [fakeBin, dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter),
         HOME: root,
         BUN_OPTIONS: `--preload=${preloadPath}`,
         NODE_ENV: 'development',
@@ -67,6 +73,8 @@ async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | nul
         ELANOUS_KEEP_ENV_KEYS: '1',
         ELANOUS_LLM_PROVIDER: 'glm',
         ELANOUS_LLM_MODEL: OWN_MODEL,
+        // Capsule provenance checks the catalog's canonical key before the GLM client uses its alias.
+        ZHIPU_API_KEY: 'fixture-key',
         ZAI_API_KEY: 'fixture-key',
         ELANOUS_BRAIN_RELAY_URL: '',
         ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: '',
@@ -173,7 +181,7 @@ describe('BRAIN-DOOR core scenes', () => {
     const relayed = await launch({ ...policy, bodies: { 'self-implement': 'all' } }, true, URL, true);
     expect(relayed.audit).toContainEqual({ backend: 'fixture-a', outcome: 'ok', peer: '100.64.0.1' });
     const own = await launch(policy, true, URL, true);
-    expect(own.audit).toEqual([{ fallback: OWN_MODEL }]);
+    expect(own.audit).toEqual([{ fallback: 'glm-5.3' }]);
   }, 90_000);
 
   test('B4 unavailable at launch preserves the own brain; a connection failure falls back during the turn', async () => {
@@ -183,10 +191,10 @@ describe('BRAIN-DOOR core scenes', () => {
       [{ ...policy, bodies: { 'self-implement': 'off' } }, URL, true],
     ] as const) {
       const scene = await launch(p, false, url, hasToken);
-      expect(scene.audit).toEqual([{ fallback: OWN_MODEL }]);
+      expect(scene.audit).toEqual([{ fallback: 'glm-5.3' }]);
     }
     const failed = await launch(policy, false, URL, true, true);
-    expect(failed.audit).toEqual([{ transport: 'unreachable' }, { transport: 'unreachable' }, { fallback: OWN_MODEL }]);
+    expect(failed.audit).toEqual([{ transport: 'unreachable' }, { transport: 'unreachable' }, { fallback: 'glm-5.3' }]);
   }, 180_000);
 });
 
@@ -220,7 +228,7 @@ describe('RELAY-BODY-CHILD-HARNESS-DETACHED spot capsule without HQ identity', (
     const relayed = await launch(policy, false, URL, true, false, spotDoor(pinned));
     expect(relayed.audit).toContainEqual({ backend: 'fixture-a', outcome: 'ok', peer: '100.64.0.20' });
     const down = await launch(policy, false, URL, true, true, spotDoor(pinned));
-    expect(down.audit).toEqual([{ transport: 'unreachable' }, { transport: 'unreachable' }, { fallback: OWN_MODEL }]);
+    expect(down.audit).toEqual([{ transport: 'unreachable' }, { transport: 'unreachable' }, { fallback: 'glm-5.3' }]);
   }, 120_000);
 });
 

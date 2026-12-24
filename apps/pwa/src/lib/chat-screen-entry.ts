@@ -4,7 +4,10 @@ import {
   type ScreenChatCard, type ScreenChatEvent, type ScreenChatGate, type ScreenConsentStore, type ScreenDisclosure, type ScreenSubmitResult, type ScreenVia,
 } from './chat-screen-gate';
 
+import { sitesInRequest } from '../../../../src/rtcu/request-sites';
+
 const CLOSED_MESSAGE = 'Screen control is off on this computer.';
+const STOP_NOT_CONFIRMED = 'The stop is not confirmed. If the screen still moves, press Stop in the Elanous tray menu.';
 const CONNECTION_LOST_MESSAGE = 'Could not reach the desktop app. Please try again.';
 
 export interface ScreenCells { readonly rows: readonly (readonly string[])[]; readonly added: readonly string[]; readonly start: string; /** A new file to make instead of an open window. */ readonly file?: string; /** The list this file was filled with last time; no model was asked. */ readonly saved?: boolean }
@@ -26,7 +29,7 @@ export interface ChatScreenEntryDeps {
   readonly now?: () => number;
 }
 
-type PrepareReply = { readonly ok: boolean; readonly approvalId?: string; readonly planHash?: string; readonly app?: string; readonly window?: string; readonly sites?: readonly string[]; readonly text?: string | null; readonly save?: boolean; readonly cells?: ScreenCells; readonly reason?: string; readonly message?: string };
+type PrepareReply = { readonly ok: boolean; readonly approvalId?: string; readonly planHash?: string; readonly run?: string; readonly app?: string; readonly window?: string; readonly sites?: readonly string[]; readonly text?: string | null; readonly save?: boolean; readonly cells?: ScreenCells; readonly reason?: string; readonly message?: string };
 type RunReply = { readonly ok: boolean; readonly card?: ScreenChatCard; readonly message?: string };
 
 /** Create the ScreenChatGate instance wired to the daemon's `elanous/screen` door. */
@@ -36,8 +39,13 @@ export function createChatScreenEntry(deps: ChatScreenEntryDeps): ScreenChatGate
   let preparing = false;
   let cancelPreparing: (() => void) | null = null;
   let armedAt: number | null = null;
-  let pendingApproval: { readonly approvalId: string; readonly planHash: string; readonly say: string; readonly rows?: ScreenCells['rows'] } | null = null;
+  let pendingApproval: { readonly approvalId: string; readonly planHash: string; readonly run?: string; readonly say: string; readonly rows?: ScreenCells['rows'] } | null = null;
   let lastDaemonCard: ScreenChatCard | null = null;
+
+  // Say what the door answered. A door that gave no answer confirmed nothing, so say that and where to stop it.
+  const sendStop = (acp: ScreenAcpClient, sessionId: string) => void acp.send('elanous/screen', { action: 'stop', sessionId })
+    .then(reply => { const { ok, message } = (reply ?? {}) as RunReply; if (message) deps.onMessage(message); else if (ok !== true) deps.onMessage(STOP_NOT_CONFIRMED); })
+    .catch(() => deps.onMessage(STOP_NOT_CONFIRMED));
 
   const gate = createScreenChatGate({
     consent: { granted: () => true, grant: () => undefined },
@@ -56,17 +64,12 @@ export function createChatScreenEntry(deps: ChatScreenEntryDeps): ScreenChatGate
       lastDaemonCard = null;
       if (!approval || !deps.acp || !deps.sessionId) throw new Error(CLOSED_MESSAGE);
       const { acp, sessionId } = { acp: deps.acp, sessionId: deps.sessionId };
-      const onAbort = () => {
-        // A door that could not stop anything says where to stop it; the person must read that.
-        void acp.send('elanous/screen', { action: 'stop', sessionId })
-          .then(reply => { const { ok, message } = (reply ?? {}) as RunReply; if (ok === false && message) deps.onMessage(message); })
-          .catch(() => undefined);
-      };
+      const onAbort = () => sendStop(acp, sessionId);
       control.signal.addEventListener('abort', onAbort, { once: true });
       control.onProgress('Thinking…');
       try {
         const reply = await acp.send('elanous/screen', {
-          action: 'run', sessionId, approvalId: approval.approvalId, planHash: approval.planHash, app: instruction.app, say: approval.say, ...(approval.rows ? { rows: approval.rows } : {}),
+          action: 'run', sessionId, approvalId: approval.approvalId, planHash: approval.planHash, run: approval.run, app: instruction.app, say: approval.say, ...(approval.rows ? { rows: approval.rows } : {}),
         }) as RunReply;
         if (!reply?.ok || !reply.card) throw new Error(reply?.message ?? 'The screen task could not finish.');
         lastDaemonCard = reply.card;
@@ -98,7 +101,7 @@ export function createChatScreenEntry(deps: ChatScreenEntryDeps): ScreenChatGate
     let prep: PrepareReply | typeof cancelledToken;
     if (plain) deps.onPlain?.({ planning: true });
     try {
-      prep = await Promise.race([deps.acp.send('elanous/screen', { action: 'prepare', sessionId: deps.sessionId, app: parsed.app, say: parsed.say }) as Promise<PrepareReply>, cancelled]);
+      prep = await Promise.race([deps.acp.send('elanous/screen', { action: 'prepare', sessionId: deps.sessionId, app: parsed.app, say: parsed.say, sites: sitesInRequest(parsed.say) }) as Promise<PrepareReply>, cancelled]);
     } catch {
       if (left) return { state: 'declined', runs: 0 };
       if (plain) deps.onPlain?.({ planning: false, taken: input.text });
@@ -118,7 +121,7 @@ export function createChatScreenEntry(deps: ChatScreenEntryDeps): ScreenChatGate
     if (approved === cancelledToken) return stopped();
     if (!approved) { deps.onEvent?.({ type: 'declined', why: 'consent' }); return { state: 'declined', runs: 0 }; }
     if (!deps.consent.granted()) deps.consent.grant();
-    pendingApproval = { approvalId: prep.approvalId, planHash: prep.planHash, say: parsed.say, ...(prep.cells ? { rows: prep.cells.rows } : {}) };
+    pendingApproval = { approvalId: prep.approvalId, planHash: prep.planHash, run: prep.run, say: parsed.say, ...(prep.cells ? { rows: prep.cells.rows } : {}) };
     return await gate.submit(plain ? { text: `${SCREEN_PREFIX} ${plain.app}: ${plain.say}`, via: 'text' } : input);
     } finally { preparing = false; cancelPreparing = null; armedAt = null; }
   }
@@ -130,6 +133,8 @@ export function createChatScreenEntry(deps: ChatScreenEntryDeps): ScreenChatGate
     if (armedAt !== null && at - armedAt <= ESC_WINDOW_MS) {
       armedAt = null;
       cancelPreparing();
+      // Before the card the app is already reading the page or asking the model: that ends too, not only the waiting here.
+      if (deps.acp && deps.sessionId) sendStop(deps.acp, deps.sessionId);
       return 'stopping';
     }
     armedAt = at;

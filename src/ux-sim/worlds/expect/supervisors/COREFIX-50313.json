@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50313": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "An unreadable recovery inbox does not block ordinary goal writing."
+    }
+  }
+}

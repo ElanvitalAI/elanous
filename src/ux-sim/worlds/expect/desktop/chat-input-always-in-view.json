@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-INPUT-ALWAYS-IN-VIEW": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Real Chromium layout at window heights 600 and 761 with 30 tools and 5 waiting lines; markup only where no Chromium is installed."
+    }
+  }
+}

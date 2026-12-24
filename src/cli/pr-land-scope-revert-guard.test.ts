@@ -18,6 +18,7 @@ const PR_URL = 'https://github.com/example/repo/pull/26022';
 let freezeRoot = '';
 let stateDir = '';
 let savedStateDir: string | undefined;
+const repos: string[] = [];
 beforeEach(() => {
   freezeRoot = mkdtempSync(join(tmpdir(), 'pr-land-scope-revert-freeze-'));
   stateDir = mkdtempSync(join(tmpdir(), 'pr-land-scope-revert-state-'));
@@ -30,11 +31,13 @@ afterEach(() => {
   resetEffectiveInstanceRoot();
   rmSync(freezeRoot, { recursive: true, force: true });
   rmSync(stateDir, { recursive: true, force: true });
+  for (const repo of repos.splice(0)) rmSync(repo, { recursive: true, force: true });
 });
 
 /** 실제 git 무대 — PR 범위=A.ts, base(origin/main) 는 B.ts 에서 앞서 갔다. revert=true 면 사고 원형처럼 B.ts 를 base 내용으로 되돌린다. */
 async function landOnRevertedScope(revertOutOfScopePath: boolean, path = 'B.ts', options: { downgrade?: boolean; intentional?: boolean } = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'pr-land-scope-revert-'));
+  repos.push(repo);
   const git = (...args: string[]) => {
     const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
     if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);

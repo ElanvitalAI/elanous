@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-FU-MAIN-35FAF1424BEB5BF9E4EC-PROOF":{"expect":"green","greenSince":"2026-12-24","reason":"The focused main repair test runs and fleet retries and harvests an open synthetic PR."}}}

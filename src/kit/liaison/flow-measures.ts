@@ -52,11 +52,18 @@ export function readyClaimsPerHour(history: readonly ChecklistHistory[], now: nu
     && ((row.field === 'claim' && typeof row.to === 'string' && row.to.length > 0) || (opts.writerClaims === true && row.field === 'writer' && writerTo(row.to)))).length;
 }
 
-export function readPrescriptionLatency(stateRoot: string, now: number): number | null {
+export function readPrescriptionLatency(stateRoot: string, now: number): { p50Min: number | null; verified: number; selfHealed: number } | null {
   const read = <T>(file: string): T[] => readFileSync(join(stateRoot, 'coord-homeostasis', file), 'utf8')
     .split('\n').filter(line => line.trim()).map(line => JSON.parse(line) as T);
   try {
-    return prescriptionLatency(read('prescriptions.jsonl'), read('prescriptions-consumed.jsonl'), now);
+    const rows = read<Prescription>('prescriptions.jsonl');
+    let consumed: ConsumedRow[];
+    try { consumed = read<ConsumedRow>('prescriptions-consumed.jsonl'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; consumed = []; }
+    const outcomes = rows.filter(row => recent(row.at, now));
+    return { p50Min: prescriptionLatency(rows, consumed, now),
+      verified: outcomes.filter(row => row.state === 'verified').length,
+      selfHealed: outcomes.filter(row => row.state === 'self-healed').length };
   } catch {
     return null;
   }

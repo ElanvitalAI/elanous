@@ -16,6 +16,7 @@
  * It never starts a reviewer: the caller admits Terra/Claude only after `preflight` 0 and `begin` 0.
  */
 import { spawnSync } from 'node:child_process';
+import { noLazyFetchEnv } from '../src/git-fs/no-lazy-fetch.js';
 import { hostname, homedir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -67,10 +68,10 @@ export function runReviewRunnerGuardCli(argv: string[], deps: GuardCliDeps): num
       const baseRef = flag(rest, '--base-ref') ?? 'main';
       if (!needPr() || !/^[0-9a-f]{40}$/.test(head) || !/^[\w./-]{1,255}$/.test(baseRef)) return out({ error: 'usage: preflight <pr> --head <sha40> [--base-ref main]' }, 2);
       const repo = flag(rest, '--repo');
-      const git: GitRunner = (args) => deps.git(repo ? ['-C', repo, ...args] : args);
+      const git: GitRunner = (args, env) => deps.git(repo ? ['-C', repo, ...args] : args, env);
       const terminal = ledger.terminalRefusal(pr!, head);
       if (terminal) return out({ ...terminal, source: 'ledger-terminal' }, 3);
-      if (git(['cat-file', '-e', `${head}^{commit}`]).status !== 0 && git(['fetch', '--no-tags', 'origin', head]).status !== 0) {
+      if (git(['cat-file', '-e', `${head}^{commit}`], noLazyFetchEnv()).status !== 0 && git(['fetch', '--no-tags', 'origin', head]).status !== 0) {
         return out({ pr, head, status: 'unmeasured', reason: 'head-fetch-failed' }, 0);
       }
       if (git(['fetch', '--no-tags', 'origin', `refs/heads/${baseRef}`]).status !== 0) return out({ pr, head, status: 'unmeasured', reason: 'base-fetch-failed' }, 0);
@@ -140,8 +141,8 @@ export function runReviewRunnerGuardCli(argv: string[], deps: GuardCliDeps): num
 }
 
 if (import.meta.main) {
-  const run = (bin: string) => (args: string[]) => {
-    const result = spawnSync(bin, args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  const run = (bin: string) => (args: string[], env?: NodeJS.ProcessEnv) => {
+    const result = spawnSync(bin, args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) });
     return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
   };
   process.exitCode = runReviewRunnerGuardCli(process.argv.slice(2), {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-491904": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-491904",
+      "reason": "CLEAR proof registration and exact missing-scene mail reopen E4."
+    }
+  }
+}

@@ -63,11 +63,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         { ...base, id: 'sim-30g', ncpu: 8, memGb: 30 },
         { ...base, id: 'sim-60g', ncpu: 8, memGb: 60 },
       ], NOW);
-      if (slotMap['sim-16g'] !== 0 || slotMap['sim-30g'] !== 1 || slotMap['sim-60g'] !== 4) {
-        return { ok: false, reason: 'desk slot counts did not match 0/1/4 for 16/30/60 GB', diff: JSON.stringify(slotMap) };
+      if (slotMap['sim-16g'] !== 0 || slotMap['sim-30g'] !== 1 || slotMap['sim-60g'] !== 2) {
+        return { ok: false, reason: 'desk slot counts did not match 0/1/2 for 16/30/60 GB', diff: JSON.stringify(slotMap) };
       }
 
-      // Case 1: 64 GB (4 slots, $0.16 -> $0.04/slot) beats 32 GB (1 slot, $0.14 -> $0.14/slot); 16 GB (0 slots, $0.10) is skipped.
+      // Case 1: 64 GB (2 slots of 21 GB, $0.16 -> $0.08/slot) beats 32 GB (1 slot, $0.14 -> $0.14/slot); 16 GB (0 slots, $0.10) is skipped.
       const sixtyCheaperPerSlot = await runGateLaunch(join(ctx.universeRoot, 'sixty-cheaper'), {
         prices: { 'aws-spot-c8g-2xl-a': 0.10, 'aws-spot-m7g-2xl-a': 0.14, 'aws-spot-r7g-2xl-a': 0.16 },
       });
@@ -76,7 +76,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return { ok: false, reason: 'expected 64GB offer first by price/slot and 16GB skipped', diff: JSON.stringify(sixtyCheaperPerSlot) };
       }
 
-      // Case 2: 32 GB (1 slot, $0.05 -> $0.05/slot) beats 64 GB (4 slots, $0.24 -> $0.06/slot).
+      // Case 2: 32 GB (1 slot, $0.05 -> $0.05/slot) beats 64 GB (2 slots, $0.24 -> $0.12/slot).
       const thirtyCheaperPerSlot = await runGateLaunch(join(ctx.universeRoot, 'thirty-cheaper'), {
         prices: { 'aws-spot-c8g-2xl-a': 0.04, 'aws-spot-m7g-2xl-a': 0.05, 'aws-spot-r7g-2xl-a': 0.24 },
       });
@@ -84,7 +84,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return { ok: false, reason: 'expected 32GB offer first when cheaper per slot', diff: JSON.stringify(thirtyCheaperPerSlot) };
       }
 
-      // Case 3: When 1-slot and 4-slot offers are out of stock, 0-slot 16 GB never launches for gate/test.
+      // Case 3: When 1-slot and 2-slot offers are out of stock, 0-slot 16 GB never launches for gate/test.
       const onlyZeroInStock = await runGateLaunch(join(ctx.universeRoot, 'only-zero'), {
         prices: { 'aws-spot-c8g-2xl-a': 0.10, 'aws-spot-m7g-2xl-a': 0.14, 'aws-spot-r7g-2xl-a': 0.16 },
         stock: { 'aws-spot-m7g-2xl-a': 'nostock', 'aws-spot-r7g-2xl-a': 'nostock' },

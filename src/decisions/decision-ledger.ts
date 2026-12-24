@@ -170,6 +170,14 @@ function validate(input: RaiseInput, historical = false): RaiseInput {
   const resume = input.resume ? { questionId: input.resume.questionId,
     ...(input.resume.runId === undefined ? {} : { runId: single(input.resume.runId, 'resume runId') }) } : undefined;
   if (input.pendingQuestion !== undefined) required(input.pendingQuestion, 'pending question');
+  if (input.answerCheck) {
+    const check = input.answerCheck;
+    if (check.kind !== 'council-approval' || !options.some(o => o.key === check.option) || !Array.isArray(check.files)) throw new Error('invalid answer check');
+    for (const file of check.files) {
+      const path = single(file, 'answer check path');
+      if (path !== file || safe(path) !== path) throw new Error('unsafe answer check path');
+    }
+  }
   return { ...input, title, scqa: { s, c, ...(q ? { q } : {}), ...(a ? { a } : {}) }, options, recommendation,
     ...(input.pendingQuestion === undefined ? {} : { pendingQuestion: safe(input.pendingQuestion) }),
     ...(resume ? { resume } : {}), ...(crossCheck ? { crossCheck } : {}),

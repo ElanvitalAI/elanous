@@ -4,8 +4,7 @@ import { handRuntimeNames } from '../graph-v2/hand-runtime-selection.js';
 import { CHILD_HARNESS_BODY } from '../worker/child-work-graph.js';
 import { loadElanWorkdirPolicy } from '../worker/workdir-contract.js';
 import { shippedVerbCatalog, standaloneVerbUnit } from './verb-catalog.js';
-import { lastJsonObject } from './runner-primitives.js';
-import { listGraphRuns } from './runner.js';
+import { listGraphRunRows } from './runner.js';
 
 interface Count {
   runs: number;
@@ -30,36 +29,44 @@ function count(row: Count, id: string, at: string) {
 
 // Join the two existing receipt formats to the unit ledger. A launch request or
 // a parent waiting for approval is not evidence that the verb actually ran.
-export function verbBodyMatrix(root: string) {
+export function verbBodyMatrix(root: string, bodyView = false) {
   const { catalog, errors } = shippedVerbCatalog();
   if (!catalog) throw new Error(errors.join('\n'));
   const runtimes = handRuntimeNames();
-  const cells: Cell[] = catalog.verbs.flatMap(({ verb }) =>
-    [...runtimes, null].map(runtime => ({
-      verb, body: runtime === null ? CHILD_HARNESS_BODY : 'hand-tab', runtime, brains: [], ...empty(),
-    })));
-  cells.push(...catalog.verbs.map(({ verb }) => ({ verb, body: 'subagent', runtime: null, brains: [], ...empty() })));
-  const ledger = listGraphRuns(root);
+  const cells: Cell[] = bodyView
+    ? catalog.verbs.flatMap(({ verb }) => ['main-thread', CHILD_HARNESS_BODY, 'subagent', 'mission', 'elan']
+      .map(body => ({ verb, body, runtime: null, brains: [], ...empty() })))
+    : catalog.verbs.flatMap(({ verb }) =>
+      [...runtimes, null].map(runtime => ({
+        verb, body: runtime === null ? CHILD_HARNESS_BODY : 'hand-tab', runtime, brains: [], ...empty(),
+      })));
+  if (!bodyView) cells.push(...catalog.verbs.map(({ verb }) => ({ verb, body: 'subagent', runtime: null, brains: [], ...empty() })));
+  const ledger = listGraphRunRows(root);
   const units = new Map(ledger.runs.filter(r => !r.dryRun && r.status === 'done')
     .map(r => [JSON.stringify([r.graphId, r.runId]), r]));
   const seen = new Set<string>();
   let unreadable = ledger.unreadable;
   let rejected = 0;
+  let outsideView = 0;
   function accept(receipt: Record<string, unknown>, hand: boolean, directoryId?: string) {
     const body = record(receipt.body);
     const runtime = hand ? name(receipt.runtime) : null;
     const cell = cells.find(c => c.verb === receipt.verb && c.body === body.kind && c.runtime === runtime);
+    const omittedHand = bodyView && hand && body.kind === 'hand-tab' && runtimes.includes(runtime!)
+      && catalog!.verbs.some(({ verb }) => verb === receipt.verb);
+    const verb = cell?.verb ?? (omittedHand ? name(receipt.verb) : '');
     const id = name(hand ? receipt.childRunId : receipt.runId);
-    const graph = cell && standaloneVerbUnit(catalog!, cell.verb)?.call.split('@')[0];
+    const graph = standaloneVerbUnit(catalog!, verb)?.call.split('@')[0];
     const run = units.get(JSON.stringify([graph, id]));
-    if (!cell || !id || !run?.startedAt || !name(body.id)
+    if ((!cell && !omittedHand) || !graph || !id || !run?.startedAt || !name(body.id)
       || (!hand && (receipt.graphId !== graph || body.id !== directoryId))) {
       rejected++;
       return;
     }
-    const key = JSON.stringify([cell.verb, cell.body, runtime, id]);
+    const key = JSON.stringify([verb, body.kind, runtime, id]);
     if (seen.has(key)) return;
     seen.add(key);
+    if (!cell) { outsideView++; return; }
     const actual = record(receipt.actualBrain);
     const provider = name(actual.provider);
     const model = name(actual.model);
@@ -72,12 +79,7 @@ export function verbBodyMatrix(root: string) {
 
   for (const parent of ledger.runs) {
     if (parent.dryRun) continue;
-    for (const node of parent.nodes) {
-      if (!node.ok || !node.executed) continue;
-      const output = lastJsonObject(node.output) ?? record(node.output);
-      const evidence = record(output.evidence);
-      if (evidence.reason === 'verified-child-receipt') accept(evidence, true);
-    }
+    for (const receipt of parent.receipts) accept(record(receipt), true);
   }
 
   // Only the canonical artifact directory, never handoff copies or paths supplied by graph inputs.
@@ -106,16 +108,16 @@ export function verbBodyMatrix(root: string) {
       }
     }
   }
-  return { cells, unreadable, rejected };
+  return { cells, unreadable, rejected, ...(bodyView ? { outsideView } : {}) };
 }
 
-export function renderVerbBodyMatrix({ cells, unreadable, rejected }: ReturnType<typeof verbBodyMatrix>) {
+export function renderVerbBodyMatrix({ cells, unreadable, rejected, outsideView }: ReturnType<typeof verbBodyMatrix>) {
   return [
     'Verb\tBody\tRuntime\tRuns\tLast run ID\tObserved brains (runs, last run ID)',
     ...cells.map(c => [c.verb, c.body, c.runtime ?? '-', c.runs, c.lastRunId ?? '-',
       c.brains.map(b => `${b.provider ? b.provider + '/' + b.model : 'unknown'} (${b.runs}, ${b.lastRunId})`).join(', ') || '-',
     ].join('\t')),
-    `Unreadable records or directories: ${unreadable} · Rejected receipts: ${rejected}`,
+    `Unreadable records or directories: ${unreadable} · Rejected receipts: ${rejected}${outsideView === undefined ? '' : ` · Outside this view: ${outsideView}`}`,
   ].join('\n');
 }
 

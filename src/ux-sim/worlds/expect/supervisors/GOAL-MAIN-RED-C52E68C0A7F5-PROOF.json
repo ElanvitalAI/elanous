@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-C52E68C0A7F5-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-C52E68C0A7F5",
+      "reason": "The real whole-ledger scan has no growth; restoring the former host read produces the pinned host violation. The repair was already landed in PR 52214."
+    }
+  }
+}

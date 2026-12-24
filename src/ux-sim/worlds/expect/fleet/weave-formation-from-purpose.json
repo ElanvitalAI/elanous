@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-FORMATION-FROM-PURPOSE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 WEAVE-FORMATION-FROM-PURPOSE",
+      "reason": "The real author supplies formation guidance for new graphs without overriding edits."
+    }
+  }
+}

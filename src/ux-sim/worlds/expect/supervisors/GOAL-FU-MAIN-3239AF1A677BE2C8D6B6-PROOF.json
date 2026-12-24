@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3239AF1A677BE2C8D6B6-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The agent test file must run and pass. Placement after a failed capsule and PR harvesting are not established by this scene."
+    }
+  }
+}

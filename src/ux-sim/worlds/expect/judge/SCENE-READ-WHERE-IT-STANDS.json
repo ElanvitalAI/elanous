@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SCENE-READ-WHERE-IT-STANDS": {
+      "expect": "green",
+      "greenSince": "SCENE-READ-WHERE-IT-STANDS",
+      "reason": "A cell whose scene landed after its product code is asked about at the head that holds the scene; no scene, an unread head, two forms, a failed or a negative answer never pass."
+    }
+  }
+}

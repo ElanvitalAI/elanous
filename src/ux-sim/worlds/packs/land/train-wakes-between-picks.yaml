@@ -7,6 +7,10 @@ scenarios:
     module: src/ux-sim/sim-world/land/train-wakes-between-picks.ts
   - id: TRAIN-WAKES-ONE-IN-THREE
     module: src/ux-sim/sim-world/land/train-wakes-between-picks.ts
+  - id: TRAIN-WAKES-FRESH-FIRST
+    module: src/ux-sim/sim-world/land/train-wakes-between-picks.ts
+  - id: TRAIN-WAKES-OLDEST-KEEPS-ITS-PLACE
+    module: src/ux-sim/sim-world/land/train-wakes-between-picks.ts
   - id: TRAIN-WAKES-WAKING-FAILS
     module: src/ux-sim/sim-world/land/train-wakes-between-picks.ts
   - id: TRAIN-WAKES-MUST-FIRST

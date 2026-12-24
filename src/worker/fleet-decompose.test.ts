@@ -3,6 +3,7 @@ import { isInsideOpsRoot } from '../instance/test-write-guard.js';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { productReader } from '../ux-sim/sim-world/product-files.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadRefillPolicy, skipReason } from '../kit/supply-refill/index.js';
@@ -32,7 +33,7 @@ afterAll(() => restoreLedger());
 
 const policy = loadFleetDecomposePolicy();
 const s = (id: string, files: string[], dependsOn: string[] = [], over: Partial<SubCell> = {}): SubCell =>
-  ({ id, title: id, files, doneWhen: 'bun test x.test.ts passes', dependsOn, sim: `eln sim new w/${id} --cell ${id}`, ...over });
+  ({ id, title: id, files, doneWhen: 'bun test x.test.ts passes', dependsOn, sim: `eln sim new fleet/${id} --cell ${id}`, ...over });
 
 describe('parseCellText', () => {
   test('cell done-when clauses, named files, title scope items · the wrapper steps are not counted', () => {
@@ -246,8 +247,18 @@ describe('subcellContract (#43790 review: omitted edge_ids is not «no edge appl
   });
   test('verifyPlan names both sub-cells and still requires every parent edge to be carried', () => {
     const v = verifyPlan({ subcells: [s('P-1', ['a.ts'], [], { coreId: 'C1' }), s('P-2', ['b.ts'], ['P-1'], { coreId: 'C2', edgeIds: [] })] }, policy, () => 'file', [], parent);
-    expect(v.reasons).toEqual(['P-1: choose one parent core_id and at least one parent edge_id it carries', 'P-2: choose one parent core_id and at least one parent edge_id it carries', 'No sub-cell covers edge E1']);
-    expect(verifyPlan({ subcells: [s('P-1', ['a.ts'], [], { coreId: 'C1', edgeIds: ['E1'] }), s('P-2', ['b.ts'], ['P-1'], { coreId: 'C2', edgeIds: ['E1'] })] }, policy, () => 'file', [], parent).reasons).toEqual([]);
+    expect(v.reasons).toEqual(['P-1: choose one parent core_id and at least one parent edge_id it carries', 'P-2: choose one parent core_id and at least one parent edge_id it carries', 'P-1 and P-2 have the same done-when: say what each piece builds', 'No sub-cell covers edge E1']);
+    expect(verifyPlan({ subcells: [s('P-1', ['a.ts'], [], { coreId: 'C1', edgeIds: ['E1'] }), s('P-2', ['b.ts'], ['P-1'], { coreId: 'C2', edgeIds: ['E1'], doneWhen: 'the second works' })] }, policy, () => 'file', [], parent).reasons).toEqual([]);
+  });
+  test('two pieces with one scene, the scene of the parent, or the words of a brother or the parent are no plan', () => {
+    const whole = { ...parent, core: parent.core.map(row => ({ ...row, proof: { kind: 'sim' as const, ref: 'fleet/WHOLE', status: 'new' as const } })) };
+    const plan = (a: object, b: object) => verifyPlan({ subcells: [s('P-1', ['a.ts'], [], { coreId: 'C1', edgeIds: ['E1'], doneWhen: 'one works', ...a }),
+      s('P-2', ['b.ts'], [], { coreId: 'C2', edgeIds: ['E1'], doneWhen: 'two works', ...b })] }, policy, () => 'file', [], whole).reasons;
+    expect(plan({}, {})).toEqual([]);
+    expect(plan({}, { sim: 'eln sim new fleet/P-1 --cell P-2' })).toEqual(['P-1 and P-2 name one scene (fleet/P-1): give each piece its own scene and file']);
+    expect(plan({ sim: 'eln sim new fleet/WHOLE --cell P-1' }, {})).toEqual(['P-1: fleet/WHOLE proves the whole parent: name a scene for what this piece builds']);
+    expect(plan({}, { doneWhen: 'one works' })).toEqual(['P-1 and P-2 have the same done-when: say what each piece builds']);
+    expect(plan({}, { doneWhen: 'second' })).toEqual(['P-2: its done-when is a row of the parent, word for word: say what this piece builds']);
   });
   test('a parent without edges accepts an omitted edge_ids', () => {
     expect(subcellContract({ ...parent, edges: [], edges_none_reason: 'none' }, s('P-1', ['a.ts'], [], { coreId: 'C1' }))?.edges_none_reason).toBe('The parent contract has no edge rows');
@@ -275,10 +286,11 @@ describe('fleet decomposition module boundaries', () => {
       const [scene] = hotSplitScenarios;
       const universeRoot = mkdtempSync(join(tmpdir(), 'fleet-decompose-hot-split-'));
       try {
+        const recorder = createSimWorldRecorder({ dir: universeRoot, world: 'fleet', scenario: scene!.id, engine: 'legacy', seed });
         expect(await scene!.run({
           world: 'fleet', scenarioId: scene!.id, seed, engine: 'legacy', universeRoot,
-          random: () => seed / 4,
-          recorder: createSimWorldRecorder({ dir: universeRoot, world: 'fleet', scenario: scene!.id, engine: 'legacy', seed }),
+          readProduct: productReader(process.cwd(), recorder, new Set()), random: () => seed / 4,
+          recorder,
           device: () => { throw new Error('No devices used by this scene'); },
         })).toEqual({ ok: true });
       } finally {

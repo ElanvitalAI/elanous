@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HELD-CHECK-IS-NOT-NEED
+    module: src/ux-sim/sim-world/supervisors/held-check-is-not-need.ts

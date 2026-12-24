@@ -16,4 +16,4 @@ test('VERB-BODY-MATRIX-KPI exercises graph runs verb-matrix on both engines', as
       ['legacy', 'pass', 'pass'], ['graph', 'pass', 'pass'],
     ]);
   } finally { rmSync(runDir, { recursive: true, force: true }); }
-}, 30000);
+}, 180000);

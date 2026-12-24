@@ -38,6 +38,7 @@ export interface SeatGen3dRunnerOptions {
   seatsPaths?: readonly string[];
   fetch?: (url: string, init?: RequestInit) => Promise<Response>;
   now?: () => number;
+  authorize?: (engine: 'runpod' | 'meshy', signal: AbortSignal) => Promise<{ finish(costMicros: number | null, ok: boolean): Promise<void> } | undefined>;
 }
 
 type GrantJobPolicy = {
@@ -184,8 +185,11 @@ export function createSeatGen3dRunner(options: SeatGen3dRunnerOptions): SeatGen3
       let refused: SeatGen3dRunnerResult = { refused: 'no-credit' };
       for (const candidate of candidates) {
         if (signal.aborted) return { refused: 'engine-unavailable' };
+        const receipt = await options.authorize?.(candidate.job.engine, signal);
+        if (options.authorize && !receipt) return { refused: 'engine-unavailable' };
         const stage = candidate.job.stages?.[input.quality];
-        const result = await runGen3dOnSeat({
+        let result: Awaited<ReturnType<typeof runGen3dOnSeat>>;
+        try { result = await runGen3dOnSeat({
           seatsPath: candidate.seatsPath,
           imagePath: input.image_path,
           job: candidate.job.id,
@@ -193,7 +197,8 @@ export function createSeatGen3dRunner(options: SeatGen3dRunnerOptions): SeatGen3
           ...(stage ? { stage } : {}),
           ...(options.fetch ? { fetch: options.fetch } : {}),
           ...(options.now ? { now: options.now } : {}),
-        });
+        }); await receipt?.finish(null, result.ok); }
+        catch { await receipt?.finish(null, false).catch(() => {}); return { refused: 'engine-unavailable' }; }
         if (result.ok) {
           return {
             glb_path: result.glbPath,

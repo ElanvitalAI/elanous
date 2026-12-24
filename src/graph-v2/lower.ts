@@ -9,6 +9,7 @@ import { UnitNotFoundError, createGraphUnitResolver, type ResolvedGraphUnit } fr
 import { resolveHandRuntimeHandler } from './hand-runtime-selection.js';
 import { validateGraphV2MapWhere, type GraphV2MapWhere } from './map-where.js';
 import { parseBrowserPort, type BrowserPort } from './browser-profile-port.js';
+import { loadGraphV2Schema, type OwnGraphFields } from './schema.js';
 import { parseComputerPort, type ManagedPodPort } from './managed-pod-port.js';
 import {
   collectV2PolicyRefs,
@@ -85,6 +86,12 @@ export interface LowerGraphV2Options {
   readonly label?: string;
   readonly bundleExt?: GraphExtensionMap;
   readonly sourceNamespace?: string;
+  /** Reserved for a runner that has verified the source against a shipped graph file. */
+  readonly trustedRecipes?: boolean;
+  /** Read this one file only: the graphs that it calls are not looked up (for readers, never for a run). */
+  readonly withoutUnits?: boolean;
+  /** Compatibility mode for executing previously saved, non-shipped graphs. */
+  readonly warnUnknownWords?: boolean;
   /** GRAPH-VOCAB-DYNAMIC-REGISTER: version-pinned dynamic vocabulary snapshot (capabilities · verbs · outcomes). */
   readonly vocabSnapshot?: PinnedGraphVocabSnapshot;
   /** Optional ledger sink to record honest `unregistered-read` failures when lowering rejects unknown vocabulary. */
@@ -99,6 +106,8 @@ export interface GraphV2ExtensionLedger { readonly bundle?: GraphExtensionMap; r
 export interface LowerGraphV2Result { readonly template?: GraphTemplateSpec; readonly errors: readonly GraphV2Issue[];
   readonly warnings: readonly GraphV2Issue[]; readonly bundleExt?: GraphExtensionMap;
   readonly manifest?: LoweredGraphManifest;
+  /** The same graph in the words of the old form, for tools that read a graph file and do not run it. */
+  readonly oldForm?: Readonly<Record<string, unknown>>;
   readonly ledgerExtensions?: { readonly graphHash: string; readonly ext: GraphV2ExtensionLedger } }
 
 export type GraphV2LoopStopWhenVerdict = 'stop' | 'continue' | 'unknown';
@@ -297,6 +306,12 @@ export function namespaceUnmappedExtensions(value: unknown, sourceNamespace: str
   const unmapped = Object.fromEntries(Object.entries(source).filter(([key]) => !mapped.has(key)));
   return Object.keys(unmapped).length ? { [`${sourceNamespace}.unmapped`]: unmapped } : {};
 }
+const NO_OWN_FIELDS: OwnGraphFields = { graph: [], loop: [], node: [], edge: [] };
+/** Words that go to the runner as they are written. The runner's own parser checks them, so there is one meaning and one refusal. */
+function carried(source: Record<string, unknown> | undefined, words: readonly string[]): Record<string, unknown> {
+  return Object.fromEntries(words.filter(word => source?.[word] !== undefined).map(word => [word, source![word]]));
+}
+
 function combineExt(path: string, errors: GraphV2Issue[], ...maps: (GraphExtensionMap | undefined)[]): GraphExtensionMap | undefined {
   const result: Record<string, unknown> = {};
   for (const map of maps) for (const [key, value] of Object.entries(map ?? {})) {
@@ -350,7 +365,7 @@ function lowerStaticMaps(template: GraphTemplateSpec, specs: readonly StaticMapS
 
 export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}): LowerGraphV2Result {
   const label = options.label ?? '<graph-v2>';
-  const resolveUnit = lowerUnitResolver();
+  const resolveUnit: LowerUnitResolver = options.withoutUnits ? () => { throw new UnitNotFoundError('units are not read here'); } : lowerUnitResolver();
   const errors: GraphV2Issue[] = [];
   const warnings: GraphV2Issue[] = [];
   const vocabSnapshot = options.vocabSnapshot;
@@ -362,6 +377,42 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   catch (error) { return { errors: [{ path: label, message: `YAML 파싱 실패: ${error instanceof Error ? error.message : String(error)}` }], warnings }; }
   const doc = record(raw);
   if (!doc) return { errors: [{ path: label, message: 'graph v2 최상위가 맵이 아니다' }], warnings };
+  // Only a graph of our own may write these words; anywhere else they stay unknown words.
+  const ours = options.trustedRecipes === true;
+  const forRunner = ours ? loadGraphV2Schema().runnerFields : { ...NO_OWN_FIELDS, graph: ['unit'] }, forReaders = ours ? loadGraphV2Schema().readerFields : NO_OWN_FIELDS;
+  const own = { graph: [...forRunner.graph, ...forReaders.graph], loop: [...forRunner.loop, ...forReaders.loop],
+    node: [...forRunner.node, ...forReaders.node], edge: [...forRunner.edge, ...forReaders.edge] };
+  if (options.sourceNamespace === undefined) {
+    const schema = loadGraphV2Schema();
+    const notCarried = new Set(['when', 'fallback', 'branches', 'emits', 'skip_when', 'decision', 'goal', 'failure', 'owner']);
+    const distance = (a: string, b: string): number => {
+      let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+      for (let i = 0; i < a.length; i++) {
+        const next = [i + 1];
+        for (let j = 0; j < b.length; j++) next.push(Math.min(next[j]! + 1, row[j + 1]! + 1, row[j]! + (a[i] === b[j] ? 0 : 1)));
+        row = next;
+      }
+      return row[b.length]!;
+    };
+    const check = (value: unknown, path: string, known: readonly string[]) => {
+      for (const key of Object.keys(record(value) ?? {})) {
+        if (known.includes(key)) continue;
+        const issuePath = `${path}/${key}`;
+        if (notCarried.has(key)) {
+          (options.warnUnknownWords ? warnings : errors).push({ path: issuePath, message: options.warnUnknownWords ? `word ignored '${key}'; not carried yet` : `${key}: not carried yet` });
+          continue;
+        }
+        const nearest = [...known].sort((a, b) => distance(key, a) - distance(key, b) || a.localeCompare(b))[0];
+        const issue = { path: issuePath, message: `${options.warnUnknownWords ? 'word ignored' : 'unknown word'} '${key}'; nearest known word: '${nearest}'` };
+        (options.warnUnknownWords ? warnings : errors).push(issue);
+      }
+    };
+    check(doc, label, [...schema.topLevelFields.required, ...schema.topLevelFields.optional, ...own.graph]);
+    check(doc.graph, `${label}/graph`, [...schema.graphFields.required, ...schema.graphFields.optional]);
+    check(doc.loop, `${label}/loop`, [...schema.loopFields, ...own.loop]);
+    if (Array.isArray(doc.nodes)) doc.nodes.forEach((node, i) => check(node, `${label}/nodes/${i}`, [...schema.nodeFields.required, ...schema.nodeFields.optional, ...own.node]));
+    if (Array.isArray(doc.edges)) doc.edges.forEach((edge, i) => check(edge, `${label}/edges/${i}`, [...schema.edgeFields.required, ...schema.edgeFields.optional, ...own.edge]));
+  }
   if (doc.apiVersion !== 'elanous.dev/graph/v2') errors.push({ path: `${label}/apiVersion`, message: 'apiVersion 은 elanous.dev/graph/v2 여야 한다' });
   const head = record(doc.graph);
   if (!head || typeof head.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(head.id))
@@ -377,12 +428,13 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     namespaceUnmappedExtensions(head, sourceNamespace, ['id', 'version', 'layer', 'purpose', 'ext'])), `${label}/graph/ext`, errors);
   const docBundleExt = parseExt(doc.ext, `${label}/ext`, errors);
   const bundleExt = parseExt(combineExt(`${label}/bundle/ext`, errors, parseExt(options.bundleExt, `${label}/bundle/ext`, errors), docBundleExt,
-    namespaceUnmappedExtensions(doc, sourceNamespace, ['apiVersion', 'graph', 'cap', 'loop', 'entry', 'nodes', 'edges', 'terminal', 'policy', 'allow', 'forbid', 'observe', 'packs', 'sims', 'supervisors', 'ext'])), `${label}/bundle/ext`, errors);
+    namespaceUnmappedExtensions(doc, sourceNamespace, ['apiVersion', 'graph', 'cap', 'loop', 'entry', 'nodes', 'edges', 'terminal', 'policy', 'allow', 'forbid', 'observe', 'packs', 'sims', 'supervisors', 'ext', ...own.graph])), `${label}/bundle/ext`, errors);
   const loopRaw = record(doc.loop);
   if (doc.loop !== undefined && !loopRaw) errors.push({ path: `${label}/loop`, message: 'loop 는 맵이어야 한다' });
   for (const key of ['root', 'parent', 'stage']) if (loopRaw?.[key] !== undefined && typeof loopRaw[key] !== 'string')
     errors.push({ path: `${label}/loop/${key}`, message: `${key} 는 문자열이어야 한다` });
-  for (const key of ['scope', 'authority', 'budget', 'trigger', 'relations']) if (loopRaw?.[key] !== undefined && !record(loopRaw[key]))
+  const loopScopeForReaders = typeof loopRaw?.scope === 'string' && ours;
+  for (const key of ['scope', 'authority', 'budget', 'trigger', 'relations']) if (loopRaw?.[key] !== undefined && !record(loopRaw[key]) && !(key === 'scope' && loopScopeForReaders))
     errors.push({ path: `${label}/loop/${key}`, message: `${key} 는 맵이어야 한다` });
   const loopBudget = record(loopRaw?.budget);
   if (loopBudget && Object.keys(loopBudget).some(key => !['runs_per_day', 'llm_calls', 'wall'].includes(key)))
@@ -403,7 +455,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   if (loopAuthority && Object.keys(loopAuthority).length > 0)
     errors.push({ path: `${label}/loop/authority`, message: 'loop authority cap·hitl 은 실행 경계에서 강제되지 않아 안전 거부한다' });
   const loopExt = parseExt(combineExt(`${label}/loop/ext`, errors, parseExt(loopRaw?.ext, `${label}/loop/ext`, errors),
-    namespaceUnmappedExtensions(loopRaw, sourceNamespace, ['root', 'parent', 'stage', 'trigger', 'relations', 'scope', 'authority', 'budget', 'stop_when', 'ext'])), `${label}/loop/ext`, errors);
+    namespaceUnmappedExtensions(loopRaw, sourceNamespace, ['root', 'parent', 'stage', 'trigger', 'relations', 'scope', 'authority', 'budget', 'stop_when', 'ext', ...own.loop])), `${label}/loop/ext`, errors);
   if (doc.cap !== undefined && !['L0', 'L1', 'L2', 'L3'].includes(String(doc.cap)))
     errors.push({ path: `${label}/cap`, message: 'cap 은 L0·L1·L2·L3 중 하나여야 한다' });
   // GRAPH-CAP-ENFORCE — 상한은 더 이상 안전거부하지 않는다: 선언은 그대로 v2 판에 실리고
@@ -436,7 +488,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       errors.push({ path: `${path}/id`, message: 'node.id 는 유효한 id 여야 한다' }); continue;
     }
     const ext = parseExt(combineExt(`${path}/ext`, errors, parseExt(node.ext, `${path}/ext`, errors),
-      namespaceUnmappedExtensions(node, sourceNamespace, ['id', 'type', 'call', 'call_entry', 'cap', 'requires', 'skill', 'uses', 'with', 'memory', 'packs', 'map', 'post', 'contract', 'budget', 'max_visits', 'hitl', 'secrets', 'connectors', 'browser', 'computer', 'ext',
+      namespaceUnmappedExtensions(node, sourceNamespace, ['id', 'type', 'recipe', 'call', 'call_entry', 'cap', 'requires', 'skill', 'uses', 'with', 'memory', 'packs', 'map', 'post', 'contract', 'budget', 'max_visits', 'hitl', 'secrets', 'connectors', 'browser', 'computer', 'ext', ...own.node,
         ...(node.type === 'verify' && node.gate === 'same-head' ? ['gate'] : []),
         ...(record(node.input)?.memoryScope === undefined ? [] : ['input'])])), `${path}/ext`, errors);
     nodeExtById.set(node.id, ext);
@@ -466,7 +518,8 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
             (map.max_parallel as number) < 2 || (map.max_parallel as number) > 32 ||
             (map.partial !== undefined && map.partial !== 'accept-with-gaps')))))
       errors.push({ path: path + '/map', message: 'P0 map 은 이전 노드 result.items·as·정적 2..32 또는 동적 child_runs max_parallel·선택적 accept-with-gaps 및 두 항 where 만 지원한다' });
-    if (node.call !== undefined && typeof node.call !== 'string') errors.push({ path: `${path}/call`, message: 'call 은 문자열이어야 한다' });
+    const shapedCall = ours ? record(node.call) : undefined;
+    if (node.call !== undefined && typeof node.call !== 'string' && typeof shapedCall?.unit !== 'string') errors.push({ path: `${path}/call`, message: 'call 은 문자열이어야 한다' });
     if (node.call_entry !== undefined && (typeof node.call_entry !== 'string' || !node.call_entry.trim()))
       errors.push({ path: `${path}/call_entry`, message: 'call_entry 는 비어 있지 않은 노드 id 여야 한다' });
     if (node.skill !== undefined && (typeof node.skill !== 'string' || !node.skill.trim())) errors.push({ path: `${path}/skill`, message: 'skill 은 비어 있지 않은 문자열이어야 한다' });
@@ -498,7 +551,27 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       if (!parsed.port) errors.push({ path: `${path}/browser`, message: parsed.error ?? 'browser 포트가 올바르지 않다' });
       else browserPort = parsed.port;
     }
+    const executeAction = node.type === 'execute' && (node.action === 'order' || node.action === 'land');
+    if (options.sourceNamespace === undefined) {
+      // On the node itself these words worked for nobody. Only our own graphs may use them there; a graph saved earlier must not begin
+      // to order or land after an update, so there they stay
+      // ignored, and the warning says where they work. `with.action` and `with.auto` work for everyone, as before.
+      const carried = executeAction && options.trustedRecipes === true;
+      const asBefore = options.warnUnknownWords || (executeAction && !carried);
+      const say = (word: string, why: string) => { (asBefore ? warnings : errors).push({ path: `${path}/${word}`,
+        message: asBefore ? `word ignored '${word}'; write it in with.${word}` : why }); };
+      if (node.action !== undefined && (!carried || withPayload?.action !== undefined))
+        say('action', 'action: not carried yet on the node; write it in with.action');
+      if (node.auto !== undefined && (!carried || typeof node.auto !== 'boolean' || withPayload?.auto !== undefined))
+        say('auto', 'auto: not carried yet on the node; write it in with.auto');
+    }
     const inputDeclaration = record(node.input);
+    if (node.input !== undefined && inputDeclaration?.memoryScope === undefined && options.sourceNamespace === undefined) {
+      const issue = { path: `${path}/input`, message: options.warnUnknownWords
+        ? 'word ignored: input is not carried yet; use with for node inputs'
+        : 'input: not carried yet; use with for node inputs' };
+      (options.warnUnknownWords ? warnings : errors).push(issue);
+    }
     if (inputDeclaration?.memoryScope !== undefined && (Object.keys(inputDeclaration).some(key => key !== 'memoryScope') ||
       !['instance', 'template', 'global'].includes(String(inputDeclaration?.memoryScope))))
       errors.push({ path: `${path}/input`, message: 'input 은 memoryScope: instance|template|global 만 허용한다' });
@@ -566,14 +639,16 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     if (type === 'hitl') {
       const options = Array.isArray(hitlDeclaration?.options) ? hitlDeclaration.options.map(record) : [];
       const defaults = options.filter(option => option?.default === true).length;
-      if (options.length !== 2 || defaults !== 1)
+      // Our own graphs say every choice the runner has; its parser checks them. A gate `approval:` brings its own two.
+      if (ours) { /* checked by the runner's parser */ }
+      else if (options.length !== 2 || defaults !== 1)
         errors.push({ path: `${path}/hitl/options`, message: '현재 러너 HITL 은 선택지 2개와 정확히 하나의 default:true 가 필요하다' });
       else if (options.find(option => option?.default === true)?.key !== 'N'
         || options.some(option => option?.key === 'y' && option.default === true)
         || !options.some(option => option?.key === 'y' && option.default !== true))
         errors.push({ path: `${path}/hitl/options`, message: '현재 HITL 계약은 y 승인과 기본 N 거절만 지원한다' });
     }
-    const call = typeof node.call === 'string' ? node.call : undefined;
+    const call = typeof node.call === 'string' ? node.call : typeof shapedCall?.unit === 'string' ? shapedCall.unit : undefined;
     const dynVerb = type !== undefined ? vocabSnapshot?.verbs[type] : undefined;
     const dynCap = type !== undefined ? vocabSnapshot?.capabilities[type] : undefined;
     const isVerb = type !== undefined && (BUILTIN_VERBS.has(type) || Boolean(dynVerb));
@@ -648,11 +723,20 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       if (parsed.error) errors.push({ path: `${path}/computer`, message: parsed.error });
       else if (parsed.port) podPort = parsed.port;
     }
+    if (node.recipe !== undefined) {
+      if (typeof node.recipe !== 'string') errors.push({ path: `${path}/recipe`, message: 'recipe must be a string' });
+      else if (!/^(handler|cmd|approval):\S+$/.test(node.recipe) && !(ours && /^\S+$/.test(node.recipe))) errors.push({ path: `${path}/recipe`, message: 'recipe must name a handler or declared command' });
+      else if (!ours) errors.push({ path: `${path}/recipe`, message: 'handler, command and approval recipes are only allowed in verified shipped graphs' });
+      else if (loweredCall) errors.push({ path: `${path}/recipe`, message: 'recipe cannot be combined with a unit call' });
+      else recipe = node.recipe;
+    }
     const v1Input: Record<string, unknown> = {
-      ...(node.type === 'verify' && node.gate === 'same-head' ? { gate: node.gate } : {}), ...(withPayload ?? {}),
+      ...(node.type === 'verify' && node.gate === 'same-head' ? { gate: node.gate } : {}),
+      ...(executeAction && options.sourceNamespace === undefined && options.trustedRecipes ? { action: node.action, ...(node.auto === undefined ? {} : { auto: node.auto }) } : {}),
+      ...(withPayload ?? {}),
       ...(browserPort ? { browser: { ...browserPort } } : {}),
       ...(podPort ? { computer: { ...podPort } } : {}),
-      ...(type ? { type } : {}), ...(typeof node.skill === 'string' ? { skill: node.skill } : {}),
+      ...(type && !(ours && (kind === type || node.recipe !== undefined)) ? { type } : {}), ...(typeof node.skill === 'string' ? { skill: node.skill } : {}),
       ...(uses ? { uses } : {}), ...(packs ? { packs } : {}),
       ...(inputDeclaration?.memoryScope ? { memoryScope: inputDeclaration.memoryScope } : {}),
       ...(map ? { map: { over: map.over, as: map.as, ...(map.max_parallel === undefined ? {} : { max_parallel: map.max_parallel }), ...(map.partial === undefined ? {} : { partial: map.partial }), ...(map.child_runs === undefined ? {} : { child_runs: map.child_runs }), ...(map.fail_fast === undefined ? {} : { fail_fast: map.fail_fast }), ...(mapWhere ? { where: mapWhere } : {}) } } : {}),
@@ -663,7 +747,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     };
     const maxVisits = Number.isSafeInteger(node.max_visits) && (node.max_visits as number) >= 1 ? node.max_visits as number : 1;
     const callStepLimit = loweredCall ? (nodeBudget?.inner_steps as number | undefined) ?? inferredUnitStepLimit(loweredCall, resolveUnit) : undefined;
-    if (loweredCall && callStepLimit === undefined) errors.push({ path: `${path}/budget/inner_steps`, message: '해결할 수 없는 unit call 은 v2 budget.inner_steps 를 명시해야 한다' });
+    if (loweredCall && callStepLimit === undefined && !options.withoutUnits) errors.push({ path: `${path}/budget/inner_steps`, message: '해결할 수 없는 unit call 은 v2 budget.inner_steps 를 명시해야 한다' });
     const contract = record(node.contract);
     if (node.contract !== undefined && !contract) errors.push({ path: `${path}/contract`, message: 'contract 는 맵이어야 한다' });
     v1Nodes.push({ node_id: node.id, kind, recipe, max_visits: maxVisits, ...(requires ? { requires } : {}),
@@ -672,7 +756,9 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       ...(typeof node.call_entry === 'string' ? { call_entry: node.call_entry } : {}),
       ...(node.hitl === undefined ? {} : { hitl: node.hitl }),
       ...(connectorSecrets ? { secrets: connectorSecrets } : node.secrets === undefined ? {} : { secrets: node.secrets }),
-      ...(loweredCall ? { call: loweredCall, budget: { inner_steps: callStepLimit ?? 1 },
+      ...(ours && contract && !loweredCall && !isCapability ? { contract } : {}),
+      ...carried(node, forRunner.node),
+      ...(loweredCall ? { call: shapedCall ?? loweredCall, budget: { inner_steps: callStepLimit ?? 1 },
         contract: contract ?? {
           inputs: dynVerb ? [...dynVerb.contract.inputs] : ['ask', 'context', 'prior'],
           tools: dynVerb?.contract.tools ?? 'read-only',
@@ -683,7 +769,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
         tools: dynCap?.contract.tools ?? 'read-only',
         outputs: dynCap?.contract.outputs ? [...dynCap.contract.outputs] : ['result', 'evidence'],
       } } : {}),
-      input: v1Input });
+      ...(ours && !Object.keys(v1Input).length ? {} : { input: v1Input }) });
     seenNodeIds.add(node.id);
   }
   const nodeIds = new Set(v1Nodes.map(node => node.node_id as string));
@@ -706,11 +792,14 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     const path = `${label}/edges/${index}`; const edge = record(value);
     if (!edge || typeof edge.from !== 'string') { errors.push({ path, message: 'edge.from 이 필요하다' }); continue; }
     const ext = parseExt(combineExt(`${path}/ext`, errors, parseExt(edge.ext, `${path}/ext`, errors),
-      namespaceUnmappedExtensions(edge, sourceNamespace, ['from', 'to', 'on', 'map', 'ext'])), `${path}/ext`, errors);
+      namespaceUnmappedExtensions(edge, sourceNamespace, ['from', 'to', 'on', 'map', 'ext', ...own.edge])), `${path}/ext`, errors);
     edgeExtByIndex.push(ext);
-    if (typeof edge.to === 'string') v1Edges.push({ from: edge.from, to: edge.to });
+    const words = carried(edge, forRunner.edge);
+    if (typeof edge.to === 'string') v1Edges.push({ from: edge.from, to: edge.to, ...words });
     else {
-      const map = stringMap(edge.map);
+      // The runner also derives parallel branches from node needs when no map is declared.
+      // Pass the declaration through so its parser can validate the derived join.
+      const map = stringMap(edge.map) ?? (ours && edge.map === undefined ? {} : undefined);
       if (!map) errors.push({ path: `${path}/map`, message: 'edge.map 은 문자열 목적지 맵이어야 한다' });
       else {
         const on = typeof edge.on === 'string' ? edge.on : 'outcome';
@@ -729,7 +818,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
             });
           }
         }
-        v1Edges.push({ from: edge.from, on, map });
+        v1Edges.push({ from: edge.from, on, ...(edge.map === undefined ? {} : { map }), ...words });
       }
     }
   }
@@ -749,7 +838,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   if (errors.length) return { errors, warnings, ...(bundleExt ? { bundleExt } : {}) };
   for (const [index, value] of (nodesRaw ?? []).entries()) {
     const sourceNode = record(value);
-    if (sourceNode?.type !== 'hitl' || !record(sourceNode.hitl)) continue;
+    if (ours || sourceNode?.type !== 'hitl' || !record(sourceNode.hitl)) continue;
     const rawOptions = (sourceNode.hitl as Record<string, unknown>).options;
     const exits = (Array.isArray(rawOptions) ? rawOptions.map(option => record(option)?.exit).filter((exit): exit is string => typeof exit === 'string') : []).sort();
     const nodeId = typeof sourceNode.id === 'string' ? sourceNode.id : '';
@@ -766,16 +855,22 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     ...(typeof loopRaw?.stage === 'string' ? { stage: loopRaw.stage } : {}),
     ...(loopRaw?.trigger ? { trigger: loopRaw.trigger } : {}),
     ...(loopRaw?.relations ? { relations: loopRaw.relations } : {}),
+    ...carried(loopRaw, forRunner.loop),
   };
-  const legacySource = stringifyYaml({ graph_id: head!.id, version, entry_node: entry, terminal_nodes: terminal,
+  const legacy: Record<string, unknown> = { graph_id: head!.id, version, entry_node: entry, terminal_nodes: terminal,
     ...(maxParallel.length ? { max_parallel_nodes: Math.max(...maxParallel) } : {}),
     ...(Object.keys(legacyLoop).length ? { loop: legacyLoop } : {}),
-    ...(doc.supervisors === undefined ? {} : { supervisors: doc.supervisors }), nodes: v1Nodes, edges: v1Edges });
+    ...(doc.supervisors === undefined ? {} : { supervisors: doc.supervisors }), ...carried(doc, forRunner.graph), nodes: v1Nodes, edges: v1Edges };
+  const legacySource = stringifyYaml(legacy);
+  const oldLoop = { ...legacyLoop, ...carried(loopRaw, [...forReaders.loop, 'scope', 'authority', 'budget', 'stop_when']) };
+  const oldForm = { ...legacy, ...carried(doc, forReaders.graph), ...(Object.keys(oldLoop).length ? { loop: oldLoop } : {}),
+    nodes: v1Nodes.map((node, index) => ({ ...node, ...carried(record(nodesRaw?.[index]), [...forReaders.node, 'cap']) })),
+    edges: v1Edges.map((edge, index) => ({ ...edge, ...carried(record((doc.edges as unknown[])[index]), forReaders.edge) })) };
   const parsed = parseGraphTemplateYaml(legacySource, label);
   errors.push(...parsed.errors); warnings.push(...parsed.warnings);
   if (!parsed.template || errors.length) return { errors, warnings, ...(bundleExt ? { bundleExt } : {}) };
   const base = parsed.template;
-  for (const node of base.nodes.filter(candidate => candidate.kind === 'subgraph' && candidate.call)) {
+  if (!options.withoutUnits) for (const node of base.nodes.filter(candidate => candidate.kind === 'subgraph' && candidate.call)) {
     try {
       const unit = resolveUnit(node.call!);
       const edge = base.edges.find(candidate => candidate.from === node.nodeId && candidate.on === 'outcome');
@@ -832,6 +927,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     ...(loopExt ? { loop: loopExt } : {}), ...(policyExt ? { policy: policyExt } : {}),
   } };
   return {
+    oldForm,
     template,
     errors,
     warnings,

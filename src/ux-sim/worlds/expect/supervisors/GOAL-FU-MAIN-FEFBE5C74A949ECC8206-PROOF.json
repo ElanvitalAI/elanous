@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-FEFBE5C74A949ECC8206-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-FEFBE5C74A949ECC8206",
+      "reason": "The focused recovery tests pass, a failed capsule is placed again, and the conductor harvests a simulated open PR."
+    }
+  }
+}

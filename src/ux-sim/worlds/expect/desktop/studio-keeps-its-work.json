@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-KEEPS-ITS-WORK": {
+      "expect": "green",
+      "reason": "Design work remains in the person's project and unreadable board files are named and preserved.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

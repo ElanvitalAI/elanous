@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GIT-ASKS-WITHOUT-FETCHING": {
+      "expect": "green",
+      "greenSince": "GIT-ASKS-WITHOUT-FETCHING",
+      "reason": "Clean checkout probes locally before fetching a missing commit."
+    }
+  }
+}

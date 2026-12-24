@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-CHAT-EDITS-BOOTH": {
+      "expect": "green",
+      "reason": "Commands, window controls and concept edits share atomic booth history.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -4,7 +4,10 @@
     "ops/BROWSER-BUILTIN-EXT-WORKER": {
       "expect": "green",
       "greenSince": "2026-12-22",
-      "reason": "Built-in extension service worker guards optional chrome.debugger, sidePanel, windows, and action APIs so startup succeeds on macOS and Windows apps."
+      "reason": "Built-in extension service worker guards optional chrome.debugger, sidePanel, windows, and action APIs so startup succeeds on macOS and Windows apps.",
+      "productFiles": [
+        "apps/browser-extension/service-worker.js"
+      ]
     }
   }
 }

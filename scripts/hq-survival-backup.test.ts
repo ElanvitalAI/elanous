@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createHqConfigVaultFixture, missingVaultTools, vaultTestSkipReason } from './hq-config-vault.test-fixture.js';
@@ -28,6 +28,55 @@ afterEach(() => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('t2 removes only stale work copies after locking', () => {
+  const root = scratch('backup-stale-');
+  const work = join(root, 'work');
+  const src = join(root, 'source');
+  const graph = join(root, 'graph.json');
+  const outside = join(root, 'outside');
+  for (const path of [src, outside, join(work, 't1-old'), join(work, 't1-young'), join(work, 'unrelated')]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(outside, 'keep'), 'safe');
+  symlinkSync(outside, join(work, 't2-link'));
+  const old = new Date(Date.now() - 7 * 3600_000);
+  utimesSync(join(work, 't1-old'), old, old);
+  utimesSync(join(work, 'unrelated'), old, old);
+  writeFileSync(graph, JSON.stringify([{ host: 'fixture', path: 'data', tags: ['backup', 't2', 'path'] }]));
+  writeFileSync(join(src, 'data'), 'fixture');
+  // 출처: #51573 fixture uses 60 seconds for seven real backups; this single-run test uses a 30-second timeout budget.
+  const result = spawnSync('bash', [SCRIPT, 't2'], { encoding: 'utf8', timeout: 30000, env: { ...process.env, HOME: root, HQ_BACKUP_SRC: src, HQ_BACKUP_HQ: join(root, 'hq'), HQ_BACKUP_GRAPH_FILE: graph, HQ_BACKUP_LOCAL_MODE: '1', HQ_BACKUP_WORK: work, HQ_BACKUP_STANDBY_ROOT: join(root, 'standby') } });
+  expect(existsSync(join(work, 't1-old')), result.stderr).toBe(false);
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(join(work, 'LEDGER.tsv'), 'utf8')).toContain('removed=1');
+  expect(existsSync(join(work, 't1-young'))).toBe(true);
+  expect(existsSync(join(work, 'unrelated'))).toBe(true);
+  expect(existsSync(join(work, 't2-link'))).toBe(true);
+  expect(readFileSync(join(outside, 'keep'), 'utf8')).toBe('safe');
+});
+
+test('interrupted t2 removes its own work copy and releases its lock', async () => {
+  const root = scratch('backup-interrupted-');
+  const src = join(root, 'source'), work = join(root, 'work'), bin = join(root, 'bin');
+  mkdirSync(src); mkdirSync(bin);
+  const graph = join(root, 'graph.json'), marker = join(root, 'started');
+  writeFileSync(join(src, 'data'), 'fixture');
+  writeFileSync(graph, JSON.stringify([{ host: 'fixture', path: 'data', tags: ['backup', 't2', 'path'] }]));
+  writeFileSync(join(bin, 'rsync'), '#!/bin/sh\ntouch "$HOME/started"\nsleep 2\nexit 0\n');
+  chmodSync(join(bin, 'rsync'), 0o755);
+  const child = spawn('bash', [SCRIPT, 't2'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: root, HQ_BACKUP_TAG: 'interrupted', HQ_BACKUP_SRC: src, HQ_BACKUP_HQ: join(root, 'hq'), HQ_BACKUP_GRAPH_FILE: graph, HQ_BACKUP_LOCAL_MODE: '1', HQ_BACKUP_WORK: work, HQ_BACKUP_STANDBY_ROOT: join(root, 'standby') }, stdio: 'ignore' });
+  const ended = new Promise<number | null>(resolve => child.on('close', resolve));
+  try {
+    for (let i = 0; i < 100 && !existsSync(marker) && child.exitCode === null; i++) await Bun.sleep(50);
+    expect(existsSync(marker)).toBe(true);
+    expect(existsSync(join(work, 't2-interrupted'))).toBe(true);
+    child.kill('SIGTERM');
+    const code = await Promise.race([ended, Bun.sleep(10000).then(() => null)]);
+    expect(code).not.toBe(0);
+    expect(code).not.toBe(null);
+    expect(existsSync(join(work, 't2-interrupted'))).toBe(false);
+    expect(existsSync(join(work, 'state/copy-t2.lock'))).toBe(false);
+  } finally { if (child.exitCode === null) child.kill('SIGKILL'); }
+}, 15000);
 
 test('t1 reports a skipped vault bundle when age is missing and mirrors redacted config', () => {
   const root = scratch('mirror-no-age-');

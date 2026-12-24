@@ -1,0 +1,4 @@
+schema: 1
+world: browser
+scenarios:
+  - { id: COREFIX-50357, module: src/ux-sim/sim-world/browser/COREFIX-50357.ts }

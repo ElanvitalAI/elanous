@@ -11,7 +11,7 @@ import { parseGraphTemplateYaml } from '../../../self-implement/graph-yaml.js';
 // Process lifecycle edges (setsid, double-fork, sync-busy, reaper, windows, inherited-fd): n/a;
 // all scenes execute in-process graph handlers inside ctx.universeRoot with synthetic events.
 type TrialFactory = NonNullable<Parameters<typeof runArgSupervisorTick>[0]['variantAb']>['createTrialHandlers'];
-function setupWorld(root: string, seed: number, mode?: 'conditional' | 'adaptive') {
+export function setupWorld(root: string, seed: number, mode?: 'conditional' | 'adaptive') {
   const loop = join(root, 'loop'), release = resolve(import.meta.dir, '../../../../graphs/release');
   mkdirSync(loop, { recursive: true });
   for (const name of ['supervisor.yaml', 'recipes.yaml']) copyFileSync(join(release, 'rla', name), join(loop, name));

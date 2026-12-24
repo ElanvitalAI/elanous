@@ -16,7 +16,17 @@ import { realChildHarnessHost, type ChildHarnessHost } from '../../../worker/fle
 import { bodyStopped, hearHere, loadSpotCheckpointPolicy, parseCheckpointMessage, readNoticeFile, spotCheckpointPolicyPath } from '../../../worker/spot-checkpoint.js';
 import type { SimWorldScenario } from '../types.js';
 
-export async function capsuleCheckpointScene(root: string, kind: 'reclaimed' | 'finished' | 'last-file' | 'aws-address' | 'no-copy' | 'tool-lives' | 'noted') {
+/** The simulated host has only the processes its fixture started; the underlying process probe is real.
+ *  A missing PID or an unreadable process is unknown and never establishes quiescence. */
+export function simulatedProcessesQuiet(processes: readonly { readonly pid?: number }[], probe: (pid: number) => void = pid => { process.kill(pid, 0); }): boolean {
+  return processes.every(child => {
+    if (!child.pid || child.pid < 1) return false;
+    try { probe(child.pid); return false; }
+    catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+  });
+}
+
+export async function capsuleCheckpointScene(root: string, kind: 'reclaimed' | 'finished' | 'last-file' | 'aws-address' | 'no-copy' | 'tool-lives' | 'noted', options: { liveTool?: boolean; quietProbe?: ChildHarnessHost['workspaceQuiet']; realProbe?: boolean } = {}) {
   const previous = getTestStateRoot(); setTestStateRoot(join(root, 'state'));
   const git: ChildHarnessHost['git'] = (cwd, args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid',
     '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -37,7 +47,7 @@ export async function capsuleCheckpointScene(root: string, kind: 'reclaimed' | '
     const driver = createSubagentCapsuleFleetDriver(new AgentRegistry(), body => {
       folder = body.cwd; writeFileSync(join(folder, 'part'), 'base\nhalf done\n'); bodies++;
       // the server's own watch says it, as in the live drill
-      if (kind === 'tool-lives') tool = spawn('sleep', ['60'], { cwd: folder, detached: true, stdio: 'ignore' }); // it does not end with its body
+      if (kind === 'tool-lives' || options.liveTool) tool = spawn('sleep', ['60'], { cwd: folder, detached: true, stdio: 'ignore' }); // it does not end with its body
       const notice = () => { execFileSync('bash', [join(import.meta.dir, '../../../../scripts/res/spot-notice-watch.sh'), 'host-a', 'gcp', '--simulate'], { env: { ...process.env, HOME: root } }); };
       if (leaves && !aws && kind !== 'noted') notice();
       let round = 0;
@@ -60,7 +70,8 @@ export async function capsuleCheckpointScene(root: string, kind: 'reclaimed' | '
           yield* testFakeLlmProvider.streamChat!(...args);
           yield { type: 'text', delta: ' https://example.invalid/repo/pull/1' };
         } } };
-    }, { ...realChildHarnessHost, git, prExists: () => true }, { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, salvagePushPolicy: null,
+    // The OS process view is the simulated server's device, not the host that happens to run the simulation.
+    }, { ...realChildHarnessHost, git, prExists: () => true, ...(options.realProbe ? {} : { workspaceQuiet: options.quietProbe ?? (async () => simulatedProcessesQuiet(tool ? [tool] : [])) }) }, { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, salvagePushPolicy: null,
       spotCheckpointPolicy: policy }, { read: () => undefined });
     const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'checkpoint', repo }), universe: 'sim',
       stateRoot: join(root, 'state'), configDir: join(root, 'config'), prodRoot: join(root, 'prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());
@@ -74,11 +85,11 @@ export async function capsuleCheckpointScene(root: string, kind: 'reclaimed' | '
     if (!checkpoint) return { ok: false, state: envelope.state, checkpoint, summary: envelope.summary };
     // SPOT-RECLAIM-SIGNAL-MOVES-WORK-NOW: the last copy says that the body stopped, and nothing started after the notice.
     const said = parseCheckpointMessage(git(repo, ['log', '-1', '--format=%B', ref])).reason ?? '', notStarted = result.envelopes[1]?.summary ?? '';
-    if (leaves && (bodyStopped(said) !== (kind !== 'tool-lives') || bodies !== 1 || (kind !== 'noted' && !notStarted.includes('did not start')))) return { ok: false, said, bodies, notStarted, summary: envelope.summary };
+    if (leaves && (bodyStopped(said) !== (kind !== 'tool-lives' && !options.liveTool) || bodies !== 1 || (kind !== 'noted' && !notStarted.includes('did not start')))) return { ok: false, said, bodies, notStarted, summary: envelope.summary };
     // Host B receives only the checkpoint commit, never the folder.
     git(next, ['fetch', '-q', repo, `${ref}:refs/elanous-resume/member`]); git(next, ['merge', '-q', '--ff-only', 'refs/elanous-resume/member']);
     return { ok: envelope.state !== 'done' && readFileSync(join(next, 'part'), 'utf8') === 'base\nhalf done\n' && existsSync(join(next, 'part.test')) === (kind === 'last-file') && readFileSync(join(repo, 'part'), 'utf8') === 'base\n',
-      repo, base: git(repo, ['rev-parse', 'main']).trim(), head: checkpoint, merged: git(next, ['rev-list', '--count', 'main']).trim(), state: envelope.state, checkpoint, folderKept: existsSync(folder), summary: envelope.summary };
+      repo, base: git(repo, ['rev-parse', 'main']).trim(), head: checkpoint, merged: git(next, ['rev-list', '--count', 'main']).trim(), state: envelope.state, checkpoint, said, folderKept: existsSync(folder), summary: envelope.summary };
   } finally { tool?.kill('SIGKILL'); hearHere(null); void aws?.stop(true); store.close(); setTestStateRoot(previous ?? null); }
 }
 export const simWorldScenarios: readonly SimWorldScenario[] = (['reclaimed', 'finished', 'last-file', 'aws-address', 'no-copy', 'tool-lives'] as const).map(kind => ({
@@ -86,6 +97,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = (['reclaimed', 'fi
   title: `Code capsule checkpoint: ${kind}`,
   async run(ctx) {
     const r = await capsuleCheckpointScene(join(ctx.universeRoot, kind), kind); ctx.recorder.event('capsule-checkpoint', r);
-    return r.ok ? { ok: true as const } : { ok: false as const, reason: 'checkpoint mismatch', diff: JSON.stringify(r) };
+    if (!r.ok) return { ok: false as const, reason: 'checkpoint mismatch', diff: JSON.stringify(r) };
+    if (kind === 'reclaimed' || kind === 'aws-address') {
+      const { afterConfirmedLoss, confirmedLossPassed } = await import('./capsule-confirmed-loss.js');
+      const { ownBrain } = await import('./GOAL-ENDLESS-BODY-STOPS-PROOF.js');
+      const resumed = await ownBrain(() => afterConfirmedLoss(join(ctx.universeRoot, `confirmed-${kind}`), kind));
+      ctx.recorder.event('checkpoint-confirmed-loss', resumed);
+      if (!confirmedLossPassed(resumed)) return { ok: false as const, reason: 'reclaimed capsule did not safely continue', diff: JSON.stringify(resumed) };
+    }
+    return { ok: true as const };
   },
 }));

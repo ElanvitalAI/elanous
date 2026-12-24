@@ -60,6 +60,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       register([host, name]);
       rejected.push(await railLedgerRun([], deps, { worldHosts: true, railDir, pin: 'e'.repeat(40) }));
     }
+    // 12-24: minih was reserved because 52 GB free is under its 60 GB line, and that also kept two builds from it. Each held row is as the ledger had it.
+    const window = { phase: 'maintenance', by: 'homeostasis', note: 'homeostasis:disk-pressure 52 GB free' };
+    const held: Record<string, object> = {
+      'held-disk': { diskFreeMb: 52 * 1024, healthNote: 'maintenance window', maintenance: window },
+      'held-trees': { diskFreeMb: 30 * 1024, healthNote: 'disk pressure', diskHold: { since: at.toISOString(), freeMb: 30 * 1024, why: 'disk pressure' } },
+      'held-full': { diskFreeMb: 9 * 1024, maintenance: window },
+      'held-unread': { maintenance: window },
+      'held-load': { diskFreeMb: 90 * 1024, maintenance: { ...window, note: 'homeostasis:load 90' } },
+      'held-by-hand': { diskFreeMb: 90 * 1024, maintenance: { phase: 'maintenance', by: 'OP', note: 'homeostasis:disk is not why' } },
+      'held-policy-ok': { diskFreeMb: 52 * 1024, maintenance: window },
+      'held-policy-out': { diskFreeMb: 52 * 1024, maintenance: window },
+      'held-then-down': { diskFreeMb: 52 * 1024, maintenance: window, registryHealth: 'down' },
+      'held-no-reason': { diskFreeMb: 90 * 1024 },
+    };
+    register([host]);
+    const took = new Map(installed); installed.clear();
+    recordWorldEvents(Object.entries(held).map(([name, meta]) => ({ event: 'world-actor', at: at.toISOString(), by: 'sim-guardian',
+      actor: { id: `host:${name}`, host: name, kind: 'host', mode: 'owner', registered: true, meta: { roles: ['test'], health: 'reserved', ...meta } } })), ledgerPath());
+    writeFileSync(policyFile, JSON.stringify({ hosts: { 'held-policy-ok': { health: 'healthy' }, 'held-policy-out': { health: 'reserved' } } }));
+    const heldRc = await railLedgerRun([], deps, { worldHosts: true, railDir, pin: sha }), heldGot = [...installed.keys()].sort().join();
+    writeFileSync(policyFile, '{}');
+    ctx.recorder.event('rail.held-hosts', { heldRc, heldGot });
     register([host]);
     const readErrors: string[] = [];
     const readFailure = await railLedgerRun([], {
@@ -73,13 +95,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       installHost: async () => ({ ok: false, installedSha: null, detail: 'injected device write failure' }),
     }, { worldHosts: true, railDir, pin: sha });
     ctx.recorder.event('rail.device-write-failure', { rc: writeFailure, errors: writeErrors });
-    const ok = readFailure !== 0 && readErrors.some(line => line.includes('injected world facts read failure'))
+    const ok = heldRc === 0 && heldGot === ['held-disk', 'held-policy-ok', 'held-trees', host].sort().join() && readFailure !== 0 && readErrors.some(line => line.includes('injected world facts read failure'))
       && writeFailure !== 0 && writeErrors.some(line => line.includes('injected device write failure'))
       && beforeRegistration !== 0 && firstRc === 0 && firstHosts.length === 1 && firstHosts[0] === existingHost
-      && rc === 0 && pin?.sha === sha && installed.size === 2 && installed.get(existingHost) === sha && installed.get(host) === sha
+      && rc === 0 && pin?.sha === sha && took.size === 2 && took.get(existingHost) === sha && took.get(host) === sha
       && rejected.every(code => code !== 0) && errors.filter(line => line.includes('invalid host')).length === unsafe.length
       && readDesiredRecord(join(railDir, 'DESIRED.json'))?.sha === sha;
     ctx.recorder.event('rail.world-hosts-checked', { beforeRegistration, rc, rejected, errors });
-    return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ beforeRegistration, firstRc, firstHosts, rc, pin, installed: [...installed], rejected, errors, readFailure, readErrors, writeFailure, writeErrors }) };
+    return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ heldRc, heldGot, beforeRegistration, firstRc, firstHosts, rc, pin, installed: [...took], rejected, errors, readFailure, readErrors, writeFailure, writeErrors }) };
   },
 }];

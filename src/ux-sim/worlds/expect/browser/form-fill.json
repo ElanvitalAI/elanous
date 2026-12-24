@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/FORM-FILL-PREVIEW-FILL-UNDO": { "expect": "green", "greenSince": "2026-12-24", "reason": "Real main coordinator and isolated DOM transaction: preview, fill, undo, stale field refusal; never submit." },
+    "browser/FORM-FILL-VALUES-STAY-HIDDEN": { "expect": "green", "greenSince": "2026-12-24", "reason": "Existing protected-tab boundary removes reflected values and refuses pictures while public text remains readable." },
+    "browser/FORM-FILL-LEAVES-ALONE": { "expect": "green", "greenSince": "2026-12-24", "reason": "Unsafe, covered, occupied, off-screen and foreign-frame fields are excluded." }
+  }
+}

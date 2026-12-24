@@ -39,7 +39,8 @@ export function skipHeadMove(root: string, p: PrInfo, observed: number, at: numb
 
 // The land tick lock owns FIFO admission; a null submit leaves the durable queue untouched.
 export function queueHeadMoves(root: string, prs: PrInfo[], now: number, moving: Set<number>,
-  busy: (p: PrInfo) => boolean, submit: (p: PrInfo, observed: number) => string | null, main: string | null = null) {
+  busy: (p: PrInfo) => boolean, submit: (p: PrInfo, observed: number, main?: string | null, green?: boolean) => string | null, main: string | null = null,
+  green: (p: PrInfo) => boolean = () => false, priority: (p: PrInfo) => number = () => 0) { // not-policy: equal rank when no board is supplied
   const candidates = prs.filter(eligibleMove);
   if (!candidates.length && !existsSync(file(root))) return;
   const policy = loadSmartMergeGraphPolicy();
@@ -49,7 +50,7 @@ export function queueHeadMoves(root: string, prs: PrInfo[], now: number, moving:
     if (last?.event === 'success' && last.after === p.head && p.mergeableNow && p.state === 'OPEN')
       record(root, { ...last, event: 'mergeable', at: now });
   }
-  const waiting: Array<{ p: PrInfo; row: Event }> = [];
+  const waiting: Array<{ p: PrInfo; row: Event; green: boolean; priority: number }> = [];
   for (const p of candidates) {
     if (moving.has(p.number) || busy(p)) continue;
     moving.add(p.number);
@@ -61,17 +62,17 @@ export function queueHeadMoves(root: string, prs: PrInfo[], now: number, moving:
       }
       const failures = rows.filter(r => r.pr === p.number && r.head === p.head && terminal(r)).length;
       const delay = Math.min(policy.headMoveBackoffMaxMin, policy.headMoveCooldownMin * 2 ** Math.min(failures - 1, 30)) * 60_000;
-      if (!main || last.main === main || last.event === 'clash' || last.event === 'success' || now - last.at < delay) continue;
+      if (!main || (last.event === 'skip' && last.main === main) || last.event === 'clash' || last.event === 'success' || now - last.at < delay) continue;
     }
     const row: Event = same && last.event === 'queued' ? last :
       { at: now, pr: p.number, head: p.head, observed: now, main, event: 'queued' };
     if (row !== last) { record(root, row); rows.push(row); }
-    waiting.push({ p, row });
+    waiting.push({ p, row, green: green(p), priority: priority(p) });
   }
-  waiting.sort((a, b) => a.row.observed - b.row.observed || rows.indexOf(a.row) - rows.indexOf(b.row));
-  for (const { p, row } of waiting) {
+  waiting.sort((a, b) => Number(b.green) - Number(a.green) || a.priority - b.priority || a.row.observed - b.row.observed || rows.indexOf(a.row) - rows.indexOf(b.row));
+  for (const { p, row, green: hasGreen } of waiting) {
     try {
-      if (!submit(p, row.observed)) break;
+      if (!submit(p, row.observed, main, hasGreen)) break;
       record(root, { ...row, main, at: now, event: 'submitted' });
     } catch (e) {
       skipHeadMove(root, p, row.observed, now, `submit failed: ${e}`);

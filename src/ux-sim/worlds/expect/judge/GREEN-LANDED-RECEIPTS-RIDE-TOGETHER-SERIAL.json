@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GREEN-LANDED-RECEIPTS-RIDE-TOGETHER-SERIAL": {
+      "expect": "green",
+      "greenSince": "GREEN-LANDED-RECEIPTS-RIDE-TOGETHER-SERIAL",
+      "reason": "Landed riders do not overlap."
+    }
+  }
+}

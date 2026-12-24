@@ -74,7 +74,7 @@ directives:
 severity:
   high:   [scene-fail, orphan-address, pingpong, zombie, tui-stall-suspect, breach-no-action, replay-flip, directive-breach]
   medium: [tick-no-action, self-loop, stalled, ledger-bloat, tui-approval-prompt, tui-unsent-input, tui-unchanged, tui-mismatch, tui-screen-error, scene-error]
-  low:    [tui-restart-needed]
+  low:    [tui-restart-needed, scene-sim-blind]
 
 # ── records · cells · the one folded mail ───────────────────────────────────────────────────────────────────────
 ledger:

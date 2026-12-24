@@ -74,6 +74,7 @@ models:
       - { name: terra-default, provider: openai-codex, channel: cli, billing: subscription, account: default }
       - { name: terra-team, provider: openai-codex, channel: cli, billing: subscription, account: team }
       - { name: terra-third, provider: openai-codex, channel: cli, billing: subscription, account: third }
+      - { name: terra-fourth, provider: openai-codex, channel: cli, billing: subscription, account: fourth }
       # class code keys (COMPUTE-GRANT §9c) — the instructor's terra choice (`eln grant class --model terra`)
       - { name: terra-openrouter, provider: openrouter, channel: api, billing: credit, model_id: openai/gpt-6.1-terra }
     notes: 'apex 2순위 · high 1순위(LLM-BRAIN-TIERS §3)'
@@ -91,6 +92,7 @@ models:
       - { name: luna-default, provider: openai-codex, channel: cli, billing: subscription, account: default }
       - { name: luna-team, provider: openai-codex, channel: cli, billing: subscription, account: team }
       - { name: luna-third, provider: openai-codex, channel: cli, billing: subscription, account: third }
+      - { name: luna-fourth, provider: openai-codex, channel: cli, billing: subscription, account: fourth }
       - { name: or-luna, provider: openrouter, channel: api, billing: credit, model_id: openai/gpt-6-luna }
       - { name: luna-openrouter, provider: openrouter, channel: api, billing: credit, model_id: openai/gpt-6-luna }
   gpt-5-mini:

@@ -9,7 +9,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CONDUCTOR-SKIP-CONTRACTLESS-CELLS',
   title: '계약 없는 칸은 건너뛰고 계약이 있는 칸과 수리 칸을 검증한다',
   async run(ctx) {
-    const policy = loadFleetConductorPolicy();
+    const live = loadFleetConductorPolicy();
+    // room for two goals only: a skipped cell that spent a slot would push the ready one out
+    const policy = { ...live, placement: { ...live.placement, batchGoalsUnmeasured: 2 } };
     const version = '0.4.13';
     const repair = 'LAND-REPAIR-123';
     const ready = 'CODE-READY';

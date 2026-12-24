@@ -1,7 +1,10 @@
 // GOAL-SEAT-REASONING-LEVEL-PER-SEAT-PROOF — the seat ledger's `reasoningLevel` cell reaches the provider wire through the
-// REAL turn door (seatTurnReasoningConfig → getProviderForConfig.streamChat). Only the network is faked (fake-fetch device);
+// REAL REPL turn → provider wire in an isolated process; unit-level boundary cases follow. Only the network is faked;
 // the ledger rows are synthetic events. Literal expectations only · E1 boundaries · no shadow mode (no re-implementation of the
 // mapping here: every verdict is read off the bytes the real provider sent).
+import { constants, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { seatTurnReasoningConfig } from '../../../seat/coordinator-reasoning.js';
 import { getProviderForConfig } from '../../../llm.js';
 import { withRealProviderFakeFetchDevice } from '../../fake-fetch.js';
@@ -52,12 +55,77 @@ const events: readonly Event[] = [
   { name: 'explicit codexReasoning beats the cell', seat: 'H-HIGH', cfg: base({ codexReasoning: { effort: 'low' } }), want: 'medium' },
 ];
 
+
+// A fresh process starts with an isolated HOME. A copy of the source tree supplies a real
+// ledger fixture, so the production registry reader and REPL both run unmocked.
+async function replProbe(): Promise<string[]> {
+  const root = mkdtempSync(join(tmpdir(), 'seat-repl-proof-'));
+  const repo = resolve(import.meta.dir, '../../../..');
+  const copy = join(root, 'repo');
+  try {
+    mkdirSync(copy);
+    cpSync(join(repo, 'src'), join(copy, 'src'), { recursive: true, mode: constants.COPYFILE_FICLONE });
+    cpSync(join(repo, 'scripts'), join(copy, 'scripts'), { recursive: true, mode: constants.COPYFILE_FICLONE });
+    for (const name of readdirSync(repo)) {
+      if (name !== 'src' && name !== 'scripts' && name !== '.git') symlinkSync(join(repo, name), join(copy, name));
+    }
+    const registry = join(copy, 'scripts', 'coord-tracks.json');
+    const data = JSON.parse(readFileSync(registry, 'utf8')) as { tracks: Array<{ id: string; title?: string; reasoningLevel?: string }> };
+    data.tracks.push({ id: 'PROBE-LOW', title: 'probe', reasoningLevel: 'low' });
+    data.tracks.push({ id: 'PROBE-HIGH', title: 'probe', reasoningLevel: 'high' });
+    writeFileSync(registry, JSON.stringify(data));
+    const observed: string[] = [];
+    for (const seat of ['PROBE-LOW', 'PROBE-HIGH']) {
+      const home = join(root, seat, 'home');
+      const cwd = join(root, seat, 'seats', seat);
+      mkdirSync(home, { recursive: true }); mkdirSync(cwd, { recursive: true });
+      const result = join(root, `${seat}.json`);
+      const env = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, HOME: home,
+        ELANOUS_STATE_DIR: join(root, seat, 'state'), ELANOUS_STATE_DIR_SOURCE: 'test', ELANOUS_CONFIG_DIR: join(root, seat, 'config'),
+        ELANOUS_LLM_MODE: 'real', PROBE_RESULT: result };
+      const child = Bun.spawn([process.execPath, join(copy, 'src/ux-sim/sim-world/supervisors/goal-seat-reasoning-level-per-seat-proof.ts'), '--repl-probe'],
+        { cwd, env, stdout: 'pipe', stderr: 'pipe' });
+      const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text(), new Response(child.stdout).text()]);
+      if (exit !== 0) throw new Error(`REPL probe ${seat} exited ${exit}: ${stderr.slice(-2000)}`);
+      observed.push(readFileSync(result, 'utf8'));
+    }
+    return observed;
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+async function runReplProbe(): Promise<void> {
+  const { getUserConfig } = await import('../../../user-config.js');
+  const { initSessionWorkingDir } = await import('../../../session/working-dir.js');
+  const { runRepl } = await import('../../../repl/index.js');
+  const cfg = getUserConfig();
+  cfg.llm = { ...cfg.llm, provider: 'openrouter', model: 'openrouter/qwen/qwen3.6-flash', apiKey: 'test-key' };
+  const scenario = join(process.env.HOME!, 'turns.json');
+  writeFileSync(scenario, JSON.stringify({ turns: [{ prompt: 'Hello', memory: 'off', asserts: { reply_contains: ['ok'] } }] }));
+  initSessionWorkingDir(process.cwd());
+  const requests: string[] = [];
+  await withRealProviderFakeFetchDevice([{ url: '/api/v1/chat/completions', method: 'POST', response(req) {
+    requests.push(req.body ?? '');
+    return new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":null}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { status: 200 });
+  } }], async () => {
+    const exit = await runRepl({ cfg, initialSessionId: undefined, forceNew: true, enableTools: false, nextTui: true,
+      scenarioPath: scenario, scriptedFromStdin: false, jsonOutput: true, exitAfterScenario: true });
+    if (exit !== 0 || requests.length !== 1) throw new Error(`REPL exit=${exit}, requests=${requests.length}`);
+  });
+  const body = JSON.parse(requests[0]!) as { reasoning?: { effort?: string } };
+  writeFileSync(process.env.PROBE_RESULT!, body.reasoning?.effort ?? 'none');
+}
+
+if (import.meta.main && process.argv.includes('--repl-probe')) await runReplProbe();
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'GOAL-SEAT-REASONING-LEVEL-PER-SEAT-PROOF',
     title: 'per-seat llm.reasoningLevel ledger field reaches the wire via real entry',
     async run(ctx) {
       const misses: string[] = [];
+      const wire = await replProbe();
+      ctx.recorder.event('real-repl-seat-wire', { wire });
+      if (wire.join(',') !== 'low,high') misses.push(`real REPL wire: ${wire.join(',')} expected low,high`);
       for (const e of events) {
         const cfg = e.cfg ?? base();
         const got = await effort(seatTurnReasoningConfig(cfg, e.seat, ledger));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-483281": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Partial evidence: counterfactual single-PR landing graphs measure 0/h without and 59/h with an authorized pin, against the isolated standing 50/h target; the original incident bounds are unavailable."
+    }
+  }
+}

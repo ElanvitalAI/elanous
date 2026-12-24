@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INSTALL-REACHES-SHORT-DISK": {
+      "expect": "green",
+      "reason": "A server held only for its short disk gets the new build; one without room for it steps back with nothing changed.",
+      "greenSince": "2026-12-24 INSTALL-REACHES-SHORT-DISK"
+    }
+  }
+}

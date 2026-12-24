@@ -66,16 +66,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         refs: ['cell:ORDER-4', `head:${'4'.repeat(40)}`] });
       if (question.deduped) return { ok: false, reason: 'voice-at-send', diff: JSON.stringify(question) };
       const again = store.post({ from: 'OP', to: BUTLER_SEAT, kind: 'request', body: 'Please sign again',
-        refs: ['act:judge-sign', 'cell:ORDER-4', 'code:no-scene', `head:${'4'.repeat(40)}`] });
+        refs: ['act:judge-sign', 'cell:ORDER-4', 'code:no-scene', `head:${'4'.repeat(40)}`] }, { dedupe: true });
       if (!again.deduped || again.repeatReason !== 'code:no-scene ORDER-4') {
         return { ok: false, reason: 'repeat-at-send', diff: JSON.stringify(again) };
       }
+      const originalRetry = store.post({ from: 'OP', to: BUTLER_SEAT, kind: 'request', body: 'Retry by code',
+        refs: ['act:judge-sign', 'cell:ORDER-RETRY', 'code:no-scene'] });
+      ports.signOrders!.settle(originalRetry.id, 'ORDER-RETRY', 'no-scene');
       const retry = store.post({ from: 'OP', to: 'loop:judge-butler', kind: 'request', body: 'Retry by code',
-        refs: ['act:judge-sign', 'cell:ORDER-4', 'code:no-scene'] }, { dedupe: true });
-      if (!retry.deduped || retry.id !== again.id || retry.repeatReason !== 'code:no-scene ORDER-4' || ports.signOrders!.pending().length)
+        refs: ['act:judge-sign', 'cell:ORDER-RETRY', 'code:no-scene'] }, { dedupe: true });
+      if (!retry.deduped || retry.id !== originalRetry.id || retry.repeatReason !== 'code:no-scene ORDER-RETRY' || ports.signOrders!.pending().length)
         return { ok: false, reason: 'repeat-without-head', diff: JSON.stringify(retry) };
       const changed = store.post({ from: 'OP', to: BUTLER_SEAT, kind: 'request', body: 'Sign updated head',
-        refs: ['act:judge-sign', 'cell:ORDER-4', 'code:no-scene', `head:${'5'.repeat(40)}`] });
+        refs: ['act:judge-sign', 'cell:ORDER-4', 'code:no-scene', `head:${'5'.repeat(40)}`] }, { dedupe: true });
       if (changed.deduped) return { ok: false, reason: 'new-head-suppressed', diff: JSON.stringify(changed) };
       const cases = memory.cases().filter(c => c.kind === 'door-block' || c.kind === 'sign-refused');
       if (counts.join() !== '0,0,1,1,1' || cases.length !== 4 || cases.some(c => c.code !== 'no-scene')) {

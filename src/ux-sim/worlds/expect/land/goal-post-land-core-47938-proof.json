@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-47938-PROOF": {
+      "expect": "green",
+      "reason": "TC and independent requester each receive replies through separate desk scenarios.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

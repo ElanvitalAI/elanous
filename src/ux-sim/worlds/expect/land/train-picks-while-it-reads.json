@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-PICKS-WHILE-IT-READS-GOES": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TRAIN-PICKS-WHILE-IT-READS",
+      "reason": "One reading that lasts three rides stops none of them, runs once, knows who boarded meanwhile, and what it found rides next."
+    },
+    "land/TRAIN-PICKS-WHILE-IT-READS-SHORT-IS-WAITED-FOR": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TRAIN-PICKS-WHILE-IT-READS",
+      "reason": "A reading shorter than the wait is in the look of the same pick."
+    },
+    "land/TRAIN-PICKS-WHILE-IT-READS-STUCK": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TRAIN-PICKS-WHILE-IT-READS",
+      "reason": "A reading older than stall_sec is waited for, so the watchdog names the intake."
+    },
+    "land/TRAIN-PICKS-WHILE-IT-READS-SHIPPED": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TRAIN-PICKS-WHILE-IT-READS",
+      "reason": "pick_waits_intake_sec is between 1 and 10."
+    }
+  }
+}

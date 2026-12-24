@@ -138,6 +138,7 @@ export function createTrainCheck(ports: TrainCheckPorts, policySource: LandTrain
         return { kind, host, r: { verdict: 'unmeasured', infra: true, detail: 'No independent retry host' } as ShardResult };
       }
       const infra = r.infra;
+      const alreadyRehosted = kind === 'ratchet' && !!r.priorUnmeasured?.length;
       shardTrail.push({ shard: kind, host: host.host, verdict: r.verdict, commit, main, cars: carsKey(cars), ...(infra ? { infra: true } : {}) });
       // #43689 review: the streak counts the current red (host_red_streak 2 = this red ⊕ the one before it)
       const streak = r.verdict === 'red' && !infra && hostRedStreak(kind, host.host, (policy.check.hostRedStreak ?? 0));
@@ -149,7 +150,7 @@ export function createTrainCheck(ports: TrainCheckPorts, policySource: LandTrain
           ...(isNativeModule ? { reason: 'host/native-module' } : {}),
           cars: head(cars),
         });
-        r = { verdict: 'unmeasured', detail: `Infrastructure failure: ${r.detail}`.slice(0, 400) };
+        r = { verdict: 'unmeasured', detail: `Infrastructure failure: ${r.detail}`.slice(0, 400), ...(r.signature ? { signature: r.signature } : {}) };
       }
       // #43689 review: a streaky host's red that no other host can confirm is unmeasured (the serve parks repeated unmeasured cars and
       // cards once) — never a car verdict from the one host that reds everything
@@ -182,7 +183,9 @@ export function createTrainCheck(ports: TrainCheckPorts, policySource: LandTrain
       const queued = () => r.signature === kind + ':no-free-slot' || r.detail.includes('queued for guardian capacity');
       // LAND-NO-SPIN (b): an unmeasured shard is a host fact, not a verdict — measure it once more on the next pool host inside this
       // check (12-05: ratchet@gcp3/gcp4 unmeasured 131× → 133 wasted checks; each retry rebuilt the train and re-ran green shards).
-      while ((r.verdict === 'unmeasured' || r.verdict === 'preempted') && !isPlacementHold(kind, r)) {
+      // A remote ratchet dispatcher may already have re-hosted inside this shard. Do not add a third suite attempt.
+      while ((r.verdict === 'unmeasured' || r.verdict === 'preempted') && !isPlacementHold(kind, r)
+          && !alreadyRehosted) {
         if (!refreshed && queued() && (ports.now() - started >= policy.check.timeoutSec * 1000
             || pool.every(h => excluded.has(h.host)))) {
           refreshed = true;
@@ -213,6 +216,15 @@ export function createTrainCheck(ports: TrainCheckPorts, policySource: LandTrain
       if ((retryInfra || r.infra) && r.verdict !== 'green' && r.verdict !== 'red')
         return { kind, host, r: { ...r, verdict: 'unmeasured' as const, infra: true } };
       if (r.verdict === 'green' && host.host && !signal?.aborted) disprove(kind, host.host, commit, main, cars);
+      // A green may have been measured before this red (including on a prior train run).
+      // Keep the red verdict; only attribute the disagreement to host health.
+      if (r.verdict === 'red' && !r.infra && host.host && !signal?.aborted) {
+        for (const green of shardTrail) {
+          if (green.shard === kind && green.verdict === 'green' && !green.infra && green.host && green.host !== 'carried'
+              && (green.commit === commit || (green.main === main && green.cars === carsKey(cars))))
+            disprove(kind, green.host, commit, main, cars);
+        }
+      }
       try { if (r.verdict !== 'preempted' && kind !== 'gates') ports.shardCarry?.record(kind, main, commit, cars, { verdict: r.verdict, detail: r.detail }, ports.now()); } catch { /* observation only */ }
       return { kind, host, r };
     }));

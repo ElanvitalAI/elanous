@@ -47,6 +47,7 @@ heartbeat_every_min: 5
 voice:
   per_hour_max: 4
   role: coordinator
+  model: brain-high-voice
 escalate_after_min: 60
 policies:
   overload_streak_max: 2

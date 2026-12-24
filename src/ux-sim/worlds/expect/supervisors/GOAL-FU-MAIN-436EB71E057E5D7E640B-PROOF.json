@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-436EB71E057E5D7E640B-PROOF": {
+      "expect": "green",
+      "reason": "The named real test passes; the real conductor retries a failed capsule and harvests a simulated open PR. The historical main failure and actual PR publication are outside this simulation.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

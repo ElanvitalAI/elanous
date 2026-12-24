@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50156-PROOF": {
+      "expect": "green",
+      "reason": "Council minutes retain group identity and the fixed seven-day window.",
+      "greenSince": "POST-LAND-CORE-50156"
+    }
+  }
+}

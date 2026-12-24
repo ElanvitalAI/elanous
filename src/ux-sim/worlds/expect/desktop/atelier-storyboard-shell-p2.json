@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STORYBOARD-SHELL-P2": { "expect": "green", "reason": "Storyboard IPC cost, ordering, generation, stop, retry and exported clips.", "greenSince": "2026-12-24" }
+  }
+}

@@ -80,6 +80,36 @@
       "expect": "green",
       "greenSince": "WARM-POOL-PROVEN-IMAGE",
       "reason": "A pool spot on an image with no implementation proof gets no role and can never register."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-PROVES-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LENT-SPOT-PROVES-FIRST",
+      "reason": "A check does not run on a spot kept for the fleet, so its proof comes first."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-BUSY-FROM-START": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LENT-SPOT-PROVES-FIRST",
+      "reason": "A spot that other work keeps busy becomes a check server after ten minutes."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-OTHER-WORK-STAYS": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LENT-SPOT-PROVES-FIRST",
+      "reason": "A spot that other work never leaves becomes a check server after an hour."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-SPLIT-IS-NO-FAIL": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LENT-SPOT-PROVES-FIRST",
+      "reason": "A goal that was split ran no body, so the image has neither passed nor failed."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-EVERY-WAIT-ENDS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A spot that waits for HQ or for foreign work becomes a check server in time."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-UNSAVED-AND-FOREIGN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Unsaved work keeps the spot, and what another hand started there is never ended."
     }
   }
 }

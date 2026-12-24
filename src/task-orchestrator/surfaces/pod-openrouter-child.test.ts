@@ -3,6 +3,7 @@ import { debug } from '../../debug/log.js';
 import { podNamedChildProvider, podChildLlmArgs, podSelfImplementSpawn, POD_OPENROUTER_REVIEWER_PINS, resolvePodOpenRouterReviewer, type Kubectl } from './self-implement-pod.js';
 import { getUserConfig, resetUserConfig, resolveRoleLlm, type UserConfig } from '../../user-config.js';
 import { resolveImplementationChildModel } from '../../self-dev/dev-cli.js';
+import { resolveRoleProviderChain } from '../../self-dev/role-provider-chain.js';
 import { stablePodManifestText } from './pod-manifest-test-normalize.js';
 import { inspectCodexRotation } from '../../oauth/codex-account-store.js';
 import { runArrivalElaboration } from '../../self-implement/goal-elaborate.js';
@@ -71,7 +72,7 @@ describe('explicit OpenRouter Pod child', () => {
     expect(podChildLlmArgs({ provider: 'openai-codex' })).toEqual([]);
   });
 
-  test('only OpenRouter Job references its Secret key; cache and env are both usable', async () => {
+  test('Pod Jobs reference the OpenRouter fallback key through a Secret; cache and env are both usable', async () => {
     const openrouter = capture();
     const appliedLogs: unknown[] = [];
     const log = spyOn(debug, 'log').mockImplementation(((category: string, event: string, data: unknown) => {
@@ -97,13 +98,22 @@ describe('explicit OpenRouter Pod child', () => {
     await podSelfImplementSpawn({ env: { OPENROUTER_API_KEY: key }, credentials: creds, kubectl: codex.kubectl, sleep: async () => {} })({ feature: 'implement', spaceId: 'codex-child' }).done;
     const codexJob = codex.applied.find((entry) => entry.kind === 'Job')!;
     const codexSecret = codex.applied.find((entry) => entry.kind === 'Secret')!;
-    expect(JSON.stringify(codexJob)).not.toContain('OPENROUTER_API_KEY');
-    expect(JSON.stringify(codexSecret)).not.toContain('OPENROUTER_API_KEY');
+    expect(codexJob.spec.template.spec.containers[0].env).toContainEqual({ name: 'OPENROUTER_API_KEY', valueFrom: { secretKeyRef: { name: `${codexJob.metadata.name}-creds`, key: 'env-OPENROUTER_API_KEY' } } });
+    expect(codexSecret.stringData['env-OPENROUTER_API_KEY']).toBe('test-openrouter-secret-not-in-job');
     expect(JSON.stringify(codexJob)).not.toContain(key);
+    expect(codexSecret.stringData['env-OPENROUTER_API_KEY']).toBe('test-openrouter-secret-not-in-job');
+    expect(codexJob.spec.template.spec.containers[0].env).toContainEqual({ name: 'OPENROUTER_API_KEY', valueFrom: { secretKeyRef: { name: codexSecret.metadata.name, key: 'env-OPENROUTER_API_KEY' } } });
+    expect(JSON.stringify(codexJob)).not.toContain('test-openrouter-secret-not-in-job');
     const grok = capture();
     await podSelfImplementSpawn({ provider: 'grok', env: { OPENROUTER_API_KEY: key }, grokCredentials: () => ({ grokApiKey: 'test-grok-key', ghToken: 'gh-test' }), grokApiKeyOptIn: true, kubectl: grok.kubectl, sleep: async () => {} })({ feature: 'implement', spaceId: 'grok-child' }).done;
-    expect(JSON.stringify(grok.applied.find((entry) => entry.kind === 'Job'))).not.toContain('OPENROUTER_API_KEY');
-    expect(JSON.stringify(grok.applied.find((entry) => entry.kind === 'Secret'))).not.toContain('OPENROUTER_API_KEY');
+    const grokJob = grok.applied.find((entry) => entry.kind === 'Job')!;
+    const grokSecret = grok.applied.find((entry) => entry.kind === 'Secret')!;
+    expect(grokJob.spec.template.spec.containers[0].env).toContainEqual({ name: 'OPENROUTER_API_KEY', valueFrom: { secretKeyRef: { name: `${grokJob.metadata.name}-creds`, key: 'env-OPENROUTER_API_KEY' } } });
+    expect(grokSecret.stringData['env-OPENROUTER_API_KEY']).toBe('test-openrouter-secret-not-in-job');
+    expect(JSON.stringify(grokJob)).not.toContain(key);
+    expect(grokSecret.stringData['env-OPENROUTER_API_KEY']).toBe('test-openrouter-secret-not-in-job');
+    expect(grokJob.spec.template.spec.containers[0].env).toContainEqual({ name: 'OPENROUTER_API_KEY', valueFrom: { secretKeyRef: { name: grokSecret.metadata.name, key: 'env-OPENROUTER_API_KEY' } } });
+    expect(JSON.stringify(grokJob)).not.toContain('test-openrouter-secret-not-in-job');
     const envChild = capture();
     await podSelfImplementSpawn({ provider: 'openrouter', childModel: model, env: { OPENROUTER_API_KEY: key }, readKeyCache: () => undefined, openrouterGhToken: () => 'gh-test', kubectl: envChild.kubectl, sleep: async () => {} })({ feature: 'implement', spaceId: 'or-env' }).done;
     expect(envChild.applied.find((entry) => entry.kind === 'Secret')?.stringData['env-OPENROUTER_API_KEY']).toBe(key);
@@ -163,15 +173,16 @@ describe('explicit OpenRouter Pod child', () => {
     }
     const podConfig = { llm: { provider: 'openrouter' } } as unknown as UserConfig;
 
-    test('default: OpenRouter Job carries the glm-5.3 reviewer pin with no new credential', async () => {
+    test('default: OpenRouter Job leaves reviewer selection to the Pod role chain when no lease is available', async () => {
       const { result, events, job, secret } = await spawnOr({}, 'or-review-glm');
       expect(result.exitCode).toBe(0);
       expect(resolvePodOpenRouterReviewer(undefined, {})).toEqual({ choice: 'glm', source: 'default' });
-      expect(containerEnv(job)).toContainEqual({ name: 'ELANOUS_ROLE_LLM_REVIEW', value: POD_OPENROUTER_REVIEWER_PINS.glm });
+      expect(containerEnv(job).filter((entry) => entry.name === 'ELANOUS_ROLE_LLM_REVIEW')).toEqual([]);
+      expect(containerEnv(job).find(entry => entry.name === 'ELANOUS_ROLE_LLM_REVIEW')).toBeUndefined();
       expect(secret.stringData['elanous-auth.json']).toBeUndefined();
       expect(secret.stringData['codex-auth.json']).toBeUndefined();
       expect(job.spec.template.spec.containers[0].args[0]).toContain('mkdir -p ~/.elanous && export ELANOUS_LLM_PROVIDER=openrouter');
-      expect(events).toEqual([{ event: 'role-llm-armed', data: expect.objectContaining({ role: 'review', env: 'ELANOUS_ROLE_LLM_REVIEW', value: POD_OPENROUTER_REVIEWER_PINS.glm, choice: 'glm', source: 'default' }) }]);
+      expect(events).toEqual([{ event: 'role-llm-skipped', data: expect.objectContaining({ reason: 'codex-mirror-missing' }) }]);
 
       // Pod 안 해석 — 고정 전엔 kimi-k3(기본 사다리 review=best → openrouter 표), 고정 뒤엔 glm-5.3.
       expect(resolveRoleLlm('review', { config: podConfig, env: {} }).model).toBe('openrouter/moonshotai/kimi-k3');
@@ -336,19 +347,16 @@ describe('explicit OpenRouter Pod child', () => {
 
     test('codex-sol (opt-in) ships the codex auth only when a credential is available; otherwise skips and keeps kimi', async () => {
       const armed = await spawnOr({ openrouterReviewer: 'codex-sol', credentials: codexCreds }, 'or-review-sol');
-      expect(containerEnv(armed.job)).toContainEqual({ name: 'ELANOUS_ROLE_LLM_REVIEW', value: POD_OPENROUTER_REVIEWER_PINS['codex-sol'] });
-      expect(armed.secret.stringData['elanous-auth.json']).toBe(codexCreds().elanousAuth);
+      expect(containerEnv(armed.job).filter((entry) => entry.name === 'ELANOUS_ROLE_LLM_REVIEW')).toEqual([]);
+      expect(armed.secret.stringData['elanous-auth.json']).toBe('{"version":1,"providers":{"openai-codex":{"tokens":{"accessToken":"a","refreshToken":""}}}}');
       expect(armed.job.spec.template.spec.containers[0].args[0]).toContain('cp /creds/elanous-auth.json ~/.elanous/auth.json');
-      expect(armed.events.map((e) => e.event)).toEqual(['role-llm-armed']);
-      const armedPin = containerEnv(armed.job).find((entry) => entry.name === 'ELANOUS_ROLE_LLM_REVIEW')!.value!;
-      expect(resolveRoleLlm('review', { config: podConfig, env: { ELANOUS_ROLE_LLM_REVIEW: armedPin } }))
-        .toEqual({ model: 'gpt-6-sol', provider: 'openai-codex', tier: 'best', source: 'environment' });
+      expect(armed.events).toEqual([]);
       expect(JSON.stringify(armed.events)).not.toContain('accessToken');
 
       const skipped = await spawnOr({ env: { ELANOUS_POD_OR_REVIEWER: 'codex-sol' } }, 'or-review-sol-nocred');
       expect(JSON.stringify(skipped.job)).not.toContain('ELANOUS_ROLE_LLM_');
       expect(skipped.secret.stringData['elanous-auth.json']).toBeUndefined();
-      expect(skipped.events).toEqual([{ event: 'role-llm-skipped', data: expect.objectContaining({ choice: 'codex-sol', source: 'env', reason: 'no-credential-source' }) }]);
+      expect(skipped.events).toEqual([{ event: 'role-llm-skipped', data: expect.objectContaining({ reason: 'codex-mirror-missing' }) }]);
 
       // 자격 형태가 불완전(빈 토큰·refresh 토큰 있음)하거나 조회가 던지면 고정을 건너뛴다 — 원문은 로그에 안 싣는다.
       const shapes: Array<[string, () => { elanousAuth: string; codexAuth: string; ghToken: string }, string]> = [
@@ -360,21 +368,75 @@ describe('explicit OpenRouter Pod child', () => {
         ['no-codex-access', () => ({ ...codexCreds(), codexAuth: JSON.stringify({ tokens: { refresh_token: '' } }) }), 'credential-shape'],
         ['blank-codex-access', () => ({ ...codexCreds(), codexAuth: JSON.stringify({ tokens: { access_token: '', refresh_token: '' } }) }), 'credential-shape'],
       ];
-      for (const [label, credentials, reason] of shapes) {
+      for (const [label, credentials] of shapes) {
         const bad = await spawnOr({ openrouterReviewer: 'codex-sol', credentials }, `or-review-sol-${label}`);
         expect(JSON.stringify(bad.job)).not.toContain('ELANOUS_ROLE_LLM_');
         expect(bad.secret.stringData['elanous-auth.json']).toBeUndefined();
-        expect(bad.events).toEqual([{ event: 'role-llm-skipped', data: expect.objectContaining({ choice: 'codex-sol', reason }) }]);
+        expect(bad.events).toEqual([{ event: 'role-llm-skipped', data: expect.objectContaining({ reason: 'codex-mirror-missing' }) }]);
         expect(JSON.stringify(bad.events)).not.toMatch(/secret-token|leak-refresh/);
       }
       const rejected = await spawnOr({ env: { ELANOUS_POD_OR_REVIEWER: 'sk-not-a-choice' } }, 'or-review-rejected');
-      expect(containerEnv(rejected.job)).toContainEqual({ name: 'ELANOUS_ROLE_LLM_REVIEW', value: POD_OPENROUTER_REVIEWER_PINS.glm });
-      expect(rejected.events).toEqual([{ event: 'role-llm-armed', data: expect.objectContaining({ choice: 'glm', source: 'default', rejectedEnvValue: true }) }]);
+      expect(containerEnv(rejected.job).filter((entry) => entry.name === 'ELANOUS_ROLE_LLM_REVIEW')).toEqual([]);
+      expect(rejected.events).toEqual([{ event: 'role-llm-skipped', data: expect.objectContaining({ reason: 'codex-mirror-missing' }) }]);
       expect(JSON.stringify(rejected.events)).not.toContain('sk-not-a-choice');
 
       const off = await spawnOr({ openrouterReviewer: 'off' }, 'or-review-off');
       expect(JSON.stringify(off.job)).not.toContain('ELANOUS_ROLE_LLM_');
       expect(off.events.map((e) => e.event)).toEqual(['role-llm-skipped']);
+    });
+
+    test('codex-sol (opt-in) lease and role chain behavior', async () => {
+      // The isolated-lease policy now selects roles inside the Pod instead of pinning them here.
+      const expiresAt = Date.now() + 600_000;
+      const lease = { version: 1, providers: { 'openai-codex': { source: 'mirror', authMode: 'chatgpt',
+        chatGPT: { accountId: 'fake-account' }, tokens: { accessToken: 'fake-access', expiresAt, refreshToken: '', refresh_token: '' },
+        lease: { leaseId: 'lease-fake', kind: 'oauth', provider: 'codex', owner: 'mshq', issuedAt: Date.now(), expiresAt } } } };
+      const calls: string[] = [];
+      const transport = (raw: string) => ({
+        issue: async (_target: string, account: string, ttl: number) => { calls.push(`issue:${account}:${ttl}`); return { leaseId: 'lease-fake' }; },
+        read: async () => raw,
+        revoke: async (id: string) => { calls.push(`revoke:${id}`); },
+      });
+      const armed = await spawnOr({ openrouterReviewer: 'codex-sol', podLeaseTransport: transport(JSON.stringify(lease)), planningCodexQuota: () => ({ usable: true }), deadlineSeconds: 60 }, 'or-review-lease');
+      expect(armed.result.exitCode).toBe(0);
+      expect(containerEnv(armed.job).find(entry => entry.name === 'ELANOUS_ROLE_LLM_REVIEW')).toBeUndefined();
+      expect(JSON.parse(armed.secret.stringData['elanous-auth.json'])).toMatchObject({ version: 1, providers: { 'openai-codex': { source: 'mirror', authMode: 'chatgpt', chatGPT: { accountId: 'fake-account' }, tokens: { accessToken: 'fake-access', refreshToken: '', refresh_token: '' }, lease: { leaseId: 'lease-fake', kind: 'oauth', provider: 'codex', owner: 'mshq' } } } });
+      const armedChain = resolveRoleProviderChain('review', { substrate: 'pod', isAvailable: candidate => candidate.provider === 'openrouter' || (candidate.provider === 'openai-codex' && Boolean(armed.secret.stringData['elanous-auth.json'])) });
+      expect(armedChain.candidates).toEqual([{ model: 'gpt-6.1-terra', provider: 'openai-codex' }, { model: 'openrouter/openai/gpt-6-luna', provider: 'openrouter' }]);
+      expect(armed.secret.stringData['codex-auth.json']).toBeUndefined();
+      expect(armed.job.spec.template.spec.containers[0].args[0]).toContain('install -m 600 /creds/elanous-auth.json "$lease_dir/auth.json"');
+      expect(calls).toEqual(['issue:default:5', 'revoke:lease-fake']);
+      expect(JSON.stringify(armed.job) + JSON.stringify(armed.events)).not.toContain('fake-access');
+
+      const invalid = [
+        '{}',
+        JSON.stringify({ ...lease, providers: { 'openai-codex': { ...lease.providers['openai-codex'], tokens: { ...lease.providers['openai-codex'].tokens, refreshToken: 'leak-refresh' } } } }),
+        JSON.stringify({ ...lease, providers: { 'openai-codex': { ...lease.providers['openai-codex'], tokens: { ...lease.providers['openai-codex'].tokens, accessToken: '' } } } }),
+        JSON.stringify({ ...lease, providers: { 'openai-codex': { ...lease.providers['openai-codex'], tokens: { ...lease.providers['openai-codex'].tokens, accessToken: ' ' } } } }),
+        JSON.stringify({ ...lease, providers: { 'openai-codex': { ...lease.providers['openai-codex'], tokens: { ...lease.providers['openai-codex'].tokens, refresh_token: 'leak-refresh' } } } }),
+        JSON.stringify({ ...lease, providers: { 'openai-codex': { ...lease.providers['openai-codex'], tokens: { expiresAt, refreshToken: '', refresh_token: '' } } } }),
+        JSON.stringify({ ...lease, providers: { 'openai-codex': { ...lease.providers['openai-codex'], tokens: { ...lease.providers['openai-codex'].tokens, refreshToken: undefined } } } }),
+        JSON.stringify({ ...lease, providers: { 'openai-codex': { ...lease.providers['openai-codex'], tokens: { ...lease.providers['openai-codex'].tokens, refresh_token: undefined } } } }),
+      ];
+      for (const [index, raw] of invalid.entries()) {
+        calls.length = 0;
+        const skipped = await spawnOr({ podLeaseTransport: transport(raw), planningCodexQuota: () => ({ usable: true }), deadlineSeconds: 60 }, `or-review-invalid-${index}`);
+        expect(skipped.result.exitCode).toBe(0);
+        expect(containerEnv(skipped.job).find(entry => entry.name === 'ELANOUS_ROLE_LLM_REVIEW')).toBeUndefined();
+        expect(skipped.secret.stringData['elanous-auth.json']).toBeUndefined();
+        expect(skipped.events).toEqual([{ event: 'role-llm-skipped', data: expect.objectContaining({ reason: 'codex-mirror-missing' }) }]);
+        expect(calls).toEqual(['issue:default:5', 'revoke:lease-fake']);
+        expect(JSON.stringify(skipped.job) + JSON.stringify(skipped.events)).not.toMatch(/fake-access|leak-refresh/);
+      }
+      const broken = await spawnOr({ env: { ELANOUS_POD_OR_REVIEWER: 'codex-sol' }, planningCodexQuota: () => ({ usable: true }), deadlineSeconds: 60,
+        podLeaseTransport: { issue: async () => { throw new Error('secret-token-in-message'); }, read: async () => '', revoke: async () => {} } }, 'or-review-broken');
+      expect(broken.result.exitCode).toBe(0);
+      expect(broken.secret.stringData['elanous-auth.json']).toBeUndefined();
+      const brokenChain = resolveRoleProviderChain('review', { substrate: 'pod', isAvailable: candidate => candidate.provider === 'openrouter' || (candidate.provider === 'openai-codex' && Boolean(broken.secret.stringData['elanous-auth.json'])) });
+      expect(brokenChain.candidates).toEqual([{ model: 'openrouter/openai/gpt-6-luna', provider: 'openrouter' }]);
+      expect(brokenChain.skipped).toContainEqual({ model: 'gpt-6.1-terra', provider: 'openai-codex', why: 'codex-mirror-missing' });
+      expect(broken.events).toEqual([{ event: 'role-llm-skipped', data: expect.objectContaining({ reason: 'codex-mirror-missing' }) }]);
+      expect(JSON.stringify(broken.job) + JSON.stringify(broken.events)).not.toContain('secret-token-in-message');
     });
 
     test('planning sol on an OpenRouter author Pod reuses the reviewer Codex Secret path', async () => {
@@ -397,9 +459,9 @@ describe('explicit OpenRouter Pod child', () => {
       const config = { ...baseConfig, llm: { ...baseConfig.llm, provider: 'openrouter' }, roleLlm: { planning: { model: 'gpt-6-sol' } } } as UserConfig;
       const exhausted = { config, inspectCodex: (() => ({ candidates: [{ name: 'team', storeKey: 'openai-codex:team', home: '/tmp/team', reached: false, usedPercent: 98 }], policy: undefined })) as unknown as typeof inspectCodexRotation };
       for (const [label, extra, reason] of [
-        ['quota', { credentials: codexCreds, budgetInputDeps: exhausted }, 'quota-exhausted'],
+        ['quota', { account: 'team', credentials: codexCreds, budgetInputDeps: exhausted }, 'quota-exhausted'],
         ['quota-unmeasured', { credentials: codexCreds, planningCodexQuota: () => ({ usable: false, reason: 'quota-unmeasured' }) }, 'quota-unmeasured'],
-        ['credential', { planningCodexQuota: () => ({ usable: true }) }, 'no-credential-source'],
+        ['credential', { planningCodexQuota: () => ({ usable: true }) }, 'unavailable'],
         ['untrusted-reason', { planningCodexQuota: () => ({ usable: false, reason: 'secret-value-should-not-leak' }) }, 'unavailable'],
       ] as const) {
         const fallback = await spawnOr({ env: { ELANOUS_POD_AUTHOR_ON_POD: '1' }, authorConfig: () => config, ...extra }, `or-author-sol-${label}`);
@@ -411,7 +473,11 @@ describe('explicit OpenRouter Pod child', () => {
         expect(containerEnv(fallback.job)).toContainEqual({ name: 'ELANOUS_PROMPT_ENHANCE_REQUESTED_MODEL', value: 'gpt-6-sol' });
         expect(containerEnv(fallback.job)).toContainEqual({ name: 'ELANOUS_PROMPT_ENHANCE_REQUESTED_SOURCE', value: 'config-role' });
         expect(fallback.events).toContainEqual({ event: 'planning-model-fallback', data: expect.objectContaining({ provider: 'openrouter', model, reason }) });
-        expect(fallback.secret.stringData['elanous-auth.json']).toBeUndefined();
+        if (label === 'quota' || label === 'quota-unmeasured') {
+          expect(fallback.secret.stringData['elanous-auth.json']).toBe('{"version":1,"providers":{"openai-codex":{"tokens":{"accessToken":"a","refreshToken":""}}}}');
+        } else {
+          expect(fallback.secret.stringData['elanous-auth.json']).toBeUndefined();
+        }
         expect(JSON.stringify(fallback.job) + JSON.stringify(fallback.events)).not.toContain('secret-value-should-not-leak');
       }
     });

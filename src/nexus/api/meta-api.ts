@@ -100,6 +100,7 @@ import { jsonResponse } from './json-response.js';
 import { claimSessionForMember, findSessionMeta, isMemberSessionId, sessionOwnedByMember } from './webchat-session-owner.js';
 import { defaultChatEventBus } from './chat-event-bus.js';
 import { registerActiveChatTurn } from './chat-turn-lifecycle.js';
+import { turnFailureKind } from '../../acp/turn-failure.js';
 import { bindSessionProject, promptResearchEntry, requestedProjectId, resolveSessionProjectContext, resolveSessionProjectKnowledge, sessionProjectId } from '../../project/session-context.js';
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -704,6 +705,7 @@ export async function handlePromptPost(
     return jsonResponse({
       error: 'turn_failed',
       message: (err as Error).message,
+      failure: turnFailureKind(err),
     }, 500);
   }
 }
@@ -1177,6 +1179,7 @@ export async function handlePromptStreamPost(
           else write('error', {
             error: 'turn_failed',
             message: failure,
+            failure: turnFailureKind(err),
           });
         }
       } finally {

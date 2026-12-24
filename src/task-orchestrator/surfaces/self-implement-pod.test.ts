@@ -40,6 +40,8 @@ const hasLegacySelfImplementInvocation = (script: string) =>
   script.split('\n').some((line) => line.includes('elanous self implement "$(cat /creds/feature)"'));
 import { defaultGrokModel } from '../../grok/models.js';
 import { buildPodConfigSnapshot } from './pod-config-snapshot.js';
+import * as llmDecide from '../../kit/resource-facts/llm-decide.js';
+import * as paidProvider from '../../kit/resource-facts/paid-provider.js';
 import { podSpawnWithSiWarm } from './pod-si-warm-entry.js';
 import { loadWarmReuseEvidenceByConsumer, readWarmReuseEvidence } from './warm-reuse-evidence.js';
 import { postprocessSiWarmChild } from './pod-si-warm-host.js';
@@ -60,13 +62,20 @@ knownGithubCaller();
 // 이 파일의 무대는 고정 입력이다 — 하니스가 자식에게 주입한 런/카드 식별자와 호스트 git 훅이 새어 들어오면
 // orchestrateSelfDev 가 카드 경계로 판정하고 임시 저장소 push 가 훅에 막혀 무대가 흔들린다. 시험 프로세스 사본만 정리한다.
 let originalInjectedEnv: Record<string, string | undefined> = {};
+let policySpies: Array<{ mockRestore(): void }> = [];
 beforeEach(() => {
+  policySpies = [
+    spyOn(llmDecide, 'decidedSnapshotStamp').mockReturnValue({ revision: null, phase: 'normal' }),
+    spyOn(llmDecide, 'decidedPodAccountPolicy').mockReturnValue(undefined),
+    spyOn(paidProvider, 'paidFallbackAllowed').mockReturnValue(true),
+  ];
   originalInjectedEnv = Object.fromEntries(['ELANOUS_TASK_CARD_ID', 'ELANOUS_RUN_ID', 'ELANOUS_PARENT_RUN_ID', 'GIT_CONFIG_GLOBAL']
     .map((key) => [key, process.env[key]]));
   for (const injected of ['ELANOUS_TASK_CARD_ID', 'ELANOUS_RUN_ID', 'ELANOUS_PARENT_RUN_ID']) delete process.env[injected];
   process.env.GIT_CONFIG_GLOBAL = '/dev/null';
 });
 afterEach(() => {
+  for (const spy of policySpies) spy.mockRestore();
   for (const [key, value] of Object.entries(originalInjectedEnv)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -110,7 +119,9 @@ test('manifest config snapshot: allowlisted settings, deterministic hash and exi
   const applied = calls.filter((c) => c.args.endsWith('apply -f -')).map((c) => JSON.parse(c.input!));
   const secret = applied.find((m) => m.kind === 'Secret');
   const job = applied.find((m) => m.kind === 'Job');
-  const effective = buildPodConfigSnapshot(config, { steps: ['codex-rotate', 'grok'], overage: 'balance', worktreeAddTimeoutSec: 1200 });
+  const effective = buildPodConfigSnapshot(config, { steps: ['codex-rotate', 'grok'], overage: 'balance', worktreeAddTimeoutSec: 1200, policyStamp: { revision: null, phase: 'normal' } });
+  expect(effective.hash).toBe('30777b8c4d9a5a9e60f0e4db5ec76ac13cfddb4d3e991f0c43e8d9e947b741b8');
+  expect(JSON.parse(secret.stringData['config-snapshot.json']).policy).toEqual({ pack: 'llm-accounts', revision: null, phase: 'normal' });
   expect(secret.stringData['llm-fallback-config.json']).toBe(effective.configJson);
   expect(secret.stringData['config-snapshot.json']).toBe(effective.envelopeJson);
   expect(job.metadata.annotations['elanous.config-snapshot-sha256']).toBe(effective.hash);
@@ -2208,7 +2219,7 @@ describe('podSelfImplementSpawn', () => {
   test('self orchestrate CLI passes its actual supervise option into the Pod launch', () => {
     const source = readFileSync(new URL('../../index.ts', import.meta.url), 'utf8');
     const action = source.slice(source.indexOf(".command('orchestrate [goals...]')"), source.indexOf("selfOrchestrateCmd.on('option:help-all'"));
-    expect(action).toContain('const podBase = { hostSupervised: opts.supervise === true,');
+    expect(action).toContain('const podBase = { ...repoOptions, hostSupervised: opts.supervise === true,');
     expect(action).toContain('rotationAccounts = plan.accounts');
     expect(action).toContain('{ accountBroker, rotationAccounts }');
     expect(action).toContain("podSpawn = await (await import('./task-orchestrator/surfaces/pod-si-warm-entry.js'))");
@@ -2342,12 +2353,17 @@ describe('podSelfImplementSpawn', () => {
         return path;
       }, removeTemp: (path: string) => rmSync(path, { recursive: true, force: true }), acquire: async () => () => {}, interference: async () => ({ passed: true }), log: () => {},
     };
-    const { k } = fakeKubectl(['Complete'], `${json}\n`);
-    const r = await podSelfImplementSpawn({ kubectl: k, sleep: async () => {}, credentials: CREDS, hostRegate: (request) => runHostRegate(request, deps) })({ feature: 'real regate', spaceId: 'pod-real-regate', autoMerge: true }).done;
-    expect(ghCalls).toContain(`gh pr merge 9 --squash --match-head-commit ${head}`);
-    expect(ghCalls.some((call) => /^git fetch --no-write-fetch-head origin \+refs\/heads\/main:refs\/elanous\/regate\/[^ ]+\/base$/.test(call))).toBe(true);
-    expect(ghCalls.some((call) => /^git fetch --no-write-fetch-head origin \+refs\/pull\/9\/head:refs\/elanous\/regate\/[^ ]+\/head$/.test(call))).toBe(true);
-    expect(r.disposition).toMatchObject({ stage: 'merged', merged: true, hostRegate: { passed: true } });
+    const stateRoot = mkdtempSync(join(tmpdir(), 'pod-regate-state-'));
+    try {
+      const { k } = fakeKubectl(['Complete'], `${json}\n`);
+      const r = await podSelfImplementSpawn({ kubectl: k, sleep: async () => {}, credentials: CREDS, hostRegate: (request) => runHostRegate(request, { ...deps, freezeRoot: stateRoot, prodFreezeRoot: stateRoot }) })({ feature: 'real regate', spaceId: 'pod-real-regate', autoMerge: true }).done;
+      expect(ghCalls).toContain(`gh pr merge 9 --squash --match-head-commit ${head}`);
+      expect(ghCalls.some((call) => /^git fetch --no-write-fetch-head origin \+refs\/heads\/main:refs\/elanous\/regate\/[^ ]+\/base$/.test(call))).toBe(true);
+      expect(ghCalls.some((call) => /^git fetch --no-write-fetch-head origin \+refs\/pull\/9\/head:refs\/elanous\/regate\/[^ ]+\/head$/.test(call))).toBe(true);
+      expect(r.disposition).toMatchObject({ stage: 'merged', merged: true, hostRegate: { passed: true } });
+    } finally {
+      rmSync(stateRoot, { recursive: true, force: true });
+    }
   });
 
   describe('FREEZE-POD: the host is the only merger of a Pod run, so its landing freeze holds Pod runs', () => {
@@ -6800,7 +6816,8 @@ fi
       await podSelfImplementSpawn({ kubectl: human.k, credentials: CREDS, env: { ELANOUS_HOST_ID: 'frozen-human-host' }, githubInstallation: () => null, sleep: async () => {} })({ spaceId: 'human-token', feature: 'x' }).done;
       const [secret, job] = human.calls.filter((call) => call.args.endsWith('apply -f -')).map((call) => JSON.parse(call.input!));
       const configSnapshot = buildPodConfigSnapshot({ llm: {} } as UserConfig,
-        { steps: ['codex-rotate', 'grok'], overage: 'stop', worktreeAddTimeoutSec: 1200 });
+        { steps: ['codex-rotate', 'grok'], overage: 'stop', worktreeAddTimeoutSec: 1200, policyStamp: { revision: null, phase: 'normal' } });
+      expect(configSnapshot.hash).toBe('cdc57c6307ad28e30cfa98bf5b38c7acb7591b11ee22e581c9771996d7e84622');
       expect(secret.stringData).toEqual({ 'elanous-auth.json': CREDS().elanousAuth, 'codex-auth.json': CREDS().codexAuth, 'gh-token': CREDS().ghToken,
         feature: 'x', 'llm-fallback-config.json': configSnapshot.configJson, 'config-snapshot.json': configSnapshot.envelopeJson });
       const child = job.spec.template.spec.containers[0];
@@ -6826,8 +6843,9 @@ fi
       expectedHumanJob.spec.template.metadata.annotations = job.spec.template.metadata.annotations;
       const provenanceEnv = child.env.filter((entry: { name: string }) => POD_PROVENANCE_ENV_NAMES.includes(entry.name));
       const frozenEnv = expectedHumanJob.spec.template.spec.containers[0].env as Array<{ name: string; value?: string }>;
-      // POD-INPLACE-WORKTREE: the explicit disabled default and single-child guard are the only new env fields.
+      // Paid fallback is carried from the host, alongside the disabled in-place default and single-child guard.
       frozenEnv.splice(frozenEnv.findIndex((entry) => entry.name === 'ELANOUS_SUBSTRATE') + 1, 0,
+        { name: 'ELANOUS_PAID_FALLBACK', value: '1' },
         { name: 'ELANOUS_CODEX_QUOTA_POLICY', value: 'within-quota' },
         { name: 'ELANOUS_POD_SINGLE_CHILD', value: '1' }, { name: 'ELANOUS_POD_INPLACE_WORKTREE', value: '0' });
       frozenEnv.splice(frozenEnv.findIndex((entry) => entry.name === 'ELANOUS_HOST_ID') + 1, 0, ...provenanceEnv);

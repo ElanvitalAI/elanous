@@ -22,8 +22,10 @@ import type { Database } from 'bun:sqlite';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { debug } from '../debug/log.js';
-import { knobPath, loadElanLedgerPolicy, readKnobs } from '../kit/elan-ledger/index.js';
+import { readKnobs } from '../kit/elan-ledger/knob.js';
+import { knobPath, loadElanLedgerPolicy } from '../kit/elan-ledger/policy.js';
 import { graphDigest, resultFingerprint, warnMemo } from './trigger-memo.js';
 import { stableTriggerFile } from './trigger-install-paths.js';
 
@@ -94,6 +96,9 @@ export function ensureLaunchTable(db: Database): void {
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_graph ON graph_trigger_launches (graph_id, status)');
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_recent ON graph_trigger_launches (graph_id, started_at)');
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_memo ON graph_trigger_launches (graph_id, started_at) WHERE ended_at IS NOT NULL');
+  // TRIGGER-TICK-BY-INDEX: the last launched window of a trigger, and the launches of the last minutes, without a walk through all of them.
+  db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_window ON graph_trigger_launches (graph_id, window)');
+  db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_started ON graph_trigger_launches (started_at)');
   // One OPEN launch per (trigger, window, attempt): a racing tick inserts nothing; a manual re-arm after the run ended may launch again.
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS graph_trigger_launches_open_key ON graph_trigger_launches (launch_key) WHERE status = 'running'");
   db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_memo_alarms (
@@ -424,11 +429,11 @@ export function capDeferredSinceLastStart(db: Database, graphId: string): number
  */
 export function oldestCapDeferredWindows(db: Database): Map<string, string> {
   ensureLaunchTable(db);
-  const rows = db.query(`SELECT f.graph_id, MIN(f.window) AS w FROM graph_trigger_fires f
-      LEFT JOIN (SELECT graph_id, MAX(window) AS lw FROM graph_trigger_launches GROUP BY graph_id) l ON l.graph_id = f.graph_id
-      WHERE f.window > COALESCE(l.lw, '')
-        AND ((f.status = 'retry-wait' AND f.error LIKE 'deferred: run_concurrency%') OR (f.status = 'stale-skipped' AND f.error LIKE 'coalesced: cap-deferred%'))
-      GROUP BY f.graph_id`).all() as { graph_id: string; w: string }[];
+  // trigger by trigger, so only the fires after its last launch are read
+  const rows = db.query(`SELECT * FROM (SELECT g.graph_id, (SELECT MIN(f.window) FROM graph_trigger_fires f WHERE f.graph_id = g.graph_id
+        AND f.window > COALESCE((SELECT MAX(l.window) FROM graph_trigger_launches l WHERE l.graph_id = g.graph_id), '')
+        AND ((f.status = 'retry-wait' AND f.error LIKE 'deferred: run_concurrency%') OR (f.status = 'stale-skipped' AND f.error LIKE 'coalesced: cap-deferred%'))) AS w
+      FROM (SELECT DISTINCT graph_id FROM graph_trigger_fires) g) WHERE w IS NOT NULL ORDER BY graph_id`).all() as { graph_id: string; w: string }[];
   return new Map(rows.map(r => [r.graph_id, r.w]));
 }
 
@@ -466,7 +471,7 @@ export function ordinaryAged(aging: OrdinaryAging, nowMs: number, lastStart: str
   return nowMs - Date.parse(lastStart) > aging.cadenceFactor * cadenceMs;
 }
 
-/** Launch rows started inside the window ending at `nowMs` (the start-rate ledger · index on started_at not needed at this size). */
+/** Launch rows started inside the window ending at `nowMs` (the start-rate ledger). */
 export function recentLaunchStarts(db: Database, nowMs: number, windowSec: number): number {
   ensureLaunchTable(db);
   const since = new Date(nowMs - windowSec * 1000).toISOString();
@@ -488,7 +493,8 @@ function recentFirstAttempts(db: Database, nowMs: number, windowSec: number, ids
   ensureLaunchTable(db);
   const since = new Date(nowMs - windowSec * 1000).toISOString();
   let n = 0;
-  for (const r of db.query('SELECT graph_id, COUNT(*) AS n FROM graph_trigger_launches WHERE started_at > ? AND attempt <= 1 GROUP BY graph_id').all(since) as { graph_id: string; n: number }[]) {
+  // `+graph_id`: grouping by the bare column makes SQLite walk every launch in (graph_id, …) order instead of the few of the window
+  for (const r of db.query('SELECT graph_id, COUNT(*) AS n FROM graph_trigger_launches WHERE started_at > ? AND attempt <= 1 GROUP BY +graph_id').all(since) as { graph_id: string; n: number }[]) {
     if (ids.has(r.graph_id)) n += r.n;
   }
   return n;
@@ -1106,7 +1112,7 @@ export async function defaultTriggerBrain(): Promise<TriggerBrain | null> {
 /** Node ids of a graph file that call an LLM themselves: prompt · classify · decision with `mode: llm`. Unreadable file → []. */
 export function graphLlmNodes(graphPath: string): string[] {
   try {
-    const doc = parseYaml(readFileSync(graphPath, 'utf8')) as { nodes?: Array<{ node_id?: string; kind?: string; decision?: { mode?: string } }> };
+    const doc = readGraphFile(graphPath) as { nodes?: Array<{ node_id?: string; kind?: string; decision?: { mode?: string } }> };
     return (doc?.nodes ?? []).filter(n => n && (n.kind === 'prompt' || n.kind === 'classify' || (n.kind === 'decision' && n.decision?.mode === 'llm')))
       .map(n => String(n.node_id ?? '?'));
   } catch { return []; }

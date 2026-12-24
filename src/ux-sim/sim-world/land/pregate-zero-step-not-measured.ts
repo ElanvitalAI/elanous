@@ -1,9 +1,11 @@
 // PREGATE-ZERO-STEP-NOT-MEASURED — 12-23: 24 spots without one small file ended every pregate with «FileNotFoundError» and no step,
 // and each was written as the PR's own red. The real receipt reader and the real land tick run here; only the launch is recorded.
+import { createHash } from 'node:crypto';
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { redReceipts } from '../../../cli/land-graph-cli.js';
 import { pregateLaneDir } from '../../../kit/receipt/index.js';
+import { classifyPregateRed } from '../../../kit/fleet-conductor/pregate-red.js';
 import { tickLand, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -71,6 +73,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const fetch = make(52201);
     seal(fetch, 'spot-a', 'fetch-head_RED', [ok, { name: 'fetch-head', exit: 128 }]);
     await see('setup step', fetch, ['wait', 'no-receipt', ['spot-a']]);
+
+    // 12-24: a spot whose main was older than the base of the PR. Every step went well, and five such reds became repair goals with nothing to repair.
+    const oldMain = make(53556);
+    seal(oldMain, 'spot-a', 'LAND_BASE_NOT_MAIN_ANCESTOR', [ok, { name: 'diff-check', exit: 0 }]);
+    await see('old main of the server', oldMain, ['wait', 'no-receipt', ['spot-a']]);
+    // The fleet reads the same receipts: 'host' measures again on another server, 'defect' starts a repair.
+    const fleet = (failure: string) => {
+      const receipt = JSON.stringify({ status: 'RED', pr: 53556, head: oldMain.head, failure, steps: [ok, { name: 'diff-check', exit: 0 }] });
+      return classifyPregateRed(createHash('sha256').update(receipt).digest('hex'), receipt, '', 53556, oldMain.head);
+    };
+    got.fleet = [fleet('LAND_BASE_NOT_MAIN_ANCESTOR'), fleet('ISOLATION_DELTA_RED')]; want.fleet = ['host', 'defect'];
 
     // A run that did reach the PR keeps its red, with or without a failed step.
     const real = make(52193);

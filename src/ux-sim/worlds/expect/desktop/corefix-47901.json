@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-47901": {
+      "expect": "green",
+      "reason": "The shipped gen3d command writes a viewer containing its GLB beside the result.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

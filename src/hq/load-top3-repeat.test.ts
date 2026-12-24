@@ -53,6 +53,7 @@ test('repeated scene runs preserve the universe ledger and exclude failed append
     const run = () => scene.run({
       ...opts, scenarioId: scene.id, universeRoot: root, random: () => 0,
       device() { throw new Error('unexpected device'); },
+      readProduct() { throw new Error('unexpected product read'); },
       recorder: { ...createSimWorldRecorder({ ...opts, dir: root }), event(_, data) { event = data; } },
     });
     expect((await run()).ok).toBe(true);

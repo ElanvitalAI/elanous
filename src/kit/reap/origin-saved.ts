@@ -28,14 +28,23 @@ export function originAsker(deps: Pick<HandWtAgeDeps, 'git'>, timeoutMs: number)
     if (!seen.has(key)) {
       const r = deps.git(['ls-remote', 'origin'], tree, timeoutMs);
       const rows = r.status === 0 ? lines(r.stdout).map(l => l.split(/\s+/)) : [];
-      seen.set(key, rows.length ? { tips: new Set(rows.map(x => x[0]!)), main: rows.find(x => x[1] === 'refs/heads/main')?.[0] ?? null } : null);
+      // A partial or malformed answer is not confirmation, even if one line happens to name our commit.
+      const valid = rows.length > 0 && rows.every(row => row.length === 2
+        && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(row[0]!)
+        && (row[1] === 'HEAD' || /^refs\/[^\s]+$/u.test(row[1]!)));
+      seen.set(key, valid ? { tips: new Set(rows.map(x => x[0]!)), main: rows.find(x => x[1] === 'refs/heads/main')?.[0] ?? null } : null);
     }
     return seen.get(key)!;
   };
+  const unfetched = new Set<string>();   // a main that origin did not hand over is asked for once per pass, not once per folder
   /** origin's main, here to compare with: fetched by its own name when this repository does not hold it yet (no ref is written). */
   const holds = (tree: string, sha: string): boolean => {
     const has = () => deps.git(['cat-file', '-e', `${sha}^{commit}`], tree).status === 0;
-    return has() || (deps.git(['fetch', '-q', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', 'refs/heads/main'], tree, timeoutMs).status === 0 && has());
+    if (has()) return true;
+    if (unfetched.has(sha)) return false;
+    const came = deps.git(['fetch', '-q', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', 'refs/heads/main'], tree, timeoutMs).status === 0 && has();
+    if (!came) unfetched.add(sha);
+    return came;
   };
   return (tree, starts) => {
     if (!starts.length) return 'unasked';

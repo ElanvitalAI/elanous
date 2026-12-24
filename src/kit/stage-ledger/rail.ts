@@ -13,8 +13,12 @@
 //          판단 근거 = rail.yaml (pure functions here) / 수복과 인계 = actor-less → refused (no install) ⊕ incident
 //          rail-actor-missing:<host>:<kind> to the owner (kit/incident ladder · liaison fan-out RAIL-CANARY · OP); a request row that
 //          cannot be written refuses the work too (no unrecorded install); a lost result row leaves the request «open».
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
-import { appendStage, loadStagePolicy, parseStagePolicy, pathOf, projectStage, readStage, requestId, type StagePolicyBase, type StageRow } from './index.js';
+import { dirname, join } from 'node:path';
+import { AUDIT_KEEP } from '../audit-ledger/index.js';
+import { withFileLockSync } from '../../storage/file-lock.js';
+import { appendStage, loadStagePolicy, parseStagePolicy, pathOf, projectStage, readStage, requestId, stageLedgerPath, type StagePolicyBase, type StageRow } from './index.js';
 
 export const RAIL_STAGE = 'rail';
 /** The actor written on a refused row (the shared kit never writes an empty actor). */
@@ -95,15 +99,19 @@ export function loadRailPolicy(root?: string): { policy: RailPolicy | null; erro
 
 const ACTOR_RE = /^[A-Za-z][A-Za-z0-9._:/@-]{0,79}$/u;
 /** The actor: the first set env name the YAML lists · else a person at a terminal (`human:<user>`) when the YAML allows it ·
- *  else null (refused). An actor that is not a plain name is refused (no free text in the actor column). */
+ *  else null (refused). An env actor that is not a plain name is refused (no free text in the actor column). */
 export function resolveActor(policy: Pick<RailPolicy, 'actorEnv' | 'terminalHuman'>, env: Readonly<Record<string, string | undefined>>, terminal: { tty: boolean; user: string | null }): { actor: string; basis: string } | null {
   for (const name of policy.actorEnv) {
     const v = env[name]?.trim();
     if (v) return ACTOR_RE.test(v) ? { actor: v, basis: `env:${name}` } : null;
   }
-  if (policy.terminalHuman && terminal.tty && terminal.user && ACTOR_RE.test(`human:${terminal.user}`)) return { actor: `human:${terminal.user}`, basis: 'terminal' };
-  return null;
+  if (!policy.terminalHuman || !terminal.tty || !terminal.user) return null;
+  // A Windows account may be «홍길동» or «John Smith»: still a person at a terminal, so never refused for the name. Such a name is not
+  // written (the column takes plain names only) — the person is recorded as the fixed name below.
+  const named = `human:${terminal.user}`;
+  return { actor: ACTOR_RE.test(named) ? named : UNNAMED_PERSON, basis: 'terminal' };
 }
+const UNNAMED_PERSON = 'human:terminal';
 
 // ── the door ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -113,6 +121,10 @@ export interface RailIo {
   readonly host: string;
   /** The incident port (kit/incident raise) — an actor-less request opens one incident to the owner. */
   readonly incident?: (i: { key: string; owner: string; severity: string; detail: string; refs: readonly string[] }) => void;
+  /** Optional process id override for the request (defaults to process.pid). */
+  readonly pid?: number;
+  /** Optional liveness probe override for tests/sims (defaults to OS kill(pid, 0) + Linux zombie check). */
+  readonly isPidAlive?: (pid: number) => boolean;
 }
 export interface RailRequestInput {
   readonly kind: string;
@@ -146,17 +158,283 @@ export function openRequest(io: RailIo, input: RailRequestInput, now: Date = new
       detail: `rail ${input.kind} 요청에 행위자 없음 — 거부(설치 안 함) · 호스트 ${io.host} · 문 ${input.door}${target ? ` · 대상 ${target.slice(0, 12)}` : ''}` }); } catch { /* the refused row is the record */ }
     return { ok: false, id, reason, incidentKey: key };
   }
-  if (!appendStage(io.stateRoot, row(input.actor.actor, {}, { actorBasis: input.actor.basis }))) return { ok: false, id, reason: 'rail ledger write failed', incidentKey: null };
+  reconcileDeadRailRequests(io.stateRoot, { policy: p, localHost: io.host, isPidAlive: io.isPidAlive, now });
+  const pid = io.pid ?? process.pid;
+  if (!appendStage(io.stateRoot, row(input.actor.actor, {}, { actorBasis: input.actor.basis, pid }))) return { ok: false, id, reason: 'rail ledger write failed', incidentKey: null };
+  persistOpenRequest(io.stateRoot, { id, kind: input.kind, door: input.door, host: io.host, actor: input.actor.actor, target: input.target ?? null, pid, at: now.toISOString() });
   return { ok: true, id };
 }
 
+function isLinuxZombie(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    return closeParen >= 0 && stat.slice(closeParen + 2).startsWith('Z ');
+  } catch {
+    return false;
+  }
+}
+
+/** True when `pid` is a live non-zombie process on this host (ESRCH -> false; EPERM -> true). */
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ESRCH') return false;
+  }
+  return !isLinuxZombie(pid);
+}
+
+const heldRailReconcileLocks = new Set<string>();
+
+function lockPidAlive(path: string, emptyGraceMs = 200): boolean | null {
+  let raw: string;
+  try { raw = readFileSync(path, 'utf8').trim(); } catch { return null; }
+  const pid = raw ? Number(raw) : 0;
+  if (!Number.isInteger(pid) || pid <= 0) {
+    try { return Date.now() - statSync(path).mtimeMs >= emptyGraceMs ? false : null; }
+    catch { return null; }
+  }
+  return isProcessAlive(pid);
+}
+
+function tryAcquireLock(path: string): number | null {
+  try {
+    const fd = openSync(path, 'wx');
+    writeSync(fd, String(process.pid));
+    return fd;
+  } catch {
+    return null;
+  }
+}
+
+function tryBreakAndAcquireLock(path: string, breakPath: string): number | null {
+  let bfd = tryAcquireLock(breakPath);
+  if (bfd === null) {
+    if (lockPidAlive(breakPath, 500) === false) {
+      try { unlinkSync(breakPath); } catch { /* another breaker won */ }
+      bfd = tryAcquireLock(breakPath);
+    }
+    if (bfd === null) return null;
+  }
+  try {
+    if (lockPidAlive(path) !== false) return null;
+    try { unlinkSync(path); } catch { /* already gone */ }
+    return tryAcquireLock(path);
+  } finally {
+    try { closeSync(bfd); } catch { /* closed */ }
+    try { unlinkSync(breakPath); } catch { /* removed */ }
+  }
+}
+
+function withRailReconcileLock<T>(stateRoot: string, fn: () => T, onBusy: () => T, waitMs = 3000): T {
+  const path = join(dirname(stageLedgerPath(stateRoot, RAIL_STAGE)), 'rail-reconcile.lock');
+  const breakPath = `${path}.break`;
+  if (heldRailReconcileLocks.has(path)) return fn();
+  try { mkdirSync(dirname(path), { recursive: true }); } catch { /* openSync reports failure */ }
+  const until = Date.now() + waitMs;
+  let fd: number | null = null;
+  while (fd === null) {
+    fd = tryAcquireLock(path);
+    if (fd !== null) break;
+    if (Date.now() > until) return onBusy();
+    if (lockPidAlive(path) === false) {
+      fd = tryBreakAndAcquireLock(path, breakPath);
+      if (fd !== null) break;
+      continue;
+    }
+    // Give the current lock holder time to finish before retrying, bounded by waitMs.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  heldRailReconcileLocks.add(path);
+  try { return fn(); } finally {
+    heldRailReconcileLocks.delete(path);
+    try { closeSync(fd); } catch { /* closed */ }
+    try { unlinkSync(path); } catch { /* removed */ }
+  }
+}
+
+interface PersistedOpenRailRequest {
+  readonly id: string;
+  readonly kind: string;
+  readonly door: string;
+  readonly host: string;
+  readonly actor: string;
+  readonly target: string | null;
+  readonly pid: number;
+  readonly at: string;
+}
+
+const openRequestsDir = (stateRoot: string): string => join(dirname(stageLedgerPath(stateRoot, RAIL_STAGE)), 'rail-open');
+const openRequestPath = (stateRoot: string, id: string): string => join(openRequestsDir(stateRoot), `${encodeURIComponent(id)}.json`);
+
+function persistOpenRequest(stateRoot: string, req: PersistedOpenRailRequest): void {
+  try {
+    const file = openRequestPath(stateRoot, req.id);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(req));
+  } catch { /* fail-soft: request row is already in the stage ledger */ }
+}
+
+function removeOpenRequest(stateRoot: string, id: string): void {
+  try { unlinkSync(openRequestPath(stateRoot, id)); } catch { /* absent */ }
+}
+
+function readPersistedOpenRequests(stateRoot: string): PersistedOpenRailRequest[] {
+  let dir: string;
+  try { dir = openRequestsDir(stateRoot); } catch { return []; }
+  let files: string[];
+  try { files = readdirSync(dir); } catch { return []; }
+  const out: PersistedOpenRailRequest[] = [];
+  for (const name of files) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const v = JSON.parse(readFileSync(join(dir, name), 'utf8')) as unknown;
+      if (isObj(v) && typeof v.id === 'string' && typeof v.kind === 'string' && typeof v.door === 'string'
+        && typeof v.host === 'string' && typeof v.actor === 'string' && typeof v.pid === 'number') {
+        out.push({ id: v.id, kind: v.kind, door: v.door, host: v.host, actor: v.actor, target: typeof v.target === 'string' ? v.target : null, pid: v.pid, at: typeof v.at === 'string' ? v.at : '' });
+      }
+    } catch { /* skip malformed file */ }
+  }
+  return out;
+}
+
+function claimRailClose(stateRoot: string, id: string): (() => void) | null {
+  try {
+    const claimPath = join(dirname(stageLedgerPath(stateRoot, RAIL_STAGE)), 'rail-claims', `${encodeURIComponent(id)}.claim`);
+    mkdirSync(dirname(claimPath), { recursive: true });
+    let fd: number;
+    try { fd = openSync(claimPath, 'wx'); }
+    catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || lockPidAlive(claimPath) !== false) return null;
+      // Called under the reconciliation lock: a dead holder may have died before appending.
+      unlinkSync(claimPath);
+      fd = openSync(claimPath, 'wx');
+    }
+    try { writeSync(fd, String(process.pid)); } finally { try { closeSync(fd); } catch { /* closed */ } }
+    return () => { try { unlinkSync(claimPath); } catch { /* removed */ } };
+  } catch {
+    return null;
+  }
+}
+
+/** Read every well-formed rail row across rotated generations and the live ledger file (no 5000-row or 2MB tail cap). */
+export function readAllRailRows(stateRoot: string): StageRow[] {
+  let base: string;
+  try { base = stageLedgerPath(stateRoot, RAIL_STAGE); } catch { return []; }
+  const files: string[] = [];
+  for (let i = AUDIT_KEEP; i >= 1; i--) {
+    const rotated = `${base}.${i}`;
+    if (existsSync(rotated)) files.push(rotated);
+  }
+  if (existsSync(base)) files.push(base);
+  const out: StageRow[] = [];
+  for (const file of files) {
+    let text: string;
+    try { text = readFileSync(file, 'utf8'); } catch { continue; }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const v = JSON.parse(line) as unknown;
+        if (isObj(v) && v.stage === RAIL_STAGE && typeof v.id === 'string') out.push(v as unknown as StageRow);
+      } catch { /* skip malformed line */ }
+    }
+  }
+  return out;
+}
+
+export interface ReconcileDeadRailOpts {
+  readonly policy?: RailPolicy | null;
+  readonly localHost?: string;
+  readonly isPidAlive?: (pid: number) => boolean;
+  readonly now?: Date;
+}
+
+/** Close open rail requests on `localHost` whose owning process is dead with a single `lost` result row.
+ *  Requests from another host, legacy rows without a pid, or rows whose pid is alive (including reused pids) are left open. */
+export function reconcileDeadRailRequests(stateRoot: string, opts: ReconcileDeadRailOpts = {}): number {
+  return withRailReconcileLock(stateRoot, () => {
+    const rows = readAllRailRows(stateRoot);
+    const persisted = readPersistedOpenRequests(stateRoot);
+    if (!rows.length && !persisted.length) return 0;
+
+    const closedIds = new Set<string>();
+    const requestPid = new Map<string, unknown>();
+    for (const r of rows) {
+      if (r.phase === 'request') requestPid.set(r.id, r.meta?.pid);
+      if (r.phase === 'result') closedIds.add(r.id);
+    }
+
+    const candidates = new Map<string, { id: string; kind: string; door: string; host: string; actor: string; target: string | null; pid: unknown }>();
+    for (const entry of projectRail(rows).entries) {
+      if (entry.outcome !== 'open') { closedIds.add(entry.id); continue; }
+      candidates.set(entry.id, { id: entry.id, kind: entry.kind, door: entry.door, host: entry.host, actor: entry.actor ?? NO_ACTOR, target: entry.target, pid: requestPid.get(entry.id) });
+    }
+    for (const p of persisted) {
+      if (closedIds.has(p.id)) { removeOpenRequest(stateRoot, p.id); continue; }
+      if (!candidates.has(p.id)) candidates.set(p.id, { id: p.id, kind: p.kind, door: p.door, host: p.host, actor: p.actor, target: p.target, pid: p.pid });
+    }
+    if (!candidates.size) return 0;
+
+    const policy = opts.policy ?? loadRailPolicy().policy;
+    if (!policy) return 0;
+    const localHost = opts.localHost ?? defaultHost();
+    const isAlive = opts.isPidAlive ?? isProcessAlive;
+    const now = opts.now ?? new Date();
+    let count = 0;
+    for (const entry of candidates.values()) {
+      if (entry.host !== localHost) continue;
+      const pid = entry.pid;
+      if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) continue;
+      if (isAlive(pid)) continue;
+      const releaseClaim = claimRailClose(stateRoot, entry.id);
+      if (!releaseClaim) continue;
+      // A previous claimant may have appended before it died; check again after acquiring.
+      if (readAllRailRows(stateRoot).some(r => r.id === entry.id && r.phase === 'result')) {
+        removeOpenRequest(stateRoot, entry.id);
+        continue;
+      }
+      if (closeRequest(
+        { stateRoot, policy, host: entry.host },
+        { id: entry.id, kind: entry.kind, door: entry.door, actor: entry.actor },
+        { rc: null, outcome: 'failed', detail: `process ${pid} lost before closing`, target: entry.target },
+        now,
+      )) {
+        removeOpenRequest(stateRoot, entry.id);
+        count++;
+      } else {
+        releaseClaim();
+      }
+    }
+    return count;
+  }, () => 0);
+}
+
 /** Close a request with its result (fail-soft — a missing result leaves the request «open» in the projection). */
-export function closeRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }, r: { rc: number | null; outcome?: RailOutcome; detail?: string | null; target?: string | null; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[]; installedHosts?: readonly string[]; oldScreens?: readonly RailOldScreen[] }, now: Date = new Date()): boolean {
+export function closeRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }, r: { rc: number | null; outcome?: RailOutcome; detail?: string | null; target?: string | null; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[]; installedHosts?: readonly string[]; namedHosts?: boolean; oldScreens?: readonly RailOldScreen[] }, now: Date = new Date()): boolean {
   const outcome: RailOutcome = r.outcome ?? (r.rc === 0 ? 'ok' : 'failed');
-  return appendStage(io.stateRoot, { stage: RAIL_STAGE, id: req.id, phase: 'result', at: now.toISOString(), actor: req.actor, reason: `rc=${r.rc ?? 'none'}`,
+  const ok = appendStage(io.stateRoot, { stage: RAIL_STAGE, id: req.id, phase: 'result', at: now.toISOString(), actor: req.actor, reason: `rc=${r.rc ?? 'none'}`,
     path: pathOf(io.policy.paths, { kind: req.kind }), subject: io.host, outcome: outcome === 'up-to-date' ? 'same' : outcome === 'ok' ? 'done' : outcome === 'refused' ? 'refused' : 'lost',
-    meta: { rc: r.rc, ...(clip(r.detail, 400) ? { detail: clip(r.detail, 400) } : {}), ...(clip(r.target, 64) ? { target: clip(r.target, 64) } : {}), ...(r.patchPaths?.length ? { patchPaths: r.patchPaths } : {}),
-      ...(r.isolatedHosts?.length ? { isolatedHosts: r.isolatedHosts } : {}), ...(r.failedHosts?.length ? { failedHosts: r.failedHosts } : {}), ...(r.installedHosts?.length ? { installedHosts: r.installedHosts } : {}), ...(r.oldScreens?.length ? { oldScreens: r.oldScreens } : {}) } });
+    meta: { kind: req.kind, host: io.host, door: req.door, rc: r.rc, ...(clip(r.detail, 400) ? { detail: clip(r.detail, 400) } : {}), ...(clip(r.target, 64) ? { target: clip(r.target, 64) } : {}), ...(r.patchPaths?.length ? { patchPaths: r.patchPaths } : {}),
+      ...(r.isolatedHosts?.length ? { isolatedHosts: r.isolatedHosts } : {}), ...(r.failedHosts?.length ? { failedHosts: r.failedHosts } : {}), ...(r.installedHosts?.length ? { installedHosts: r.installedHosts } : {}), ...(r.namedHosts ? { namedHosts: true } : {}), ...(r.oldScreens?.length ? { oldScreens: r.oldScreens } : {}) } });
+  if (ok) removeOpenRequest(io.stateRoot, req.id);
+  return ok;
+}
+
+/** Recover one interrupted request on takeover. Serialize recoverers and refuse unreadable or malformed ledgers. */
+export function closeInterruptedRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }): boolean {
+  const path = stageLedgerPath(io.stateRoot, RAIL_STAGE);
+  try {
+    return withFileLockSync(`${path}.result.lock`, () => {
+      const text = readFileSync(path, 'utf8');
+      const rows: StageRow[] = text.split('\n').filter(line => line.trim()).map(line => JSON.parse(line) as StageRow);
+      const request = rows.find(r => r.stage === RAIL_STAGE && r.id === req.id && r.phase === 'request');
+      if (!request) return false;
+      if (rows.some(r => r.stage === RAIL_STAGE && r.id === req.id && r.phase === 'result')) return true;
+      return closeRequest(io, req, { rc: null, outcome: 'failed', detail: 'execution interrupted; result unknown' });
+    }, { breakDeadHolder: true });
+  } catch { return false; }
 }
 
 /** RAIL-INSTALL-FAIL-NO-REASON r1b: every host that failed in one rail request and why (one line) — kept whatever the verdict. */
@@ -174,16 +452,21 @@ export const hqInstalled = (e: { readonly outcome?: unknown; readonly rc?: unkno
 export interface RailIsolatedHost { readonly host: string; readonly detail: string; readonly pinnedSha: string; readonly installedSha: string | null; readonly transportRc?: number; readonly disposable?: true }
 
 /** request → work → result in one call. The work never runs when the request is refused. */
-export async function throughDoor<T>(io: RailIo, input: RailRequestInput, work: (id: string) => Promise<{ value: T; rc: number | null; detail?: string | null; target?: string | null; outcome?: RailOutcome; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[]; installedHosts?: readonly string[] }>, now: () => Date = () => new Date()):
+export async function throughDoor<T>(io: RailIo, input: RailRequestInput, work: (id: string) => Promise<{ value: T; rc: number | null; detail?: string | null; target?: string | null; outcome?: RailOutcome; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[]; installedHosts?: readonly string[]; namedHosts?: boolean }>, now: () => Date = () => new Date()):
   Promise<{ refused: true; reason: string; id: string; incidentKey: string | null } | { refused: false; id: string; value: T }> {
   const req = openRequest(io, input, now());
   if (!req.ok) return { refused: true, reason: req.reason, id: req.id, incidentKey: req.incidentKey };
   const ref = { id: req.id, kind: input.kind, door: input.door, actor: input.actor!.actor };
+  // Exit handlers are synchronous; unlike finally they also run on process.exit(). SIGKILL cannot be handled here.
+  const onExit = () => { closeRequest(io, ref, { rc: null, outcome: 'failed', detail: 'process exited; result unknown' }, now()); };
+  process.once('exit', onExit);
   try {
     const r = await work(req.id);
+    process.removeListener('exit', onExit);
     closeRequest(io, ref, r, now());
     return { refused: false, id: req.id, value: r.value };
   } catch (e) {
+    process.removeListener('exit', onExit);
     closeRequest(io, ref, { rc: null, outcome: 'failed', detail: `threw: ${String(e).slice(0, 300)}` }, now());
     throw e;
   }
@@ -201,6 +484,8 @@ export interface RailEntry {
   readonly failedHosts?: readonly RailFailedHost[];
   /** The servers this rail put the build on. A row from before 12-23 17:00 does not say. */
   readonly installedHosts?: readonly string[];
+  /** This rail was for the hosts it was given, so its rc says nothing about the others. */
+  readonly namedHosts?: true;
   readonly oldScreens?: readonly RailOldScreen[];
   /** FLEET-LEAD-INSTALLED-SHA (kind rail): what this rail did on its own host, whatever its rc — one failed remote host makes the rail rc 1/5. */
   readonly hq?: { readonly outcome: RailEntry['outcome']; readonly target: string | null };
@@ -244,6 +529,7 @@ export function projectRail(rows: readonly StageRow[], filter: { host?: string |
       ...(Array.isArray(m.isolatedHosts) ? { isolatedHosts: m.isolatedHosts.filter((h): h is RailIsolatedHost => isObj(h) && typeof h.host === 'string' && typeof h.detail === 'string' && typeof h.pinnedSha === 'string') } : {}),
       ...(Array.isArray(m.failedHosts) ? { failedHosts: m.failedHosts.filter((h): h is RailFailedHost => isObj(h) && typeof h.host === 'string' && typeof h.detail === 'string') } : {}),
       ...(Array.isArray(m.installedHosts) ? { installedHosts: m.installedHosts.filter((h): h is string => typeof h === 'string') } : {}),
+      ...(m.namedHosts === true ? { namedHosts: true as const } : {}),
       ...(Array.isArray(m.oldScreens) ? { oldScreens: m.oldScreens.filter((h): h is RailOldScreen => isObj(h) && typeof h.host === 'string') } : {}) };
   }).filter(e => !filter.host || e.host === filter.host).sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
   for (const [i, e] of entries.entries()) if (e.kind === 'rail') {

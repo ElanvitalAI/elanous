@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-489940": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-489940",
+      "reason": "The proof test passes, an isolated hand board resolves it, and the exact E4 request resumes on a new head or scene. Live board registration is not established."
+    }
+  }
+}

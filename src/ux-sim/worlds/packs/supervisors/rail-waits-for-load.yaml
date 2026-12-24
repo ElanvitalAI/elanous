@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-WAITS-FOR-LOAD
+    module: src/ux-sim/sim-world/supervisors/RAIL-WAITS-FOR-LOAD.ts

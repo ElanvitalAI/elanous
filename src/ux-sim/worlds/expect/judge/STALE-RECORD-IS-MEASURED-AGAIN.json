@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/STALE-RECORD-IS-MEASURED-AGAIN": {
+      "expect": "green",
+      "greenSince": "STALE-RECORD-IS-MEASURED-AGAIN",
+      "reason": "A later landing makes sealed records stale and the shipped step measures fitting take-outs again."
+    }
+  }
+}

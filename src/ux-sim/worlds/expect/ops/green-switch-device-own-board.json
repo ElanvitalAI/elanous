@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-SWITCH-DEVICE-OWN-BOARD": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Device switches reject mismatched board IDs without changing either file."
+    }
+  }
+}

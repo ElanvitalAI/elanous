@@ -9,6 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { fedStatePath, readFacts, recordFact } from '../fed-state/ledger.js';
+import { latestWorldPhase } from './latest-cache.js';
 import { LogStore } from '../mss/logging/log-store.js';
 
 export const WORLD_PHASES = [
@@ -156,9 +157,8 @@ export function readWorldPhase(opts: {
   const policy = loadWorldPhasePolicy(opts.policyPath);
   const ledgerPath = opts.path ?? (opts.root ? fedStatePath(opts.root) : fedStatePath());
   try {
-    const { facts } = readFacts({ path: ledgerPath, only: { types: ['phase'] } });
-    for (let i = facts.length - 1; i >= 0; i -= 1) {
-      const f = facts[i]!;
+    const { row: f } = latestWorldPhase(ledgerPath);
+    if (f) {
       if (f.type === 'phase' && f.kind === 'world.phase' && isWorldPhase(f.state)) {
         return {
           phase: f.state,

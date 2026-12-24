@@ -59,3 +59,12 @@ describe('RUNNER-SPLIT-HANDLER-CALL (src/graph-runner/runner/handler-call.ts)', 
     expect(() => approvalMessage('Ship {{input.missing}}?', {}, false)).toThrow(/is missing/);
   });
 });
+
+test('two-option approval recipes preserve their question and command', () => {
+  const node = { nodeId: 'approve', kind: 'hitl', recipe: 'approval:ship', hitl: { options: [
+    { key: 'y', exit: 'ok' }, { key: 'N', exit: 'fail', default: true },
+  ] } } as unknown as GraphNodeSpec;
+  const result = resolveNodeRecipe(node, { ship: { approval: 'Ship the release?', command: 'echo shipped' } }, new Set());
+  expect(result.approval?.approval).toBe('Ship the release? y → ok, N → fail (default)');
+  expect(result.command?.command).toBe('echo shipped');
+});

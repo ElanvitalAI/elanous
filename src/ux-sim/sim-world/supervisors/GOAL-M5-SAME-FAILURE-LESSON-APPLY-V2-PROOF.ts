@@ -57,4 +57,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ? { ok: true } : { ok: false, reason: 'failed treatment repeated or unchanged memory grew', diff: JSON.stringify(facts) };
     } finally { rmSync(root, { recursive: true, force: true }); }
   },
+}, {
+  id: 'COREFIX-49806',
+  title: 'A grade returning to its previous value is a new transition',
+  async run(ctx) {
+    const failures: string[] = [];
+    const expected = ['auto', 'owner-confirm', 'auto'];
+    for (const part of ['C1', 'E1', 'U1']) {
+      const root = join(ctx.universeRoot, `grade-transition-${part}`);
+      const row = { kind: 't-memory' as const, key: 'queue:car-left-queue:unloaded',
+        at: '2026-12-22T00:00:00.000Z', body: { grade: 'auto', eventId: 'receipt-1', evidence: 'same receipt' } };
+      recordMemory(row, root);
+      recordMemory({ ...row, body: { ...row.body, grade: 'owner-confirm' } }, root);
+      recordMemory(row, root);
+      const actual = readMemory(root).filter(item => item.body.eventId === 'receipt-1').map(item => item.body.grade);
+      if (part === 'E1') {
+        recordMemory({ ...row, body: { ...row.body, eventId: 'receipt-2' } }, root);
+        const before = readMemory(root).length;
+        recordMemory(row, root); // An unchanged pulse stays deduplicated across other evidence.
+        const after = readMemory(root).length;
+        if (after !== before) failures.push(`E1: expected ${before} rows after duplicate, saw ${after}`);
+      }
+      const independent = readMemory(root).filter(item => item.body.eventId === 'receipt-2').length;
+      if (part === 'E1' && independent !== 1) {
+        failures.push(`E1: expected 1 independent receipt, saw ${independent}`);
+      }
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+        failures.push(`${part}: expected auto>owner-confirm>auto, saw ${actual.join('>')}`);
+      }
+    }
+    return failures.length ? { ok: false, reason: failures.join('\u2028'), diff: failures.join('\u2028') } : { ok: true };
+  },
 }];

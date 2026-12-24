@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-REPAIR-READ-BACK-SPEAKS": {
+      "expect": "green",
+      "greenSince": "MAIN-REPAIR-READ-BACK-SPEAKS",
+      "reason": "Read-back main repairs carry their test or explain missing evidence, with retry and ordinary-work boundaries."
+    }
+  }
+}

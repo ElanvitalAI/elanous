@@ -2617,7 +2617,19 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
           for (const candidate of names) {
             try {
               const got = options.kubectl && options.credentials ? await podCodexCredentialWithPrerefresh(candidate, { ...prerefreshDeps, credentials: options.credentials }) : await leaseCredential(candidate);
-              if (got) return { credential: { elanousAuth: got.elanousAuth, codexAuth: got.codexAuth } };
+              if (got) {
+                // Lease credentials are validated by issuePodCodexLease. Two-file credentials
+                // must also be access-only before they can be copied into a Pod Secret.
+                if (got.codexAuth) {
+                  const elanous = JSON.parse(got.elanousAuth) as { providers?: Record<string, { tokens?: { accessToken?: unknown; refreshToken?: unknown } }> };
+                  const codex = JSON.parse(got.codexAuth) as { tokens?: { access_token?: unknown; refresh_token?: unknown } };
+                  const access = elanous.providers?.['openai-codex']?.tokens;
+                  const cli = codex.tokens;
+                  if (typeof access?.accessToken !== 'string' || !access.accessToken.trim() || access.refreshToken
+                    || typeof cli?.access_token !== 'string' || !cli.access_token.trim() || cli.refresh_token) continue;
+                }
+                return { credential: { elanousAuth: got.elanousAuth, codexAuth: got.codexAuth } };
+              }
             } catch { /* Missing/unusable accounts are skipped without exposing credentials. */ }
           }
           return { skipped: 'codex-mirror-missing' };

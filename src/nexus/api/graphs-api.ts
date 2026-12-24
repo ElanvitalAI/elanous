@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { parse as parseYaml } from 'yaml';
+import { graphDocument } from '../../graph-v2/graph-document.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
 import { defaultGraphsDir, loadGraphTemplatesFrom } from '../../self-implement/graph-templates.js';
@@ -211,7 +211,7 @@ function indexByDeclaredId(dir: string): Map<string, { file: string; text: strin
     try { text = readFileSync(join(dir, file), 'utf8'); }
     catch { continue; }
     let raw: unknown;
-    try { raw = parseYaml(text); }
+    try { raw = graphDocument(text, join(dir, file)); }
     catch { continue; }
     const id = raw !== null && typeof raw === 'object' && typeof (raw as { graph_id?: unknown }).graph_id === 'string'
       ? (raw as { graph_id: string }).graph_id
@@ -331,7 +331,7 @@ export function handleGraphsGet(pathname: string, dir = defaultGraphsDir(), deps
     const hit = mineHit ?? coreHit;
     if (!hit) return jsonResponse({ error: 'not-found', id }, 404);
     if (pathname.endsWith('/flat')) {
-      const parsed = parseGraphTemplateYaml(hit.text, hit.file);
+      const parsed = parseGraphTemplateYaml(hit.text, hit.file, join(mineHit ? mineDir : coreDir, hit.file));
       const spec = parsed.template;
       if (!spec || parsed.errors.length) return jsonResponse({ error: 'invalid-graph', id, issues: parsed.errors }, 422);
       try {

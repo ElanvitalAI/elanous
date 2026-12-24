@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,6 +50,25 @@ export function percentile(samples: readonly number[], p: number): number {
   return Number(sorted[idx]!.toFixed(3));
 }
 
+// Per-request async context prevents other concurrently running providers from being
+// subtracted from this request's elapsed time. Values are wall-clock estimates.
+class HandlingTimer {
+  private readonly context = new AsyncLocalStorage<{ external: number }>();
+  readonly samples: number[] = [];
+  async request<T>(fn: () => Promise<T>): Promise<T> {
+    const clock = { external: 0 };
+    const start = performance.now();
+    try { return await this.context.run(clock, fn); }
+    finally { this.samples.push(Math.max(0, performance.now() - start - clock.external)); }
+  }
+  async external<T>(fn: () => Promise<T>): Promise<T> {
+    const clock = this.context.getStore();
+    const start = performance.now();
+    try { return await fn(); }
+    finally { if (clock) clock.external += performance.now() - start; }
+  }
+}
+
 export type RelayCallKind = 'redeem' | 'run' | 'file';
 
 export interface LatencySummary {
@@ -75,6 +95,7 @@ export interface RelayLoad40WorldOptions {
   inject429?: boolean;
   peer?: (request: Request) => string | null;
   payloadPadBytes?: number;
+  handlingTimer?: HandlingTimer;
 }
 
 export interface RelayLoad40World {
@@ -108,6 +129,7 @@ export function createRelayLoad40World(opts: RelayLoad40WorldOptions): RelayLoad
   const holdFirst3d = opts.holdFirst3d ?? true;
   const inject429 = opts.inject429 ?? true;
   const payloadPadBytes = opts.payloadPadBytes ?? 0;
+  const external = <T>(fn: () => Promise<T>): Promise<T> => opts.handlingTimer ? opts.handlingTimer.external(fn) : fn();
 
   const dbPath = join(opts.root, 'grants.db');
   const dbArtifacts = ['', '-wal', '-shm'].map((suffix) => `${dbPath}${suffix}`);
@@ -159,14 +181,14 @@ export function createRelayLoad40World(opts: RelayLoad40WorldOptions): RelayLoad
 
   const mintedKeys = new Map<string, ProviderKeyInfo>();
   const llmKeysClient: LlmKeysClient = {
-    async create(key) {
+    async create(key) { return external(async () => {
       await pause(jitter());
       const seq = mintedKeys.size + 1;
       const hash = `synthetic-or-hash-${seq}`;
       const secret = `sk-or-synthetic-${seq}`;
       mintedKeys.set(hash, { ...key, hash, disabled: false, usageUsd: 0 });
       return { hash, key: secret };
-    },
+    }); },
     async list() { return [...mintedKeys.values()]; },
     async get(hash) { return mintedKeys.get(hash) ?? null; },
     async disable(hash) { const item = mintedKeys.get(hash); if (item) item.disabled = true; },
@@ -178,10 +200,10 @@ export function createRelayLoad40World(opts: RelayLoad40WorldOptions): RelayLoad
     policy: () => policy,
     llmKeysFor: async () => llmKeysClient,
     record: (row) => llmAudit.push(row),
-    fetch: async () => {
+    fetch: async () => external(async () => {
       await pause(jitter());
       return Response.json({ data: [{ b64_json: PNG_B64 }], usage: { cost: 0.04 } });
-    },
+    }),
   });
 
   const mediaPayloads = new Map<string, Uint8Array>();
@@ -193,7 +215,7 @@ export function createRelayLoad40World(opts: RelayLoad40WorldOptions): RelayLoad
   const meshy = meshyAdapter({
     maxConcurrent: SEAT_COUNT + 4,
     sleep: async () => {},
-    fetch: async (url, init) => {
+    fetch: async (url, init) => external(async () => {
       const path = new URL(url).pathname;
       if (init.method === 'POST' && path === '/openapi/v1/image-to-3d') {
         if (holdFirst3d && !busyHeld) {
@@ -217,13 +239,13 @@ export function createRelayLoad40World(opts: RelayLoad40WorldOptions): RelayLoad
         model_urls: { glb: `${MEDIA_ORIGIN}/glb/${taskId}.glb` },
         thumbnail_url: `${MEDIA_ORIGIN}/thumb/${taskId}.png`,
       });
-    },
+    }),
   });
 
   let videoSeq = 0;
   let injected429 = false;
   const higgsfield = higgsfieldAdapter({
-    fetch: async (url, init) => {
+    fetch: async (url, init) => external(async () => {
       const path = new URL(url).pathname;
       await pause(jitter());
       if (path === higgsfieldPolicy.uploadPath) {
@@ -253,14 +275,14 @@ export function createRelayLoad40World(opts: RelayLoad40WorldOptions): RelayLoad
         return Response.json({ status: 'completed', video: { url: `${MEDIA_ORIGIN}/mp4/${requestId}.mp4` } });
       }
       return new Response(null, { status: 404 });
-    },
+    }),
   });
 
   const files = new GrantFiles(store.db, join(opts.root, 'files'), () => policy.files, {
-    fetch: async (url) => {
+    fetch: async (url) => external(async () => {
       const payload = mediaPayloads.get(url);
       return payload ? new Response(new Uint8Array(payload), { status: 200 }) : new Response(null, { status: 404 });
-    },
+    }),
   });
 
   const relay = makeGrantRelay({
@@ -318,6 +340,7 @@ export interface RelayLoad40Options {
   random?: () => number;
   jitterMs?: number;
   busyProbeTimeoutMs?: number;
+  handlingTimer?: HandlingTimer;
   beforePhase2?: (ctx: { store: GrantStore; primaryGrantId: string; meshyGrantId: string; videoGrantId: string }) => void;
 }
 
@@ -331,6 +354,7 @@ export interface RelayLoad40Result {
   seatsByGrant: { llm: number; meshy: number; higgsfield: number };
   imageOk: number;
   gen3dOk: number;
+  classGen3dOk: number;
   videoOk: number;
   totalRunRequests: number;
   runAuditRows: number;
@@ -364,7 +388,7 @@ export async function runRelayLoad40(opts: RelayLoad40Options = {}): Promise<Rel
   let world: RelayLoad40World | undefined;
 
   try {
-    world = createRelayLoad40World({ root, random, jitterMs: opts.jitterMs });
+    world = createRelayLoad40World({ root, random, jitterMs: opts.jitterMs, handlingTimer: opts.handlingTimer });
     const {
       store,
       relay,
@@ -384,7 +408,8 @@ export async function runRelayLoad40(opts: RelayLoad40Options = {}): Promise<Rel
     const callRelay = async (kind: RelayCallKind, pathOrUrl: string, init?: RequestInit): Promise<Response> => {
       const target = pathOrUrl.startsWith('http') ? pathOrUrl : `${RELAY_ORIGIN}${pathOrUrl}`;
       const started = performance.now();
-      const response = await relay.handle(new Request(target, init));
+      const handle = () => relay.handle(new Request(target, init));
+      const response = await (opts.handlingTimer ? opts.handlingTimer.request(handle) : handle());
       latenciesByKind[kind].push(performance.now() - started);
       return response;
     };
@@ -567,6 +592,7 @@ export async function runRelayLoad40(opts: RelayLoad40Options = {}): Promise<Rel
       }),
     ]);
 
+    const classGen3dOk = gen3dOk;
     // Phase 3: Per-seat video cap (seat-cap-reached) & exact budget edge race on 3D (budget-exhausted).
     if (redeemed.length >= 2) {
       const secondVideo = await runJob(redeemed[0]!.higgsfieldToken, JOB_VIDEO, {
@@ -662,6 +688,7 @@ export async function runRelayLoad40(opts: RelayLoad40Options = {}): Promise<Rel
       },
       imageOk,
       gen3dOk,
+      classGen3dOk,
       videoOk,
       totalRunRequests,
       runAuditRows,
@@ -687,8 +714,35 @@ export async function runRelayLoad40(opts: RelayLoad40Options = {}): Promise<Rel
   }
 }
 
-export function evaluateRelayLoad40(r: RelayLoad40Result): SimWorldScenarioOutcome {
+export function evaluateRelayLoad40(r: RelayLoad40Result, budgetEdge: string | null = null): SimWorldScenarioOutcome {
   const failures: string[] = [];
+  // Keep repeated promises separate so a single product regression identifies both
+  // the class contract and the same event driven through the synthetic universe.
+  const classCases = [
+    { name: '1 Class-code redemption and seat limit', event: [r.redeemOk, r.redeemRefused, r.redeemRefusalCode, r.redeemRefusalMessage], expect: [40, 1, 'seats-full', 'Every seat on this code is taken.'] },
+    { name: '2 Concurrent image runs', event: r.imageOk, expect: 40 },
+    { name: '3 Concurrent 3D runs', event: r.classGen3dOk, expect: 40 },
+    { name: '4 Concurrent single-video runs', event: r.videoOk, expect: 40 },
+    // C1.5 / U1.5 require one grant; this workload uses three distinct grants.
+    { name: '6 Per-seat caps', event: [r.videoOk, r.refusalsByCode['seat-cap-reached'] ?? 0], expect: [40, 1] },
+    { name: '7 Per-seat concurrency', event: [r.classGen3dOk, r.refusalsByCode.busy ?? 0, r.busyProbeFailure], expect: [40, 1, null] },
+    { name: '8 Result-file isolation', event: [r.ownFilesOk, r.crossSeatRefused, r.crossSeatLeaked], expect: [80, 80, 0] },
+  ];
+  const cases = [
+    ...classCases.flatMap(({ name, event, expect }) => ['C1.', 'U1.'].map((prefix) => ({ part: `${prefix}${name}`, event, expect }))),
+    { part: 'E1.1 Budget edge', event: budgetEdge, expect: null },
+    { part: 'E1.2 Second video', event: [r.videoOk, r.refusalsByCode['seat-cap-reached'] ?? 0], expect: [40, 1] },
+    { part: 'E1.3 Concurrent runs on one seat', event: [r.classGen3dOk, r.refusalsByCode.busy ?? 0, r.busyProbeFailure], expect: [40, 1, null] },
+    { part: 'E1.4 Provider rate limit and retry', event: [r.refusalsByCode['rate-limited'] ?? 0, r.rateLimitedRetriesOk, r.doubleChargeCount], expect: [1, 1, 0] },
+    { part: 'E1.5 Cross-seat file access', event: [r.ownFilesOk, r.crossSeatRefused, r.crossSeatLeaked], expect: [80, 80, 0] },
+    { part: 'E1.6 Audit rows', event: [r.runAuditRows, r.llmAuditRows], expect: [r.totalRunRequests, 40] },
+  ];
+  // E1.7 cannot be compared: the shipped relay policy has no p95 bound.
+  for (const { part, event, expect } of cases) {
+    if (JSON.stringify(event) !== JSON.stringify(expect)) {
+      failures.push(`${part}: expected ${JSON.stringify(expect)}, observed ${JSON.stringify(event)}`);
+    }
+  }
   if (r.busyProbeFailure) failures.push(r.busyProbeFailure);
   if (r.redeemOk !== SEAT_COUNT || r.redeemRefused !== 1) failures.push(`redeem ok=${r.redeemOk} refused=${r.redeemRefused}`);
   if (r.redeemRefusalCode !== 'seats-full' || r.redeemRefusalMessage !== REFUSAL_TEXT['seats-full']) {
@@ -728,6 +782,7 @@ export function evaluateRelayLoad40(r: RelayLoad40Result): SimWorldScenarioOutco
     maybe.latencyByKindMs?.redeem?.samples !== r.devicesAttempted ||
     maybe.latencyByKindMs?.file?.samples !== expectedFileSamples ||
     maybe.runP95Ms !== maybe.runLatencyMs?.p95 ||
+    maybe.runP95Ms !== maybe.latencyByKindMs?.run?.p95 ||
     !Number.isFinite(maybe.runP95Ms) ||
     (maybe.runP95Ms ?? -1) < 0
   ) {
@@ -735,7 +790,94 @@ export function evaluateRelayLoad40(r: RelayLoad40Result): SimWorldScenarioOutco
   }
   return failures.length === 0
     ? { ok: true }
-    : { ok: false, reason: r.busyProbeFailure ? 'busy-probe-timeout' : 'relay-load-40', diff: failures.join(' · ') };
+    : { ok: false, reason: r.busyProbeFailure ? 'busy-probe-timeout' : 'relay-load-40', diff: failures.join('\u2028') };
+}
+
+// Independent budget-edge race: the regular class grant intentionally has room for
+// an extra hold, so its two-request probe cannot stand in for forty simultaneous holds.
+async function runBudgetEdge40(root: string, timing: HandlingTimer): Promise<string | null> {
+  const store = new GrantStore(join(root, 'budget-edge.db'));
+  try {
+    const allowed = 10;
+    const budget = hold3d * allowed;
+    const grant = store.createGrant({ label: 'Budget edge', provider: 'meshy', secretRef: 'FAKE',
+      budgetMicros: budget, perSeatMicros: hold3d, expiresAt: '2099-01-01T00:00:00.000Z',
+      allow: [JOB_3D], runsPerHour: policy.defaults.runsPerSeatPerHour, concurrent: 1 });
+    let providerCalls = 0;
+    const relay = makeGrantRelay({ store, policy: () => policy,
+      adapters: { meshy: { id: 'meshy', async run() {
+        providerCalls++;
+        await timing.external(() => pause(2));
+        return { ok: true, output: { taskId: 'fake', format: 'glb' }, seconds: 0.01, costMicros: hold3d };
+      } } }, keyFor: async () => 'fake', peer: () => CLASS_PEER });
+    const { code } = store.share(grant.id, SEAT_COUNT, null);
+    const call = (path: string, body: object, token?: string) => timing.request(() => relay.handle(new Request(`${RELAY_ORIGIN}${path}`, {
+      method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : undefined, body: JSON.stringify(body),
+    })));
+    const seats = await Promise.all(Array.from({ length: SEAT_COUNT }, async (_, i) => {
+      const res = await call('/v1/grant/redeem', { code, install: `edge-device-${String(i).padStart(4, '0')}`, name: `Student ${i}` });
+      const body = await res.json() as { token?: string };
+      return res.ok ? body.token : undefined;
+    }));
+    const responses = await Promise.all(seats.map(async (token) => {
+      if (!token) return { status: 0, code: 'no-seat' };
+      const res = await call('/v1/grant/run', { job: JOB_3D, input: { image_b64: PNG_B64 } }, token);
+      const body = await res.json() as { error?: { code?: string } };
+      return { status: res.status, code: body.error?.code };
+    }));
+    const ok = responses.filter((r) => r.status === 200).length;
+    const refused = responses.filter((r) => r.status === 402 && r.code === 'budget-exhausted').length;
+    const committed = store.committed(grant.id);
+    if (ok !== allowed || refused !== SEAT_COUNT - allowed || providerCalls !== allowed || committed !== budget) {
+      return `E1.1 Budget edge: expected 10 accepted, 30 budget-exhausted, 10 provider calls and committed ${budget}; observed ${ok} accepted, ${refused} budget-exhausted, ${providerCalls} provider calls and committed ${committed}`;
+    }
+    return null;
+  } finally {
+    store.close();
+  }
+}
+
+// Diagnostic only: a single Meshy grant names both media jobs. The outcome is
+// recorded, not turned into an expected-failure assertion or a green claim.
+async function observeSingleGrant(root: string, timing: HandlingTimer) {
+  const store = new GrantStore(join(root, 'single-grant-probe.db'));
+  try {
+    const grant = store.createGrant({ label: 'Single grant probe', provider: 'meshy', secretRef: 'FAKE',
+      budgetMicros: SEAT_COUNT * (hold3d + holdVideo), perSeatMicros: hold3d + holdVideo,
+      expiresAt: '2099-01-01T00:00:00.000Z', allow: [JOB_3D, JOB_VIDEO],
+      runsPerHour: policy.defaults.runsPerSeatPerHour, concurrent: 1 });
+    const fake = { id: 'fake', async run() { return { ok: true, output: { taskId: 'fake', format: 'glb' }, seconds: 0, costMicros: 0 }; } };
+    const relay = makeGrantRelay({ store, policy: () => policy, adapters: { meshy: fake, higgsfield: fake },
+      keyFor: async () => 'fake', peer: () => CLASS_PEER, record: () => {} });
+    const { code } = store.share(grant.id, SEAT_COUNT, null);
+    const call = (path: string, body: object, token?: string) => timing.request(() => relay.handle(new Request(`${RELAY_ORIGIN}${path}`, {
+      method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : undefined, body: JSON.stringify(body),
+    })));
+    const tokens = await Promise.all(Array.from({ length: SEAT_COUNT }, async (_, i) => {
+      const response = await call('/v1/grant/redeem', { code, install: `single-probe-device-${i}`, name: `Student ${i}` });
+      const data = await response.json() as { token?: string };
+      return data.token;
+    }));
+    const workloads = async (job: string) => Promise.all(tokens.map(async (token) => {
+      if (!token) return { status: 0, code: 'no-seat' };
+      const response = await call('/v1/grant/run', { job, input: { image_b64: PNG_B64, prompt: 'probe', seconds: 4 } }, token);
+      const data = await response.json() as { error?: { code?: string } };
+      return { status: response.status, code: data.error?.code ?? null };
+    }));
+    const threeD = await workloads(JOB_3D);
+    const video = await workloads(JOB_VIDEO);
+    const image = await Promise.all(tokens.map(async token => {
+      if (!token) return { status: 0, code: 'no-seat' };
+      const response = await call('/llm/openai/v1/images', { prompt: 'probe' }, token);
+      const data = await response.json() as { error?: { code?: string } };
+      return { status: response.status, code: data.error?.code ?? null };
+    }));
+    return { grants: 1, seats: tokens.filter(Boolean).length, threeDOk: threeD.filter(x => x.status === 200).length,
+      imageOk: image.filter(x => x.status === 200).length, imageErrors: image.reduce<Record<string, number>>((a, x) => { const k = `${x.status}:${x.code}`; a[k] = (a[k] ?? 0) + 1; return a; }, {}),
+      videoOk: video.filter(x => x.status === 200).length,
+      videoJobNotAllowed: video.filter(x => x.code === 'job-not-allowed').length,
+      committedMicros: store.committed(grant.id), budgetMicros: grant.budget_micros };
+  } finally { store.close(); }
 }
 
 export const simWorldScenarios: SimWorldScenario[] = [
@@ -743,9 +885,14 @@ export const simWorldScenarios: SimWorldScenario[] = [
     id: SCENE_ID,
     title: '40 concurrent class seats redeem one code and run image, 3D and video without overspending or crossing seats',
     async run(ctx) {
-      const r = await runRelayLoad40({ root: join(ctx.universeRoot, 'relay-load-40'), random: ctx.random });
-      ctx.recorder.event('grant.relay.load40', { ...r });
-      return evaluateRelayLoad40(r);
+      const timing = new HandlingTimer();
+      const root = join(ctx.universeRoot, 'relay-load-40');
+      const r = await runRelayLoad40({ root, random: ctx.random, handlingTimer: timing });
+      const edge = await runBudgetEdge40(root, timing);
+      const singleGrant = await observeSingleGrant(root, timing);
+      ctx.recorder.event('grant.relay.load40', { ...r, singleGrant,
+        handlingWithoutFakeProviderMs: summarizeLatency(timing.samples) });
+      return evaluateRelayLoad40(r, edge);
     },
   },
 ];

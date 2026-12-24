@@ -2239,6 +2239,20 @@ mcpCmd
   });
 
 mcpCmd
+  .command('studio')
+  .description('Add the free Pavilion commands of the desktop app to the chat (the app runs this at its start).')
+  .requiredOption('--app <path>', 'The app (or bun, with --repo) that runs the command server.')
+  .option('--resources <path>', 'Resources folder of the installed app.')
+  .option('--repo <path>', 'Source tree, for a source run.')
+  .option('--seats <path>', 'Seat file of this device.')
+  .option('--locale <locale>', 'Language of the command descriptions (ko, en).')
+  .action(async (opts: { app: string; resources?: string; repo?: string; seats?: string; locale?: string }) => {
+    const { runMcpStudio } = await import('./cli/mcp-studio.js');
+    const r = await runMcpStudio({ ...opts, reload: async () => (await import('./cli/mcp-reload.js')).runMcpReload() });
+    process.exit(r.exitCode);
+  });
+
+mcpCmd
   .command('reload')
   .description('Re-read user-config and rebuild the running daemon\'s MCP clients — no daemon restart. Use after editing mcp.servers[] or `elanous mcp login`.')
   .option('--nexus-url <url>', 'NEXUS base URL. Default: the current daemon (elanous nexus show).')
@@ -3000,7 +3014,11 @@ harnessCmd
   .option('--context <ctx...>', 'kube 문맥(여러 번 · 기본 = 알려진 문맥 전부)')
   .option('--json', 'JSON 출력')
   .option('--dry-run', '프로세스 후보만 보고 신호·Pod Job 삭제는 하지 않는다')
-  .action(async (runId: string, opts: { context?: string[]; json?: boolean; dryRun?: boolean }) => {
+  .option('--seat <seat>', 'fleet: the seat that asked for the goal; only it may end it')
+  .option('--reason <words>', 'fleet: why it is ended')
+  .action(async (runId: string, opts: { context?: string[]; json?: boolean; dryRun?: boolean; seat?: string; reason?: string }) => {
+    const asked = opts.dryRun ? null : (await import('./kit/fleet-conductor/graph-nodes.js')).stopAskedGoal(runId, opts.seat, opts.reason);
+    if (asked) { (asked.ok ? process.stdout : process.stderr).write(`${opts.json ? JSON.stringify(asked) : `[fleet] ${asked.detail}`}\n`); if (!asked.ok) process.exitCode = 1; return; }
     const { stopHarnessRun, defaultHarnessStopDeps, formatHarnessStop, AmbiguousHarnessStopRunIdError } = await import('./harness/harness-stop.js');
     try {
       const result = await stopHarnessRun(runId, defaultHarnessStopDeps(), opts.context, opts.dryRun === true);
@@ -6753,8 +6771,11 @@ selfCmd
 // gh pr diff → reviewPullRequest(agent-substrate/pr-reviewer·미션/하니스와 동일 엔진) → verdict/must-fix/
 // should-fix. read-only(머지 안 함·머지=HITL 불변). self implement(구현)와 짝: 구현→PR→review.
 selfCmd
-  .command('review <pr...>')
+  .command('review [pr...]')
   .description('자율 PR 리뷰 — GitHub PR(번호/URL/여러개)을 elanous 리뷰어(substrate·codex 사다리 best 칸)가 correctness/미배선/수용기준/설계 검증. gh pr diff → verdict(pass/warn/fail)+must-fix/should-fix. read-only(머지 안 함). --intent 로 리뷰 의도 지정(생략 시 PR 본문 → 제목 → `PR <번호>` 순 폴백).')
+  .option('--cell <CELL>', 'Review the whole landed cell on one main commit')
+  .option('--commit <commit>', 'Pinned main commit for --cell (default origin/main)')
+  .option('--dry-run', 'Print complete cell input size and files without calling a model')
   .option('--intent <text>', '리뷰 의도/수용기준(생략 시 PR 본문 → 제목 → `PR <번호>` 순 폴백)')
   .option('--body <id>', 'Run the reviewer through a mission, native or child-harness body')
   .option('--model <model>', '리뷰어 모델(기본 = codex 사다리 best 칸·ELANOUS_PR_REVIEW_MODEL)')
@@ -6773,10 +6794,10 @@ selfCmd
   .option('--over-cap-reason <reason>', '저장 리뷰 r5 상한 이후 이번 호출 1회 예외 사유(doctor.review cap-override 기록)')
   .option('--classification-from <seat>', '미분류 보안 지적 요청 발신 자리(수신 자리도 명시 필요)')
   .option('--classification-to <seat>', '미분류 보안 지적 재분류 요청을 받을 판정자 자리')
-  .action(async (prParts: string[], opts: { body?: string; intent?: string; model?: string; acp?: boolean; acpModel?: string; acpBackend?: string; acpTimeout?: string; context?: string[]; contextText?: string[]; contextPack?: boolean; json?: boolean; save?: string; sinceReview?: string; full?: boolean; scope?: string; overCapReason?: string; classificationFrom?: string; classificationTo?: string }, command: Command) => {
+  .action(async (prParts: string[], opts: { cell?: string; commit?: string; dryRun?: boolean; body?: string; intent?: string; model?: string; acp?: boolean; acpModel?: string; acpBackend?: string; acpTimeout?: string; context?: string[]; contextText?: string[]; contextPack?: boolean; json?: boolean; save?: string; sinceReview?: string; full?: boolean; scope?: string; overCapReason?: string; classificationFrom?: string; classificationTo?: string }, command: Command) => {
     if (!!opts.classificationFrom !== !!opts.classificationTo) { ui.error('분류 요청에는 --classification-from 과 --classification-to 둘 다 필요합니다.'); process.exit(2); }
     const prArgs = prParts.flatMap((p) => String(p).split(/[,\s]+/).filter(Boolean)); // 번호/#번호/URL·콤마목록.
-    if (!prArgs.length) { ui.error('PR 필요: elanous self review <번호|URL> [..]'); process.exit(2); }
+    if (!prArgs.length && !opts.cell) { ui.error('PR 필요: elanous self review <번호|URL> [..]'); process.exit(2); }
     // ⭐ 본문은 seam(`runSelfReviewCliCommand`)에 있다 — 이 액션은 **의존 배선만** 한다.
     //   이유: 이 트랙이 고친 결함이 payload 가 아니라 **배선**(sink 가 --acp 분기 안에 있었다)이라,
     //   소스 문자열 검사가 아니라 **런타임 호출**로 잠가야 했다. index.ts 클로저 안에서는 그게
@@ -6820,9 +6841,9 @@ selfCmd
       },
       // ⭐ S2 — 리뷰 증거를 이 PR 이 저작한 변경으로 좁히기 위한 git seam. 배선이 빠지면
       //   이미 머지된 남의 작업이 이 PR 것으로 보여 거짓 scope-creep 판정이 되돌아온다.
-      git: (args, timeoutMs) => {
+      git: (args, timeoutMs, env) => {
         // git-spawn-allow: This is the injected low-level runner consumed by self-review's direct runGitWithRetry path; routing it through runGitCommand would recurse through the retry seam.
-        const r = spawnSync('git', args, { encoding: 'utf-8', timeout: timeoutMs, maxBuffer: 12 * 1024 * 1024 });
+        const r = spawnSync('git', args, { encoding: 'utf-8', timeout: timeoutMs, maxBuffer: 12 * 1024 * 1024, ...(env ? { env } : {}) });
         return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
       },
       reviewPullRequest,
@@ -6916,6 +6937,12 @@ selfCmd
       now: () => Date.now(),
       envModel: () => process.env.ELANOUS_PR_REVIEW_MODEL,
     });
+    if (opts.cell !== undefined) {
+      const out = await runReview(prArgs);
+      if (opts.json || !opts.dryRun) console.log(selfReviewJsonLine(out.results));
+      process.exitCode = out.failed ? 1 : 0;
+      return;
+    }
     const placement = await import('./agent-substrate/review-placement.js');
     const { placedReviewBrain, placedReviewArgv, reviewBrainRequest, withPlacedBrainAccount } = await import('./agent-substrate/review-brain-placement.js');
     const { effectiveInstanceRoot } = await import('./instance/resolve.js');
@@ -7303,7 +7330,7 @@ program.command('sim').description('격리 시나리오를 실행하고 화면·
 const parseWithRegisteredCommands = program.parse.bind(program);
 const parseAsyncWithRegisteredCommands = program.parseAsync.bind(program);
 let simRegistered = false;
-function ensureSimRegistered(): void {
+export function ensureSimRegistered(): void {
   if (simRegistered) return;
   const { registerSimCommands } = require('./cli/sim-cli.js') as typeof import('./cli/sim-cli.js');
   const commands = program.commands as Command[];

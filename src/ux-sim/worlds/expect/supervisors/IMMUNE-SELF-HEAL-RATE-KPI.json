@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMMUNE-SELF-HEAL-VERIFIED-RECOVERY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "HEAL tick measures verified closures and exercises immune recovery guards."
+    }
+  }
+}

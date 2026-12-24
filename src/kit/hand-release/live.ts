@@ -89,9 +89,13 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
     // 0.4.2 board no longer answers «claim writer=not-held»).
     claim: (cell) => {
       for (const v of boards) {
-        const items = checklist.listChecklist(v).items as Array<{ id: string; status: string; owner?: string; writer?: { seat: string } }>;
+        const board = checklist.listChecklist(v);
+        const items = board.items;
         const item = items.find((i) => i.id === cell);
-        if (item) return { cell, status: item.status, owner: item.owner ?? null, writer: item.writer?.seat ?? null };
+        if (item) {
+          const previous = [...board.history].reverse().find((h) => h.id === cell && h.field === 'claim' && typeof h.to === 'string' && canon(firstSeat(h.to)) === canon(firstSeat(item.owner)));
+          return { cell, status: item.status, owner: item.owner ?? null, writer: item.writer?.seat ?? null, previousOwner: typeof previous?.from === 'string' ? previous.from : null };
+        }
       }
       return null;
     },
@@ -108,7 +112,7 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
         if (back !== 'swapped') throw new Error(`restore ${back}`);
       });
     },
-    returnOwner: (c, to, actor) => checklist.swapOwnerIf(versionOfClaim(boards, c.cell) ?? version, c.cell, { expectedOwner: c.owner, to, actor, reason: 'hand-release: clear the returned hand owner' }).outcome,
+    returnOwner: (c, to, actor) => checklist.swapOwnerIf(versionOfClaim(boards, c.cell) ?? version, c.cell, { expectedOwner: c.owner, to, actor, reason: 'hand-release: restore the previous owner' }).outcome,
     // HAND-RELEASE-MULTI-BOARD ① — every active board, not the one board: a hand holding a 0.4.5 cell while its 0.4.3
     // cell is released keeps the 0.4.5 cell's trees (othersHeld sees it, the worktree filter spares it).
     heldCells: wiring.heldCells,

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SILENT-MISSION-STILL-WORKS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Missions that HQ reads as running close nothing."
+    },
+    "fleet/SILENT-MISSION-CLOSES-ITS-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Missions HQ cannot hear close their own server only."
+    },
+    "fleet/SILENT-MISSION-APART-CLOSES-NONE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "One unheard mission on each of two servers closes neither."
+    }
+  }
+}

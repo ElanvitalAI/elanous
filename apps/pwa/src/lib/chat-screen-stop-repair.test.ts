@@ -22,7 +22,7 @@ describe('desktop screen stop repair', () => {
     const entry = createChatScreenEntry({
       isDesktop: true, sessionId: 'test-session', providers: { screen: 'test', voice: 'test' },
       consent: { granted: () => false, grant: () => {} },
-      acp: { send: async (_method, params) => { actions.push(String(params.action)); if (params.action === 'prepare') return phase === 'prepare' ? waitPrepare.promise : prep; throw new Error('unexpected run'); } },
+      acp: { send: async (_method, params) => { actions.push(String(params.action)); if (params.action === 'prepare') return phase === 'prepare' ? waitPrepare.promise : prep; if (params.action === 'stop') return { ok: true }; throw new Error('unexpected run'); } },
       askStart: async () => { approvalSeen = true; return waitApproval.promise; }, confirm: async () => true,
       onCard: (card) => cards.push(card), onMessage: () => {},
     });
@@ -37,7 +37,7 @@ describe('desktop screen stop repair', () => {
     expect(cards[0]?.stopped).toBe(true);
     waitPrepare.resolve(prep); waitApproval.resolve(true);
     await new Promise((r) => setTimeout(r, 0));
-    expect(actions).toEqual(['prepare']);
+    expect(actions).toEqual(['prepare', 'stop']);
     expect(cards).toHaveLength(1);
   });
 

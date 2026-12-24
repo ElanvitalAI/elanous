@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESK-HOST-SLOTS-FROM-THE-LEDGER": {
+      "expect": "green",
+      "greenSince": "SC-1006",
+      "reason": "Guardian measurements written into the test ledger size the live desk; missing facts produce one default event."
+    }
+  }
+}

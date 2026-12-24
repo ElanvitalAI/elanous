@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-493720": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-493720",
+      "reason": "The requested hand scene is registered and E4 reopens on scene supply or a new head."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DR-VAULT-TRIGGER-FULL-BUNDLE": {
+      "expect": "green",
+      "reason": "The simulated trigger checks keychain access, partial bundles, reasoned removals and recovery against fake devices.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,7 +1,7 @@
 import { claimsFromHistory } from '../kit/cell-busy/index.js';
 import { isDeepStrictEqual } from 'node:util';
 import { parseGoalContract, type GoalContract } from '../kit/goal-contract/index.js';
-import { copiedRowLine, copiedRows, type CopiedRow } from '../kit/goal-contract/copied-rows.js';
+import { contractRowsState, copiedRowLine, copiedRows, type CopiedRow } from '../kit/goal-contract/copied-rows.js';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -242,7 +242,7 @@ export function evidenceFallbackNote(resolution: EvidenceCommandResolution): str
 /** A checklist item as a judge reads it — the judge butler's first read and its re-read before signing share this one shape,
  *  so the stored doneProof travels with the cell (JUDGE-EVIDENCE-ACCEPT-SIM-RUN). */
 export function judgeCellInput(i: ChecklistItem, writerSeat?: string) {
-  return { id: i.id, title: i.title, status: i.status, contract: i.contract, ...(i.contract?.core?.length ? {} : { noRows: true }), doneProof: i.doneProof, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(writerSeat ? { writerSeat } : {}) };
+  return { id: i.id, title: i.title, status: i.status, contract: i.contract, ...(contractRowsState(i, [i]).state === 'empty' ? { noRows: true } : {}), doneProof: i.doneProof, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion !== undefined ? { doneCriterion: i.doneCriterion } : {}), ...(i.source !== undefined ? { source: i.source } : {}), ...(i.body !== undefined ? { body: i.body } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(writerSeat ? { writerSeat } : {}) };
 }
 
 /** Test runs (bun test · tsc · pregate) — the seat host refuses to execute these locally. */
@@ -1047,7 +1047,7 @@ export function addItem(v: string, raw: ChecklistAddInput, options: { allowDupli
       if (!options.allowDuplicateId) throw new CliUserError(`다른 판에 이미 있는 칸: ${displayedId}`, '--allow-duplicate-id 로 허용');
     }
     assertPredecessorsExist(input.predecessors, data, otherItems);
-    refuseCopiedRows(input, data.items);
+    if (contractRowsState(input, []).state !== 'drafted') refuseCopiedRows(input, data.items);
     const by = process.env.ELANOUS_TRACK || 'cli';
     const at = new Date().toISOString();
     const item = buildAddedItem(input, refs, by, at);
@@ -1413,8 +1413,11 @@ export function completeRecoveryRepair(version: string, failureId: string, pr: n
   const item = listChecklist(version).items.find(i => i.id === id);
   // The core is the repair's promise. Its edge and event rows may have been rewritten for the cell since (CONTRACT-ROWS-OF-ITS-OWN).
   if (!item || !isDeepStrictEqual(item.contract?.core, contract.core)) throw Error('Missing recovery contract for ' + id);
-  if (item.status === 'done') return;
   const receipt = 'PR merged #' + pr;
+  if (item.status === 'done') {
+    if (!item.evidence?.split('\n').includes(receipt)) throw Error('Recovery cell ' + id + ' is done without receipt ' + receipt + '; reconcile evidence and retry');
+    return;
+  }
   const evidence = item.evidence?.split('\n').includes(receipt) ? item.evidence
     : item.evidence ? item.evidence + '\n' + receipt : receipt;
   setItemsGuarded(version, [id], { status: 'done', evidence }, 'RECOVERY', item, 'recovery-land');

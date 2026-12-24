@@ -64,6 +64,15 @@ for (const failure of ['exit timeout (60 s)', 'exit 1 TypeError']) test(`new bui
   expect(w.tick().status).toBe('same-rail'); expect(w.alerts).toHaveLength(1);
 });
 
+test('a tab wave that is still running, or died without an end row, does not keep the watch off; a real install does', () => {
+  const w = scene();
+  const wave = openRequest(w.io, { kind: 'update-all', door: 'graph els-update-all', actor: { actor: 'test', basis: 'scene' }, target: C }, w.clock());
+  expect(wave.ok).toBe(true); w.samples('exit 0', 'exit 0');
+  expect(w.tick().status).toBe('ok'); expect(readRailWatch(w.root).sha).toBe(C);
+  const req = openRequest(w.io, { kind: 'rail', door: 'rail run', actor: { actor: 'test', basis: 'scene' }, target: B }, w.clock());
+  expect(req.ok).toBe(true); expect(w.tick().status).toBe('rail-busy');
+});
+
 test('rail lock and open request each veto smokes, including pending Rx verification', () => {
   const w = scene();
   const lock = join(w.root, 'rail', '.rail-now.lock'); writeFileSync(lock, 'held');
@@ -82,7 +91,7 @@ test('rail lock and open request each veto smokes, including pending Rx verifica
 // 12-22: 73 requests without an end row (the oldest from 11-30) kept every tick at rail-busy, so no install was checked for 12 hours.
 test('an install request that never ended does not switch the check off', () => {
   const w = scene();
-  const open = (min: number) => openRequest(w.io, { kind: 'update-all', door: 'graph els-update-all', actor: { actor: 'test', basis: 'scene' } }, new Date(+w.clock() - min * 60_000));
+  const open = (min: number) => openRequest(w.io, { kind: 'rail', door: 'rail run', actor: { actor: 'test', basis: 'scene' } }, new Date(+w.clock() - min * 60_000));
   open(121); open(22 * 1440);
   w.samples('exit 0', 'exit 0');
   expect(w.tick().status).toBe('ok');

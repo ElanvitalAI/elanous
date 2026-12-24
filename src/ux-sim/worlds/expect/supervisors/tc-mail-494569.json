@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494569": {
+      "expect": "green",
+      "reason": "TC intake retains the full synthetic train manager request; receipt repair remains unproven",
+      "greenSince": "TC-MAIL-494569"
+    }
+  }
+}

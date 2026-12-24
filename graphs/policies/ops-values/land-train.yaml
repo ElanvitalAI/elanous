@@ -1,0 +1,7 @@
+keys:
+  land-train.yaml#urgent_first.on: { type: int, min: 0, max: 1, owner: LAND }
+  land-train.yaml#urgent_first.board_within_min: { type: int, min: 1, max: 1440, owner: LAND }
+  land-train.yaml#urgent_first.compare_min: { type: int, min: 1, max: 1440, owner: LAND }
+  land-train.yaml#system_lands.warn_left_pct: { type: int, min: 0, max: 100, owner: LAND }
+  land-train.yaml#intake.resolve.parts: { type: int, min: 1, max: 6, owner: LAND }
+  land-train.yaml#freshness.gained_wait_min: { type: int, min: 0, max: 60, owner: LAND }

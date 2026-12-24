@@ -13,13 +13,15 @@ schema: 1
 # 0 = the system records verdicts only. Steps 0 → 10 → 50 → 100 are set by DIRECTOR with `eln ops-value set` (main RED from a system
 # landing = one step back).
 system_share_pct: 0
+urgent_first: { on: 0, board_within_min: 10, compare_min: 30 }
 # LAND-CHECK-SERVERS-FOLLOW-SHARE: hand-line check servers (role:gate) moved into the train's cheap-check pool
 # as system_share_pct grows (comma-separated host names; none = none moved).
 check_pool_hosts: none
 # SYSTEM-LANDS-NAMED-KINDS: inside its share the system lands a PR only when every kind of change in it is named here. Anything else
 # waits for a person (ledger `train.needs-person`, one row per head), and rides again when its kinds are named. The first kind whose
-# path fits claims a file; no kind = `other`. `less-tests` is added when a `tests` file loses a line.
-# DIRECTOR names them with `eln ops-value set`. Keep out: `less-tests` until LAND-WEAKER-TESTS-WAIT is installed, `source` and
+# path fits claims a file; no kind = `other`. `less-tests` is added when a `tests` file lost a
+# line and those files together check less now: fewer or looser checks, a new skip, a deleted file, or a change git cannot show (LESS-TESTS-MEANS-FEWER-CHECKS).
+# DIRECTOR names them with `eln ops-value set`. Keep out: `less-tests` (a person reads what went missing), `source` and
 # `desktop` until LAND-REVIEW-FIRST-PATHS is.
 system_lands:
   kinds:
@@ -32,6 +34,11 @@ system_lands:
   # SYSTEM-LANDS-LEFT: how many PRs the system may still land. Only `eln ops-value set` opens landings and each write starts a new count; at 0 a passed PR waits
   # (ledger `train.none-left`), so a canary stops by itself. Each PR takes one before its merge command, also when the merge fails.
   left: 0
+  # SYSTEM-LANDINGS-RUN-LOW (DIRECTOR 12-24): the owner of landing gets a mail when less than this percent of a count is left, and one more at 0 (`train.landings-low`). 0 = never.
+  warn_left_pct: 20
+  # HAND-BACK (DIRECTOR 12-24): a PR of the system's share the hand line has ready and the system did not land this many minutes after the hand line first
+  # asked about it is the hand line's from then on (`train.handed-back` with the reason). So a stopped system costs no landing. 0 = never.
+  hand_back_min: 20
   # FLEET-PRS-LAND-BY-THEMSELVES (DIRECTOR 12-23): a PR the fleet opened (its own branch, a goal in the conductor's ledger, this head through its
   # gate) may also bring these kinds, whatever its number. Never a path the review gate protects: secrets, permissions, money, deletion, a
   # customer's PC, real input, the gate. `left` counts these landings apart: after them the fleet's PRs are the hand line's again and
@@ -39,8 +46,29 @@ system_lands:
   fleet:
     kinds: source
     left: 5
+  # REVIEWED-PATHS-LAND-BY-SYSTEM (DIRECTOR 12-24 15:47): in the 4 h before, 21 of the 72 `protected` PRs the hand line landed only touched a path that is
+  # reviewed before it lands (the check desk, spot repair, the rail). For these files a review of this very head without a core and without a security
+  # finding is enough. `keeps` = names of deletion, money, keys and a customer's PC stay with a person, and so does everything the budget_spent and
+  # gate_code paths of land-review-hold.yaml name. `release/public-export.yaml` is no reason either while the PR only adds lines that keep files out of
+  # the public copy. `on` 0 = off, `eln ops-value set 'land-train.yaml#system_lands.reviewed.on' 0`.
+  reviewed:
+    on: 1
+    paths: '^src/kit/gate-desk/|^src/(worker|kit/fleet-conductor)/spot-repair[^/]*$|^src/(loops|cli)/rail-[^/]*$'
+    keeps: 'vault|secret|credential|keychain|auth|permission|approval|token|signing|security|spend|billing|budget|payment|wallet|credit|account|subscription|delet|remov|retir|retention|cleanup|purge|reaper|wipe|install|updat|customer|(^|[-_./])(ssh|keys?|sign|costs?|gc|feed)([-_./]|$)'
+  # READ-HEAD-LANDS-BY-SYSTEM (DIRECTOR 12-24): a PR whose only unnamed kinds are `protected` and `desktop` is merged by the system too, once DIRECTOR
+  # read exactly this head (his row REVIEW-<pr>-EDGE) and its saved review blocks nothing. `keeps` = paths that stay with a person all the same, beside
+  # the security-4 paths and the gate code of land-review-hold.yaml. `on` 0 = off, `eln ops-value set 'land-train.yaml#system_lands.read.on' 0`.
+  read:
+    on: 1
+    keeps:
+      - '^src/land-steward/|^scripts/(land|ratchets|release|release-loop)/|(^|/)(rail|pregate|gate)([-_./]|$)|^graphs/(land/|policies/(always-ratchets|land-|rail|install|review-|ops-values|security))'
+      - '(^|/)(vault|secrets?|credentials?|keychain|keys?|auth|authz|permissions?|approvals?|tokens?|sign|signing)([-_./]|$)|(^|/)\.claude/|sec4|security'
+      - '(^|/)[^/]*(spend|billing|budget|cost|payment|wallet|credit|compute-grant|subscription|account|spot|brain-supply)[^/]*(/|$)'
+      - '(^|/)[^/]*(delete|retention|cleanup|purge|reaper|wipe)[^/]*(/|$)|(^|/)gc([-_./]|$)'
+      - '(^|/)[^/]*(install(er)?|updater?|update-feed|auto-update|feed|class-code|classroom)([-_./]|$)|^(desktop|release)/|^apps/desktop/(scripts/|build/|[^/]*$)'
+      - '(^|/)(skydive|rtcu|computer-use|input-inject)([-_./]|$)|^native/'
 # LAND-HAND-SYSTEM-COMPARE: percent of hand GREEN verdicts (PR % 100 < pct) that also ask the system's cheap-check for the same head;
-# every hand RED is compared (finding «system green · hand red» is the point). 17 ≈ one in six (DIRECTOR 12-22 13:5x — the cheap-check
+# a hand RED is not compared (a cheap-check GREEN is no full verdict, so it could never disagree). 17 ≈ one in six (DIRECTOR 12-22 13:5x — the cheap-check
 # lane is short; 40 pairs in about 4 h). Raise it with `eln ops-value set` once the lane has room.
 hand_compare_sample_pct: 17
 # Mission PRs wait for these UTC minute windows after their pinned-main checks.
@@ -56,7 +84,14 @@ pre_rebase:
 individual:
   stall_min: 15
   recovery_min: 5
+  # UNREAD-IS-NOT-OVERLAP (DIRECTOR 12-24): cars that share no file and whose overlap git could not read leave together, for each is checked alone and
+  # again when main has moved. `train.overlap-unread` names them. More than 2 reverts in the first 20 of them = false.
+  unread_rides: true
   train_only: 'vault|credential|(^|[-_./])auth|secrets?'
+  # CLASH-BEFORE-BOARDING: a head that conflicts with today's main stands parked and gives its place to the next PR. Repair is asked for so many of them
+  # in so many hours (0 = none, they only wait for main or a new head). The fleet starts them in the roster's order, a few at a time. Remove the first key = off.
+  clash_repairs: 10
+  clash_repair_hours: 1
 
 train:
   max_cars: 8                   # normal-class train size cap (a car past this waits for the next train)
@@ -76,6 +111,9 @@ train:
   passed_over_max: 3
   # TRAIN-WAKES-WHILE-IT-PICKS (12-23): a PR whose check has just ended boards before the others · after this many of them one of the others does.
   woken_in_a_row: 2
+  # FRESH-GREEN-FIRST (12-24): a GREEN goes stale: none of those younger than 2 h conflicted with main, 74 % of those older than 12 h did. After must-land
+  # and p0 PRs, this many of the newest GREEN are looked at, then one of the oldest. 0 = the order of the queue, as before.
+  fresh_first: 5
 
 # TRAIN-VERIFY-RECEIPT-TRANSIENT (12-08 18:15 KST 실측 · train.jsonl): GREEN 7칸 열차(#44054 외 6)가 착지 직전 재검증에서 20초 안에
 # 7대 모두 «Pull request commit could not be verified»(PR·head 읽기 실패 = 일시 장애) → 통째 reboard-wait · 착지 0(12h 8건 전부 이 꼴).
@@ -100,6 +138,24 @@ freshness:
   max_behind: 150
   max_green_age_min: 360        # GREEN-OUTLIVES-MAIN: a cheap-check GREEN older than this is measured again, whatever main changed
   new_ratchet_green_min: 30     # a GREEN younger than this is not measured again for a ratchet main gained: the gates run of the same ride measures it
+  # NEW-RATCHET-ALONE: a PR that lands alone waits this long for the one always-run test main gained since its GREEN. Then that test runs after the landing.
+  gained_wait_min: 3
+  # DESK-GREEN-LANDS-ALONE: a single PR whose desk check is GREEN and younger than this lands on it, as in the hand line: the shards do not measure it a
+  # second time. An older GREEN is measured at the desk again. Types and the build are left to the checks after landing. 0 = the shards measure every PR.
+  desk_green_lands_min: 30
+  # HAND-GREEN-IS-A-TICKET (DIRECTOR 12-24): the hand line's GREEN for this very head, with the result file of its check program, is the system's ticket and its
+  # check for this long, when the review is clear and main changed none of the PR's files since. Gate, security, deletion, money and customer files: measured
+  # again as before. 0 = off: `eln ops-value set 'land-train.yaml#freshness.hand_green_lands_min' 0`.
+  hand_green_lands_min: 30
+  desk_waiting_max: 20          # `land train share <pr@head>` asks the desk for a check of each PR that is the system's: none while this many wait there
+  # READS-AFTER-LANDING: 1 = main moved on none of the PR's own files, only on files its tests read: a single PR lands on its GREEN and those tests run
+  # right after it (landed-red.yaml). Gate, security, deletion, money and customer files are measured first as before. 0 = every one is measured first;
+  # the system writes 0 itself when more than landed-red.yaml `revert_max` of its last `revert_of` landings were taken back.
+  reads_after_landing: 1
+  # GREEN-KEEPS-WHEN-NO-FILE-IS-SHARED (12-24): main and the PR changed no file in common, only something a third file imports from both: a GREEN younger
+  # than this many hours keeps, and the train's own check on today's main is the second look. A gate, security, deletion, money or customer file behind that
+  # import: measured again as before. 0 = off; the system writes 0 itself after more than landed-red.yaml `revert_max` new reds in its last `revert_of` such landings.
+  receipt_keep_h: 24
   max_base_age_h: 6
   pretsc_behind: 30
   pretsc_hosts: ''
@@ -184,6 +240,8 @@ intake:
   resolve:
     mode: child
     timeout_sec: 600
+    # A-LOOK-IN-PARTS: so many children read one window side by side · 1 = one child, as before
+    parts: 3
   # A HOLD (reviewer gave no verdict · flaky suspect) parks the car instead of requeueing it: tried again after this backoff or on a
   # new head (12-04 08:5x: #42405 requeued 30× in 15 min). A transport hold is not a human reason: card only after this many in a row.
   hold_backoff_sec: 600
@@ -209,6 +267,9 @@ intake:
   # only in memory go back to the queue file (the upgrade-restart requeue) · exit 75 → launchd KeepAlive restarts the serve. A healthy
   # tick beats at least every idle_sec (max quiet gap 12-09: 466 s) · 0 = off.
   stall_sec: 900
+  # A pick waits this long for the reading of new GREEN receipts; a longer one goes on behind it and wakes the train at its end (12-24: 54-58 s of
+  # every pick, 1-2 PRs a pick). 0 = the pick waits to the end, as before.
+  pick_waits_intake_sec: 5
   # TRAIN-SERVE-RUN-DEADLINE (FAIL-STRUCT-3298 · busy-files ×3 escalation 12-2x: a plain train has no drillDrainMs and therefore NO
   # deadline, so one never-settling await (the 12-10 05:47 class) holds busyFiles forever and every later sweep defers its
   # overlapping PRs as busy-files; the stall watchdog skips ticks with a train in flight by design): a plain (non-drill) train run

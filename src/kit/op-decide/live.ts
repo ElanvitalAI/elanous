@@ -317,7 +317,7 @@ export function readSeatWorktrees(hqRoot: string, seats: string, sub: string, se
   const cwds = o.cwds ? o.cwds(lsofMs) : (() => {
     const ls = spawnSync('lsof', ['-a', '-d', 'cwd', '-Fn'], { encoding: 'utf8', timeout: lsofMs });
     const ps = spawnSync('ps', ['-axww', '-o', 'command='], { encoding: 'utf8', timeout: lsofMs, maxBuffer: 64 * 1024 * 1024 });
-    if (ls.status === null || ps.status !== 0 || !ps.stdout) return null;
+    if (ls.status !== 0 || ps.status !== 0 || !ps.stdout) return null;
     return [...String(ls.stdout ?? '').split('\n').filter(l => l.startsWith('n')).map(l => l.slice(1)), ...commandPaths(ps.stdout)];
   })();
   if (cwds === null) return null;

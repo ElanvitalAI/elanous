@@ -1,0 +1,18 @@
+graph_id: machine-prepare
+version: 1
+# SPOT-DIFFERENT-STILL-WORKS. One new machine, once its network name answers: what was it taken for → the shared unit spot-ready@1 → its row.
+# guardian-spot-prepare starts one run for every machine it holds. The end is the unit's: ready · limited · later (asked again) · lost (ended).
+# Handlers: src/res-graphs/machine-prepare.ts.
+entry_node: pick
+terminal_nodes: [ready, limited, later, lost]
+terminal_status: { ready: done, limited: done, later: done, lost: done }   # a machine that is ended is this graph's work, not its failure
+nodes:
+  - { node_id: pick, kind: agent, recipe: 'handler:machine-pick', max_visits: 1 }
+  - { node_id: serve, kind: subgraph, recipe: none, call: spot-ready@1, max_visits: 1, budget: { inner_steps: 40 }, contract: { inputs: [host, kind, roles, laters], tools: machine, outputs: [result, evidence] }, input: { host: '$pick.result.host', kind: '$pick.result.kind', roles: '$pick.result.roles', laters: '$pick.result.laters' } }
+  - { node_id: ready, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: limited, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: later, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: lost, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: pick, on: outcome, map: { ok: serve } }
+  - { from: serve, on: outcome, map: { ready: ready, limited: limited, later: later, lost: lost } }

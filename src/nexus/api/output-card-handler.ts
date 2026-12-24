@@ -13,6 +13,13 @@ import { jsonResponse } from './json-response.js';
 import { runUndoRows, undoRun } from '../../rtcu/run-undo.js';
 import { runUndoPorts } from './run-undo-ports.js';
 import { readStoredScreenRecordings } from './weave-play-api.js';
+import { Database } from 'bun:sqlite';
+import { parse as parseYaml } from 'yaml';
+import { readLedgerWeave } from '../../rtcu/screen-ledger-weave.js';
+import { debug } from '../../debug/log.js';
+import { keepWeavePreview } from '../../rtcu/screen-ledger-preview.js';
+import { keepWeaveDraft } from '../../graph-v2/author/chat-weave.js';
+import { screenRunRecipeDraft } from '../../rtcu/recipe-weave.js';
 
 export const OUTPUT_CARD_ACTION_PATH = '/v1/rtcu/output-card/action';
 const STATUSES = new Set(['done', 'failed', 'needs-human']);
@@ -185,6 +192,46 @@ export async function handleOutputCardActionPost(
       return jsonResponse(await recaptureOutputCard(root, card, recaptureInput));
     } catch (error) {
       return jsonResponse({ error: 'replay_rejected', reason: error instanceof Error ? error.message : String(error) }, 409);
+    }
+  }
+  if ('door' in event && event.door === 'weave' && card.ref.graph !== 'browser') {
+    if (card.status !== 'done' || event.runId !== card.ref.run) return jsonResponse({ error: 'refused', reason: 'door closed for this card' }, 409);
+    try {
+      const storeDir = join(root, 'recipes');
+      let recipeId: string | undefined;
+      const dbFile = join(root, 'recipe-ledger.sqlite');
+      if (existsSync(dbFile)) {
+        const db = new Database(dbFile, { readonly: true });
+        try {
+          const row = db.query<{ payload: string }, [string, string, string]>(
+            "SELECT payload FROM recipe_ledger WHERE graph=? AND run_id=? AND node=? AND kind='recipe' AND detail='replay'",
+          ).get(card.ref.graph, card.ref.run, card.ref.node);
+          if (row) recipeId = (JSON.parse(row.payload) as { recipeId?: string }).recipeId;
+        } finally { db.close(); }
+      }
+      let yaml: string | undefined;
+      if (recipeId) {
+        const store = await openRecipeStore(storeDir);
+        const recipe = store.load(recipeKey(card.title, card.app));
+        if (!recipe || recipe.id !== recipeId) return jsonResponse({ error: 'refused', reason: 'The recipe for this run is unavailable.' }, 409);
+        const safe = screenRunRecipeDraft(recipe);
+        if ('error' in safe) return jsonResponse({ error: 'refused', reason: safe.error }, 409);
+        yaml = safe.yaml;
+      } else {
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(card.ref.run)) return jsonResponse({ error: 'refused', reason: 'Invalid screen run.' }, 409);
+        const handDir = join(dirname(root), 'computer-use', 'hand-runs', card.ref.run);
+        const ledgerDir = existsSync(join(handDir, 'ledger.jsonl')) ? handDir : storeDir;
+        if (existsSync(join(ledgerDir, 'ledger.jsonl'))) {
+          yaml = readLedgerWeave(ledgerDir, card.ref.run);
+          // The draft opens without the picture when it cannot be made.
+          if (yaml) await keepWeavePreview(root, ledgerDir, card.ref.run).catch(() => debug.log('nexus.output-card', 'preview-unavailable', { run: card.ref.run }));
+        }
+      }
+      if (!yaml) return jsonResponse({ error: 'refused', reason: 'No recorded screen steps are available for this run.' }, 409);
+      const draftId = keepWeaveDraft(`Recorded screen task ${card.ref.run}`, yaml, dirname(root), { run: card.ref.run, graph: card.ref.graph });
+      return jsonResponse({ runId: card.ref.run, kind: 'weave', payload: { ...(parseYaml(yaml) as object), draftId } });
+    } catch {
+      return jsonResponse({ error: 'refused', reason: 'The screen draft could not be opened.' }, 409);
     }
   }
   const saved = handleOutputCard(root, card, event);

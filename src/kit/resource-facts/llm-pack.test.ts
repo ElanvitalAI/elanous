@@ -31,7 +31,7 @@ test('shipped pack: three files · lint clean · every use row present', () => {
 test('views keep the values the consumers read before (moved unchanged)', () => {
   const acc = lintPack(llmPackView('llm-accounts'));
   expect(acc.errors).toEqual([]);
-  expect(acc.pack!.providers['openai-codex']!.order).toEqual(['team', 'third', 'default']);
+  expect(acc.pack!.providers['openai-codex']!.order).toEqual(['team', 'third', 'fourth', 'default']);
   // OR-HANDS-FIRST-CLASS (대표 12-01 17:0x): OpenRouter neon ⊕ GLM first · credits-by-balance before subscription while codex is out.
   // LLM-COST-DOWN (CEO 12-01 22:5x «OR 과소비 · neon 줄이고 glm»): zai GLM ⊕ grok first · OpenRouter only as fallback.
   expect(acc.pack!.handModels!.tiers).toEqual({ hard: ['glm', 'grok', 'or-glm', 'or-luna', 'or-hydrogen'], medium: ['glm', 'glm-flash', 'grok', 'or-glm', 'or-glm-flash', 'or-luna', 'or-haiku', 'or-hydrogen'], easy: ['glm-flash', 'glm', 'grok', 'or-glm-flash', 'or-glm', 'or-luna', 'or-haiku'] });

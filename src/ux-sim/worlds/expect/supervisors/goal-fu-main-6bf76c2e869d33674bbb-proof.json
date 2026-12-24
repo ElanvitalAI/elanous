@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-6BF76C2E869D33674BBB-PROOF": {
+      "expect": "green",
+      "reason": "The named readiness test passes and removing the short-share repair reproduces its saturation failure.",
+      "greenSince": "FU-MAIN-6BF76C2E869D33674BBB"
+    }
+  }
+}

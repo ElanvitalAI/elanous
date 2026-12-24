@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-ONE-ANSWER-AT-A-TIME": {
+      "expect": "green",
+      "greenSince": "CHAT-ONE-ANSWER-AT-A-TIME",
+      "reason": "Two windows that write in one chat at once get two whole answers in order. Stop in the reading window lets the waiting message run, Stop in the waiting window takes back only its own message, a failed answer or a tool that ignores Stop does not hold the chat, a tool card that comes late does not land in the next answer, and other chats never wait."
+    }
+  }
+}

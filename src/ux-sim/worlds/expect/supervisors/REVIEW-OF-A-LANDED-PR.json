@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-OF-A-LANDED-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-25 REVIEW-OF-A-LANDED-PR",
+      "reason": "A merged PR is reviewed and saved at its landed head even when its source branch is gone."
+    }
+  }
+}

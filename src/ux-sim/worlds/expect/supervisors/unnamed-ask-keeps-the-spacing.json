@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNNAMED-ASK-KEEPS-THE-SPACING": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Unnamed asks respect install spacing; named commits retain urgent handling."
+    }
+  }
+}

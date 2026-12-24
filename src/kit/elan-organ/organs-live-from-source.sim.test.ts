@@ -218,8 +218,8 @@ test('TRIGGER: land-repair-organ runs live on the HQ every 30 min · run-doctor 
   expect(g.supervisors.map(x => `${x.ref}:${x.role}`)).toEqual(['loop:run-doctor@1:primary', 'loop:train-manager@1:observer']);
   expect(g.nodes.map(x => `${x.node_id}:${x.kind}`)).toEqual(['run:agent', 'verify:judge', 'autopsy:agent', 'done:gate', 'failed:gate']);
   const recipes = parse(readFileSync(join(REPO, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
-  expect(recipes['land-repair-organ-run']!.command).toContain('organ-run-nodes.ts" begin land-repair && bun'); expect(recipes['land-repair-organ-run']!.command).toContain('elan organs --run land-repair --json');
-  expect(recipes['land-repair-organ-verify']!.command).toContain('organ-run-nodes.ts" verify land-repair');
+  expect(recipes['land-repair-organ-run']!.command).toContain('organ-run-nodes.ts begin land-repair && bun'); expect(recipes['land-repair-organ-run']!.command).toContain('elan organs --run land-repair --json');
+  expect(recipes['land-repair-organ-verify']!.command).toContain('organ-run-nodes.ts verify land-repair');
   const rd = parse(readFileSync(join(REPO, 'graphs/loop-agents/run-doctor/agent.yaml'), 'utf8')) as { supervises: { graph: string }[] };
   expect(rd.supervises.map(x => x.graph)).toContain('land-repair-organ');
   expect(shipped().supervisor?.ref).toBe('run-doctor');

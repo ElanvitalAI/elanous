@@ -474,7 +474,7 @@ describe('HAND-TURN-EXTENDS-WHILE-ACTIVE', () => {
     } finally { rmSync(repo, { recursive: true, force: true }); rmSync(other, { recursive: true, force: true }); }
   });
 
-  test('Scene 6e: somebody stages a file in the run\'s folder during the turn: their index, file and the branch are as they left them', async () => {
+  test('Scene 6e: newly staged work is saved while the index, file and branch stay as they were', async () => {
     const repo = repoOnBranch();
     try {
       const head = git(repo, ['rev-parse', 'HEAD']); const fake = createFakeClock();
@@ -486,6 +486,10 @@ describe('HAND-TURN-EXTENDS-WHILE-ACTIVE', () => {
       expect(await turn).toMatchObject({ endReason: 'no_progress' });
       expect([git(repo, ['rev-parse', 'HEAD']), git(repo, ['status', '--porcelain']), git(repo, ['ls-files', '--stage'])]).toEqual([head, status, index]);
       expect(git(repo, ['show', `${saved(repo)[0]}:turn.ts`])).toBe('export {};');
+      const files = savedFiles(repo, saved(repo)[0]!);
+      // Newer rule: an owned folder cannot identify who staged a changed file; keep its current worktree content.
+      expect(files).toBe('theirs.ts\nturn.ts');
+      expect(git(repo, ['show', `${saved(repo)[0]}:theirs.ts`])).toBe('two');
     } finally { rmSync(repo, { recursive: true, force: true }); }
   });
 

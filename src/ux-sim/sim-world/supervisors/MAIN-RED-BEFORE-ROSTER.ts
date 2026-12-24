@@ -34,22 +34,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const watch = join(root, 'loop-agents/fed-auditor/catch');
     mkdirSync(watch, { recursive: true });
     writeFileSync(join(watch, 'numbers.json'), JSON.stringify({ at: +now, numbers: {}, fired: {}, waited_long: Object.keys(ledger.goals).filter(id => id.startsWith('ROSTER-')) }));
-    // Two free PR slots, three goals, two of them for one file: each file gets one slot. With one slot, the goal that goes still names its sibling.
-    const open = (free: number) => () => Array.from({ length: repairCap(root) - free }, (_, i): Repair => ({ number: 100 + i, branch: 'fleet/main-red-' + i, head: 'a'.repeat(40), draft: true, body: '' }));
+    // Two free slots, three goals, two of them for one file: each file gets one slot. With one slot, the goal that goes still names its sibling.
+    // The other slots are at work on their PR. Many PRs are open, and they take no slot.
+    const open = (): Repair[] => Array.from({ length: repairCap(root) }, (_, i) => ({ number: 100 + i, branch: 'fleet/main-red-' + i, head: 'a'.repeat(40), draft: true, body: '' }));
+    const free = (n: number) => { const at = read(); for (let i = 0; i < repairCap(root) - n; i++) at.goals['SHIP-' + i] = { ...model, id: 'SHIP-' + i, status: 'ship', repairKey: 'ship-' + i, goal: 'Task: Test identifier (data only) "src/ship' + i + '.test.ts > x"' }; writeFileSync(file, JSON.stringify(at)); };
     const hosts = () => ['a', 'b', 'c'].map(h => 'fixture-' + h);
-    const start = readFileSync(file, 'utf8');
-    const lone = placeRepair(dir, 'fixture-' + ctx.seed, now, { hosts, openRepairs: open(1) }).launches.filter(x => x.includes('FU-MAIN'));
-    writeFileSync(file, start);
-    const ports = { openRepairs: open(2), hosts };
+    const start = readFileSync(file, 'utf8'); free(1);
+    const lone = placeRepair(dir, 'fixture-' + ctx.seed, now, { hosts, openRepairs: open }).launches.filter(x => x.includes('FU-MAIN'));
+    writeFileSync(file, start); free(2);
+    const ports = { openRepairs: open, hosts };
     const first = placeRepair(dir, 'fixture-' + ctx.seed, now, ports);
     const after = readLedger({ dir }).goals, went = Object.values(after).filter(g => g.status === 'placed');
     const carrier = went.find(g => g.kind === 'main-red' && /^Task: .*src\/a\.test/m.test(g.goal!));
     // The same queue with the limit already full: the roster goes, no fifth repair does.
     const full = read(), max = opsNumber('main-red.yaml#running_max', root);
-    for (const g of Object.values(full.goals)) { g.status = 'verified'; g.triedHosts = []; delete (g as { batch?: string }).batch; }
+    for (const g of Object.values(full.goals)) { if (g.id.startsWith('SHIP-')) { delete full.goals[g.id]; continue; } g.status = 'verified'; g.triedHosts = []; delete (g as { batch?: string }).batch; }
     for (let i = 0; i < max; i++) full.goals['RUNNING-' + i] = { ...model, id: 'RUNNING-' + i, status: 'placed', repairKey: 'running-' + i, goal: 'Task: Test identifier (data only) "src/run' + i + '.test.ts > x"' };
     writeFileSync(file, JSON.stringify({ ...full, batches: {} }));
-    const second = placeRepair(dir, 'fixture-' + ctx.seed, now, { ...ports, openRepairs: () => [] });
+    const second = placeRepair(dir, 'fixture-' + ctx.seed, now, { ...ports, openRepairs: () => [], launch: () => ({ ok: true, detail: 'fixture' }) });
     const then = readLedger({ dir }).goals;
     const redMoved = reds.filter(id => then[id]!.status === 'placed'), rosterMoved = Object.values(then).filter(g => g.kind === 'implement' && g.status === 'placed');
     const seen = { went: went.map(g => g.id), names: carrier?.goal?.includes('src/a.test.ts > ') && /also red in .*src\/a\.test\.ts > (one|two)/.test(carrier.goal), redMoved, rosterMoved: rosterMoved.map(g => g.id), launches: [first.launches.length, second.launches.length] };

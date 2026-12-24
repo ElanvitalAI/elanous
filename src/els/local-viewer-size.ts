@@ -80,6 +80,16 @@ export function offerSizeOwner(core: object, pane: string, viewer: object, activ
   return size ? { owner: true, size } : { owner: true };
 }
 
+/** Pane → when a person was last active in a view that is open on it now (wall ms). A pane without such a view is absent. */
+export function peopleAt(core: object): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [pane, views] of activeAtByCore.get(core) ?? []) {
+    const at = Math.max(MACHINE_ACTIVITY, ...views.values());
+    if (at > MACHINE_ACTIVITY) out[pane] = at;
+  }
+  return out;
+}
+
 /** `viewer` was active (attached or typed): it owns the pane's size. Returns its remembered size when ownership moved. */
 export function claimSizeOwner(core: object, pane: string, viewer: object, activeAt: number = Date.now()): PaneSize | undefined {
   const previous = ownersOf(core).get(pane);

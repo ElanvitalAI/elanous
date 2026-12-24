@@ -678,7 +678,7 @@ async function recipes(): Promise<number> {
   const rows: Row[] = [];
   for (const f of readdirSync(dir).filter((n) => n.endsWith('.yaml')).sort()) {
     const raw = readFileSync(join(dir, f), 'utf8');
-    const parsed = parseGraphTemplateYaml(raw, f);
+    const parsed = parseGraphTemplateYaml(raw, f, join(dir, f));
     const recs = [...new Set([...raw.matchAll(/recipe:\s*([\w-]+)/g)].map((m) => m[1]!))];
     // ⛔ 종단 노드는 「일을 하는 레시피」가 아니다 — 갈라 센다. 접으면 구멍 수가 부풀어 자가 못 쓰게 된다.
     const terminal = recs.filter((r) => r.startsWith('terminal-'));
@@ -1101,7 +1101,7 @@ async function plan() {
     try {
       const declPath = join(HERE, '..', 'graphs', 'video', 'video-production-pipeline.declaration.yaml');
       const ovDir = join(HERE, '..', 'graphs', 'video', 'overlays');
-      const decl = parseGraphTemplateYaml(readFileSync(declPath, 'utf8'), 'video-production');
+      const decl = parseGraphTemplateYaml(readFileSync(declPath, 'utf8'), 'video-production', declPath);
       if (!decl.template) ovError = `선언을 못 읽었다 — errors ${decl.errors.length}`;
       else {
         const specs = readdirSync(ovDir).filter((n: string) => n.endsWith('.yaml')).flatMap((n: string) => {

@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { classifyIssue, planIssues, ruleJudgment, unsafeReason, type StewardAsk } from './triage-plan.js';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { classifyIssue, installedCapabilities, planIssues, ruleJudgment, unsafeReason, type StewardAsk } from './triage-plan.js';
 import { triageIssues, type TriageIssue } from './triage.js';
 import { triageInputHash } from './triage-budget.js';
 
@@ -141,4 +143,15 @@ test('steward implementation contains no literal provider model names', () => {
   for (const file of ['triage.ts', 'triage-plan.ts', 'triage-budget.ts']) {
     expect(readFileSync(new URL(file, import.meta.url), 'utf8')).not.toMatch(/gpt-|claude-|grok-/);
   }
+});
+
+test('installed graph names come from both forms, wherever the id stands in the header', () => {
+  const root = mkdtempSync(join(tmpdir(), 'triage-installed-'));
+  try {
+    mkdirSync(join(root, 'graphs'));
+    writeFileSync(join(root, 'graphs', 'old.yaml'), 'graph_id: old-form\n');
+    writeFileSync(join(root, 'graphs', 'weave.yaml'), '"apiVersion": elanous.dev/graph/v2\ngraph: { version: 1.0.0, id: weave-form }\n');
+    writeFileSync(join(root, 'graphs', 'broken.yaml'), 'apiVersion: elanous.dev/graph/v2\ngraph: { id: [\n');
+    expect([...installedCapabilities(root).graphs].sort()).toEqual(['old-form', 'weave-form']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

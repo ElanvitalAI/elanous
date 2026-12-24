@@ -10,27 +10,30 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeTickRecord } from '../tick-clock/progress.js';
-import { runLockedTick, type TickSkip } from '../tick-lock/locked-tick.js';
+import { readHeldTick, runLockedTick, type TickSkip } from '../tick-lock/locked-tick.js';
+import type { InstallProbe } from '../serve-upgrade-watch/index.js';
 
 export interface FactsWanted { readonly version: string; readonly prs: readonly number[]; readonly at: string }
+/** Written after every pass: a read of half an hour that says nothing looks like one that stands still (12-25). */
+export interface FactsReading { readonly at: string; readonly read: number; readonly of: number }
 export type FactsReadReport = { at: string; asked?: number; published?: number; ms?: number; error?: string };
 
 const homeOf = (butlerHome: string) => join(butlerHome, 'facts-reader');
 const readJson = <T>(file: string): T | null => { try { return JSON.parse(readFileSync(file, 'utf8')) as T; } catch { return null; } };
 
 /** The tick's side: publish the list, start a reader when there is something to read, return what the reader before this one reported. */
-export function handOffFacts(butlerHome: string, wanted: FactsWanted, start: () => void): { wanted: number; last: FactsReadReport | null; startError?: string } {
-  const home = homeOf(butlerHome), last = readJson<FactsReadReport>(join(home, 'last-tick.json'));
+export function handOffFacts(butlerHome: string, wanted: FactsWanted, start: () => void): { wanted: number; last: FactsReadReport | null; reading?: FactsReading; startError?: string } {
+  const home = homeOf(butlerHome), last = readJson<FactsReadReport>(join(home, 'last-tick.json')), said = readJson<FactsReading>(join(home, 'reading.json')), reading = said && said.at > (last?.at ?? '') && readHeldTick(home, Date.now()) ? { reading: said } : {};
   mkdirSync(home, { recursive: true });
   writeTickRecord(join(home, 'wanted.json'), wanted);
   if (!wanted.prs.length) return { wanted: 0, last };
-  try { start(); return { wanted: wanted.prs.length, last }; }
-  catch (e) { return { wanted: wanted.prs.length, last, startError: String(e) }; }
+  try { start(); return { wanted: wanted.prs.length, last, ...reading }; }
+  catch (e) { return { wanted: wanted.prs.length, last, ...reading, startError: String(e) }; }
 }
 
 /** The reader's side: passes over the newest list until it is read, a pass reads nothing, or `totalMs` is over (absent = one pass).
  *  12-23: one pass per tick read 180 of 1,421 PRs, and the reader then slept until the next tick. A second reader is refused by the lock. */
-export async function readWantedFacts(butlerHome: string, read: (wanted: FactsWanted) => { asked: number; published: number }, totalMs = 0): Promise<FactsReadReport | TickSkip> {
+export async function readWantedFacts(butlerHome: string, read: (wanted: FactsWanted) => { asked: number; published: number }, totalMs = 0, probe?: InstallProbe): Promise<FactsReadReport | TickSkip> {
   const home = homeOf(butlerHome);
   return runLockedTick<FactsReadReport>(home, async () => {
     const newest = () => readJson<FactsWanted>(join(home, 'wanted.json')), started = Date.now();
@@ -39,8 +42,13 @@ export async function readWantedFacts(butlerHome: string, read: (wanted: FactsWa
     if (!wanted?.prs?.length) return { at: at(), asked: 0, published: 0, ms: 0 };
     try {
       while (wanted?.prs.length) {
+        let installed: ReturnType<InstallProbe['installed']>;
+        try { installed = probe?.installed(); } catch { installed = undefined; }
+        if (probe?.running.commit && installed?.commit && probe.running.id !== installed.id)
+          return { at: at(), asked, published, ms: Date.now() - started, error: 'another build is installed' };
         const pass = read(wanted);
         asked = Math.max(asked, published + pass.asked); published += pass.published;
+        writeTickRecord(join(home, 'reading.json'), { at: at(), read: published, of: asked } satisfies FactsReading);
         if (!pass.published || pass.published >= pass.asked || Date.now() - started >= totalMs) break;
         wanted = newest();
       }

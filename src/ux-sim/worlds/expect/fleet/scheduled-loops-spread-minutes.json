@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SCHEDULED-LOOPS-SPREAD-MINUTES": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Shipped ordinary windows stay below the measured peak and moved loops retain their periods."
+    }
+  }
+}

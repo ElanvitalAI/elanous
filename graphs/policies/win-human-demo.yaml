@@ -1,0 +1,5 @@
+# Read-time clamps: max_steps 1..64, max_text 1..16384, max_events 1..512.
+max_steps: 32
+max_text: 4096
+max_events: 256
+vault_handle_prefix: 'vault://demo/'

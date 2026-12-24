@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HANDOVER-GRID-CAPTAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "HQ copies the captain's book every minute and starts the next captain once the old one cannot work any more, so a chunk is finished though its server is gone, no finished piece is done twice and there is one captain."
+    }
+  }
+}

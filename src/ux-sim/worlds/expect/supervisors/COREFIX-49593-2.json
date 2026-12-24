@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49593-2": { "expect": "green", "greenSince": "COREFIX-49593-2", "reason": "Real queue patrol preserves handoff and treatment budget." }
+  }
+}

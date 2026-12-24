@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-SETUP-IN-ELANOUS": { "expect": "green", "reason": "The Pavilion uses the system language, shared vault and own-key-first 3D command.", "greenSince": "2026-12-24" }
+  }
+}

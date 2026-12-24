@@ -1,0 +1,4 @@
+{
+  "same": 370,
+  "scope": "YAML candidates under graphs and plugins, excluding schemas, recipe catalogs and layout files; includes already-Weave graphs"
+}

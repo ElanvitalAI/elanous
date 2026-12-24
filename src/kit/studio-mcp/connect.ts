@@ -31,6 +31,8 @@ export const studioServerKey: string = product.mcp.server_key;
 const policy = studioPolicy as {
   owners: StudioOwner[];
   commands: string[];
+  chat: Record<string, { changes: StudioText; undo: StudioText }>;
+  chat_client: string;
   tool_timeout_sec: number;
   default_quality: Gen3dQuality;
   qualities: Gen3dQuality[];
@@ -717,6 +719,9 @@ interface ElanousStudioOptions {
   locate?: StudioMcpLocateInput;
   seatsPath?: string;
   locale?: StudioLocale;
+  /** The app connects by itself at its start: only free commands, only next to settings that already exist, and never
+   *  again after the person removed the row. */
+  automatic?: boolean;
 }
 
 type ElanousRefusal = CodexConnectRefusal | 'server-missing' | 'mcp-disabled';
@@ -725,7 +730,7 @@ type ElanousResult = { ok: true; changed: boolean } | { ok: false; code: Elanous
 function studioPaths(configDir: string) {
   if (!isAbsolute(configDir) || configDir !== configDir.trim()) throw new Error('Expected absolute config directory');
   const ledger = join(configDir, `.eln-mcp-${studioServerKey}.json`);
-  return { path: join(configDir, 'config.json'), ledger, backup: ledger + '.bak' };
+  return { path: join(configDir, 'config.json'), ledger, backup: ledger + '.bak', automatic: ledger + '.auto' };
 }
 
 const digest = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
@@ -737,16 +742,38 @@ function readOwnership({ ledger }: StudioFiles) {
   const state = JSON.parse(readFileSync(ledger, 'utf8'));
   if (state.v === 1 && state.key === studioServerKey && typeof state.after === 'string'
     && (state.before === null || typeof state.before === 'string')) {
-    return state as { before: string | null; after: string; server?: unknown };
+    return state as { before: string | null; after: string; server?: unknown; previous?: unknown };
   }
+}
+
+/** What the marker says: '' = a connection was begun, 'done' = the row stood in the settings (or the person said no). After
+ *  «done» a missing row is the person's wish, even when the file is byte for byte what it was before the connection. */
+const settled = ({ automatic }: StudioFiles): boolean => existsSync(automatic) && readFileSync(automatic, 'utf8') === 'done';
+const settle = (files: StudioFiles): void => { if (!settled(files)) writeBytesAtomic(files.automatic, 'done'); };
+
+function owns(state: { server?: unknown; previous?: unknown }, row: unknown): boolean {
+  return isDeepStrictEqual(state.server, row) || (state.previous !== undefined && isDeepStrictEqual(state.previous, row));
+}
+
+// Under the config lock, discard interrupted prepares before changing the live
+// config. A blocked temp path must leave both the registration and undo data intact.
+function clearStaging({ ledger, backup }: StudioFiles) {
+  for (const file of [ledger, backup]) rmSync(file + '.tmp', { force: true });
 }
 
 // Only called under the shared config lock, with no managed row left.
 // This also clears interrupted v1 reservations (empty ledger or backup).
 function clearOwnership({ ledger, backup }: StudioFiles) {
-  for (const file of [ledger, backup]) {
-    rmSync(file + '.tmp', { force: true });
+  for (const file of [backup, ledger]) {
     rmSync(file, { force: true });
+  }
+}
+
+function assertOwnershipRemovable({ ledger, backup }: StudioFiles) {
+  for (const file of [backup, ledger]) {
+    if (lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(`Cannot remove directory at ownership path: ${file}`);
+    }
   }
 }
 
@@ -803,14 +830,16 @@ export async function connectElanousStudio(opts: ElanousStudioOptions): Promise<
     const { command, args, env } = studioServerSpec(located.command, located.entry, {
       seatsPath: opts.seatsPath ?? seatsFile(canonicalDir),
     });
-    const [{ gen3d }, { openInAtelier }, { boothPlace }, { panelGenerate }, { guardConfigWrite }] = await Promise.all([
-      import('./commands/gen3d.js'), import('./commands/open-in-atelier.js'), import('./commands/booth-place.js'), import('./commands/panel-generate.js'),
-      import('../config-overwrite-guard/index.js'),
+    const [{ createStudioRegistry, chatCommands }, { guardConfigWrite }] = await Promise.all([
+      import('./registry.js'), import('../config-overwrite-guard/index.js'),
     ]);
     const server = {
       id: studioServerKey, enabled: true, transport: 'stdio', command: [command, ...args], env,
-      authorizedTools: [gen3d.id, openInAtelier.id, boothPlace.id, panelGenerate.id],
+      // 3D making costs money: only a person who presses «Connect» gives it.
+      authorizedTools: chatCommands(),
+      ...(opts.automatic ? {} : { askTools: [...createStudioRegistry().values()].filter(command => command.paid).map(command => command.id) }),
     };
+    if (opts.automatic && !existsSync(files.path)) return { ok: true, changed: false };
     mkdirSync(canonicalDir, { recursive: true });
     return await withStudioConfig<ElanousResult>(files, api => {
       const { path, ledger, backup } = files;
@@ -828,15 +857,44 @@ export async function connectElanousStudio(opts: ElanousStudioOptions): Promise<
         const [row] = matching;
         // A user toggle alone preserves ownership. Never persist the comparison copy.
         const ownedRow = row.enabled === false ? { ...row, enabled: true } : row;
-        if (state.after !== digest(readFileSync(target.target)) && !isDeepStrictEqual(state.server, ownedRow)) {
+        const text = readFileSync(target.target), untouched = state.after === digest(text);
+        if (!untouched && !owns(state, ownedRow)) {
           return refuse('server-key-taken');
         }
         if (row.enabled === false) return refuse('mcp-disabled');
-        return { ok: true, changed: false };
+        settle(files);
+        const paid = (name: string) => !server.authorizedTools.includes(name);
+        const tools = [...new Set([...(row.authorizedTools ?? []).filter((name: string) => !paid(name)), ...server.authorizedTools])];
+        // An earlier version wrote a paid name only after a person pressed «Connect», so an app start keeps it, now asking each time.
+        const askTools = opts.automatic && !row.askTools?.length && !(row.authorizedTools ?? []).some(paid) ? row.askTools
+          : [...new Set([...(row.askTools ?? []).filter(paid), ...(row.authorizedTools ?? []).filter(paid), ...[...createStudioRegistry().values()].filter(command => command.paid).map(command => command.id)])];
+        const gone = !Array.isArray(row.command) || !row.command.slice(0, 2).every((path: string) => existsSync(path));
+        if (!gone && isDeepStrictEqual(tools, row.authorizedTools) && isDeepStrictEqual(askTools, row.askTools)) return { ok: true, changed: false };
+        // Keep main’s command upgrades and moved-app repair. Paid names leave standing grants; only a human Connect adds
+        // an approval list to a row that has none. The ownership ledger still makes interrupted writes recoverable.
+        const grown = { ...row, ...(gone ? { command: server.command, env: server.env } : {}), authorizedTools: tools, ...(askTools === undefined ? {} : { askTools }) };
+        servers[servers.indexOf(row)] = grown;
+        const next = JSON.stringify({ ...cfg, stateGeneration: api.nextGeneration(cfg) }, null, 2);
+        // `previous`: a stop between these two writes leaves the old row, and it is still ours.
+        // The whole-file undo stays only while nobody else has changed the file since the first connection.
+        writeBytesAtomic(ledger, JSON.stringify({ v: 1, key: studioServerKey, before: state.before, after: untouched ? digest(next) : state.after, server: grown, previous: row }));
+        opts.afterWrite?.('ledger');
+        writeStudioConfig(target, next, guardConfigWrite);
+        opts.afterWrite?.('config');
+        return { ok: true, changed: true };
+      }
+      if (opts.automatic) {
+        // The person took the row out after an earlier connection (by hand, or with «Disconnect»). An app start does not
+        // bring it back. Settings that still are what they were before the connection are a stop half way: that goes on.
+        const left = readOwnership(files);
+        const halfWay = left && target.kind !== 'absent' && left.before === digest(readFileSync(target.target));
+        if (settled(files) || (!halfWay && (left || existsSync(files.automatic)))) return { ok: true, changed: false };
+        writeBytesAtomic(files.automatic, '');
       }
       cfg.mcp = { ...mcp, servers: [...servers, server] };
       // No row means a previous prepare never committed, or undo already
       // committed. Always take the current user's bytes as the next baseline.
+      clearStaging(files);
       clearOwnership(files);
       const original = target.kind === 'absent' ? null : readFileSync(target.target);
       if (original) {
@@ -854,6 +912,7 @@ export async function connectElanousStudio(opts: ElanousStudioOptions): Promise<
       opts.afterWrite?.('ledger');
       writeStudioConfig(target, text, guardConfigWrite);
       opts.afterWrite?.('config');
+      settle(files);
       return { ok: true, changed: true };
     });
   } catch { return refuse('config-error'); }
@@ -876,12 +935,16 @@ export async function disconnectElanousStudio({ configDir, locale = 'en' }: Pick
       const cfg = api.readUserConfig({ strict: true });
       const servers = serverList(cfg.mcp);
       const matching = servers.filter(row => row?.id?.trim() === studioServerKey);
+      clearStaging(files);
       if (!matching.length) {
         clearOwnership(files);
         return { restored: false };
       }
       const state = readOwnership(files);
       if (!state) return { restored: false };
+      // Refuse an obstructed cleanup before touching the user's configuration.
+      if ([files.ledger, files.backup].some(file => existsSync(file + '.tmp') && !lstatSync(file + '.tmp').isFile())) return { restored: false };
+      assertOwnershipRemovable(files);
       if (target.kind !== 'absent' && state.after === digest(readFileSync(target.target))) {
         guardConfigWrite(target.target, state.before === null ? '{}' : readFileSync(backup, 'utf8'), { intent: 'restore' });
         if (state.before === null) rmSync(target.target);
@@ -898,7 +961,7 @@ export async function disconnectElanousStudio({ configDir, locale = 'en' }: Pick
           }
         }
       } else {
-        if (matching.length !== 1 || !isDeepStrictEqual(matching[0], state.server)) {
+        if (matching.length !== 1 || !owns(state, matching[0])) {
           const code = 'server-edited';
           return { restored: false, code, message: studioPolicy.elanous_connect_refusals[code][locale].replace('{key}', studioServerKey) };
         }
@@ -906,6 +969,7 @@ export async function disconnectElanousStudio({ configDir, locale = 'en' }: Pick
         writeStudioConfig(target, JSON.stringify({ ...cfg, stateGeneration: api.nextGeneration(cfg) }, null, 2), guardConfigWrite);
       }
       clearOwnership(files);
+      settle(files); // the person said no: an app start does not connect again
       return { restored: true };
     });
   } catch { return { restored: false }; }

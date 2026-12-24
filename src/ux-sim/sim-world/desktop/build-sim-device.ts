@@ -1,5 +1,8 @@
 import { join } from 'node:path';
 import type { SimWorldScenario } from '../types.js';
+import { simWorldScenarios as userPathScenarios } from './win-onboard-user-path-expand-sz.js';
+import { assertUserPathEdges } from './build-sim-device-path.js';
+import { measureUserPathDoor, measureWriterScan } from './build-sim-device-user-path.js';
 
 // Run the same CLI/vault/boot/provider regression in a fresh process and home for every universe.
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -17,6 +20,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { ok: false, diff: `desktop key regression exited ${code}: ${(out + err).slice(-2000)}` };
     }
     ctx.recorder.event('desktop.vault-key.boot', { regression: 'DESKTOP-HUB-KEY-NOT-BRAIN', passed: true });
+    measureWriterScan();
+    measureUserPathDoor();
+    ctx.recorder.event('desktop.user-path.partial', { writerScan: true, typescriptDoor: true });
+    const e1 = await assertUserPathEdges(ctx);
+    if (e1) return { ok: false, diff: e1 };
+    // C2: the neighbouring scenario drives the actual onboarding fix runner and CLI.
+    const c2 = userPathScenarios.find(s => s.id === 'WIN-ONBOARD-USER-PATH-EXPAND-SZ');
+    if (!c2) return { ok: false, diff: 'C2 onboarding PATH scenario expected present; observed missing.' };
+    try {
+      const result = await c2.run(ctx);
+      if (!result.ok) return { ok: false, diff: `C2 onboarding PATH expected success; observed ${result.diff ?? 'failure'}.` };
+    } catch (error) {
+      const failure = error as { expected?: unknown; actual?: unknown; message?: string };
+      return { ok: false, diff: `C2 onboarding PATH result is wrong: expected ${JSON.stringify(failure.expected) ?? 'success'}; observed ${JSON.stringify(failure.actual) ?? JSON.stringify(failure.message ?? String(error))}.` };
+    }
     return { ok: true };
   },
 }];

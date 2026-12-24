@@ -22,6 +22,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { orderRef } from '../msg/order-doors.js';
+import { canonicalMessageAddress } from '../msg/msg-address.js';
 import type { MessageEnvelope } from '../msg/msg-envelope.js';
 import type { ReceiptInput } from '../msg/msg-receipts.js';
 import type { Message, MsgStore } from '../msg/msg-store.js';
@@ -167,12 +168,16 @@ export function viaAlias(address: string, m: Message, aliases?: readonly string[
 export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, max = loadOwnInboxPolicy().maxBundledRepliesPerTick,
   opts: { addresses?: readonly string[]; retryUnackedAnswers?: boolean; page?: InboxIdPage; afterId?: number } = {}): Message[] {
   const senders = readPrescriptionMailPolicy()?.requestDuty.senders ?? [];
-  const addresses = opts.addresses ?? replyAddresses(address);
+  const ownAddresses = opts.addresses ?? replyAddresses(address);
+  const shared = upSeat(address) === 'JUDGE-BUTLER' ? canonicalMessageAddress(address) : upSeat(address);
+  const addresses = shared !== upSeat(address) ? [...new Set([...ownAddresses, shared])] : ownAddresses;
   const names = JSON.stringify(addresses);
+  const sharedFilter = shared !== upSeat(address) ? `AND (m.recipient != ? OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(m.refs_json) THEN m.refs_json ELSE '[]' END) WHERE value = 'voice:judge-butler'))` : '';
   const page = opts.page ?? tickInboxPage(store, addresses, opts.afterId, opts.afterId !== undefined);
   if (!tickHasTime()) return [];
   const rows = store.db.query(`SELECT m.id FROM ${page ? inboxPageFrom : 'msg_messages m'} WHERE m.recipient IN (SELECT value FROM json_each(?))
     AND m.sender NOT IN (SELECT value FROM json_each(?)) AND m.created_at >= ?
+    ${sharedFilter}
     AND ${INBOX_KIND_ALLOWED}
     AND (m.refs_json IS NULL OR (m.refs_json NOT LIKE '%"door-tier:%' AND m.refs_json NOT LIKE '%"block:%'))
     AND (m.refs_json IS NULL OR m.refs_json NOT LIKE ?)
@@ -183,7 +188,7 @@ export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, 
       CASE WHEN UPPER(TRIM(m.sender)) IN (SELECT value FROM json_each(?)) AND m.deadline_at IS NOT NULL AND (m.intent = 'request' OR m.kind = 'request') THEN 0 ELSE 1 END,
       CASE WHEN UPPER(TRIM(m.sender)) IN (SELECT value FROM json_each(?)) AND m.deadline_at IS NOT NULL AND (m.intent = 'request' OR m.kind = 'request') THEN m.deadline_at END ASC,
       CASE WHEN ${QUESTION_SQL} THEN 0 ELSE 1 END, m.id DESC LIMIT ?`)
-    .all(...(page ? [JSON.stringify(page.ids)] : []), names, names, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), retainedKinds(addresses), `%"${ELAN_TALK_HELD}"%`, names, ...(opts.retryUnackedAnswers ? [] : [names]), `%"${ELAN_TALK_SURFACE}"%`, JSON.stringify(senders), JSON.stringify(senders), max) as Array<{ id: number }>;
+    .all(...(page ? [JSON.stringify(page.ids)] : []), names, names, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), ...(sharedFilter ? [shared] : []), retainedKinds(ownAddresses), `%"${ELAN_TALK_HELD}"%`, names, ...(opts.retryUnackedAnswers ? [] : [names]), `%"${ELAN_TALK_SURFACE}"%`, JSON.stringify(senders), JSON.stringify(senders), max) as Array<{ id: number }>;
   const pending: Message[] = [];
   for (const row of rows) {
     if (!tickHasTime()) break;
@@ -302,14 +307,17 @@ const receipt = (store: MsgStore, id: number, recipient: string, state: 'deliver
 export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
   const out: OwnInboxReport = { read: 0, answered: 0, seen: 0, bus: [], failed: [] };
   if (!tickHasTime()) return { ...out, deferred: true };
+  retryCommitmentPosts(d, out);
   let page: InboxIdPage | undefined;
   let mails: Message[] = [];
   const policy = loadOwnInboxPolicy();
   try {
     const addresses = replyAddresses(d.address, d.aliases);
     const cursor = readInboxCursor(d.answerCursorFile);
-    page = d.answerAfterId || d.answerHeadFirst === false ? tickInboxPage(d.store, addresses, cursor, d.answerAfterId)
-      : answerInboxPage(d.store, addresses, cursor, d.now.getTime());
+    const shared = upSeat(d.address) === 'JUDGE-BUTLER' ? canonicalMessageAddress(d.address) : upSeat(d.address);
+    const pageAddresses = [...new Set([...addresses, shared])];
+    page = d.answerAfterId || d.answerHeadFirst === false ? tickInboxPage(d.store, pageAddresses, cursor, d.answerAfterId)
+      : answerInboxPage(d.store, pageAddresses, cursor, d.now.getTime());
     out.seen += ackInboundReplies(d.store, d.address, d.now.getTime(), d.answerAfterId ? page?.ids.length : undefined, page, addresses);
     out.seen += ackSelfInformational(d.store, d.address, policy.selfInfoAckPerTick);
     if (!tickHasTime()) return { ...out, deferred: true };
@@ -325,7 +333,7 @@ export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
         FROM msg_messages WHERE recipient IN (SELECT value FROM json_each(?)) AND sender = ? AND id > ?
           AND kind = 'reply' AND reply_to IS NOT NULL AND json_valid(refs_json)
           AND refs_json LIKE '%"own-inbox-bundle:%'`).all(JSON.stringify([...new Set(mails.map(m => m.from))]),
-          d.address, Math.min(...mails.map(m => m.id))) as { id: number; recipient: string; body: string; marker: string }[];
+          upSeat(d.address) === 'JUDGE-BUTLER' ? canonicalMessageAddress(d.address) : d.address, Math.min(...mails.map(m => m.id))) as { id: number; recipient: string; body: string; marker: string }[];
       for (const row of rows) {
         const match = /^own-inbox-bundle:(folded|voiced):([0-9,]+)$/.exec(row.marker);
         if (!match) continue;
@@ -540,16 +548,39 @@ export function postedReplyId(r: { readonly id?: unknown } | object): number | n
   return typeof id === 'number' && id > 0 ? id : null;
 }
 
+function retryCommitmentPosts(d: OwnInboxDeps, out: OwnInboxReport): void {
+  if (!d.bus) return;
+  try {
+    d.store.db.run('CREATE TABLE IF NOT EXISTS own_inbox_bus_outbox (key TEXT PRIMARY KEY, address TEXT NOT NULL, space TEXT NOT NULL, item TEXT NOT NULL)');
+    const rows = d.store.db.query('SELECT key, space, item FROM own_inbox_bus_outbox WHERE address = ?').all(d.address) as { key: string; space: string; item: string }[];
+    for (const row of rows) {
+      try {
+        const id = d.bus(JSON.parse(row.item), row.space);
+        if (id) out.bus.push(`commitment:${id}`);
+        d.store.db.run('DELETE FROM own_inbox_bus_outbox WHERE key = ?', [row.key]);
+      } catch { /* retry next tick */ }
+    }
+  } catch { /* inbox remains available if the outbox cannot be read */ }
+}
+
 function busPost(d: OwnInboxDeps, m: Message, replyId: number | null, v: OwnInboxVoice, out: OwnInboxReport): void {
   const type = v.folded ? null : busItemFor(m);
   if (!type || !d.bus) return;
   const ans = replyId === null ? `${'답'} ${'접힘(우편 문이 소비)'}` : `${'답'} #${replyId}`;
   const head = type === 'decision' ? `${m.from} ${'결정 요청'} #${m.id} → ${d.address} ${ans}` : `${m.from} ${'요청'} #${m.id} → ${d.address} ${'맡음'} · ${ans}`;
+  const item = { type, from: d.address, body: `${head}: ${cut(flat(v.reply), 300)}`, refs: replyId === null ? [`msg:${m.id}`] : [`msg:${m.id}`, `msg:${replyId}`], key: `own-inbox:${d.address}:${m.id}`,
+    ...(type === 'commitment' ? { owner: d.address, doneWhen: orderDoneWhen(m) } : {}) };
   try {
-    const id = d.bus({ type, from: d.address, body: `${head}: ${cut(flat(v.reply), 300)}`, refs: replyId === null ? [`msg:${m.id}`] : [`msg:${m.id}`, `msg:${replyId}`], key: `own-inbox:${d.address}:${m.id}`,
-      ...(type === 'commitment' ? { owner: d.address, doneWhen: orderDoneWhen(m) } : {}) }, d.l0);
+    const id = d.bus(item, d.l0);
     if (id) out.bus.push(`${type}:${id}`);
-  } catch { /* fail-soft */ }
+  } catch {
+    if (type === 'commitment') {
+      try {
+        d.store.db.run('CREATE TABLE IF NOT EXISTS own_inbox_bus_outbox (key TEXT PRIMARY KEY, address TEXT NOT NULL, space TEXT NOT NULL, item TEXT NOT NULL)');
+        d.store.db.run('INSERT OR REPLACE INTO own_inbox_bus_outbox (key, address, space, item) VALUES (?, ?, ?, ?)', [item.key, d.address, d.l0, JSON.stringify(item)]);
+      } catch { out.failed.push(m.id); }
+    }
+  }
 }
 
 // ── COS-INBOX-BACKLOG: automatic disposition of informational/expired notices + same-shape folding + 처분 원장 ───────────

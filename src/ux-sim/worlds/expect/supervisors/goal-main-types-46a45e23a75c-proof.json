@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-46A45E23A75C-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The affected files typecheck with the repository options, SSH preserves both streams, and failed Rust inventory reads remain unmeasured."
+    }
+  }
+}

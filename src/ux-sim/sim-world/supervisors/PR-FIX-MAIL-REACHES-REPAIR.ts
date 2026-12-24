@@ -1,8 +1,13 @@
 // PR-FIX-MAIL-REACHES-REPAIR (12-23): 960 mails of one day about pull requests of ended writers went to COS, and 60 open pull requests with
 // open findings had no repair. Shipped policy, real incident ledger, real mail store.
 import { strict as assert } from 'node:assert';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
+import { cronMatches } from '../../../domains/cron-match.js';
+import { snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
+import { runAudit } from '../../../kit/landing-audit/live.js';
 import { loadAuditPolicy } from '../../../kit/landing-audit/index.js';
 import { toldWithoutRepair } from '../../../kit/landing-audit/told.js';
 import { reconcileIncidents, resolveOwner, coordinatorOf, type Refusal } from '../../../land-graph/refusal-incident.js';
@@ -40,6 +45,49 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.ok(!later.includes('OP') && !later.includes('COS'), `the last step of the clock: ${later}`);
     assert.equal(later.filter(x => x === 'RUN-DOCTOR').length, 1, `the hand's PR reaches the repair owner once: ${later}`);
     assert.deepEqual(tick(24, [refusal(1, 'pregate-red', 'OP/some-fix')]).filter(x => x === 'RUN-DOCTOR'), ['RUN-DOCTOR'], 'the next day, a new cause');
+
+    // The external GitHub open-PR list, the mail store and the goal ledger are separate inputs to the shipped audit.
+    const auditRoot = join(ctx.universeRoot, 'audit');
+    mkdirSync(join(auditRoot, 'land-graph'), { recursive: true });
+    writeFileSync(join(auditRoot, 'land-graph/train.jsonl'), '');
+    const repoDir = process.cwd();
+    const snapshot = snapshotPath(auditRoot, { slug: null, cwd: repoDir });
+    mkdirSync(dirname(snapshot), { recursive: true });
+    writeFileSync(snapshot, JSON.stringify({ v: 1, slug: null, fetchedAt: Date.now(), prs: [1, 2, 3].map(number => ({ number })) }));
+    mkdirSync(join(auditRoot, 'msg'), { recursive: true });
+    const mail = openMsgStore(defaultMsgStorePath(auditRoot));
+    try {
+      for (const pr of [1, 2, 4]) mail.post({ from: 'LAND-GRAPH', to: 'RUN-DOCTOR', body: 'refused', kind: 'request', intent: 'request', needsAck: true, correlationId: `pr-${pr}-tsc` });
+    } finally { mail.close(); }
+    const goals = join(auditRoot, 'loop-agents/fleet-conductor/ledger.json');
+    mkdirSync(dirname(goals), { recursive: true });
+    writeFileSync(goals, JSON.stringify({ goals: { repaired: { id: 'LAND-REPAIR-2' } } }));
+    const now = Date.now() + 2 * HOUR;
+    const audit = (at: number) => runAudit({ stateRoot: auditRoot, repoDir, nowMs: at, run: null });
+    const wanted = { told: 3, open: 2, repaired: 1, unanswered: [1] };
+    for (const hour of [0, 1, 2]) {
+      const result = audit(now + hour * HOUR);
+      const observed = 'reason' in result ? result : result.told;
+      assert.deepEqual(observed, wanted, `C1 hourly audit ${hour} has the wrong repair count: expected ${JSON.stringify(wanted)}, observed ${JSON.stringify(observed)}.`);
+    }
+    const graph = parseYaml(readFileSync(join(repoDir, 'graphs/triggers/op-landing-auditor.yaml'), 'utf8'));
+    const cron = graph.loop.trigger.cron as string;
+    const fires = Array.from({ length: 48 * 60 }, (_, minute) => T0 + minute * 60_000)
+      .filter(ms => cronMatches(cron, new Date(ms), { timeZone: 'UTC' }));
+    const gaps = fires.slice(1).map((ms, i) => ms - fires[i]!);
+    assert.ok(fires.length === 48 && gaps.every(gap => gap === HOUR), `C1 schedule does not fire hourly: expected 48 hourly fires, observed ${fires.length} fires and gaps ${JSON.stringify([...new Set(gaps)])}.`);
+    for (const [name, path] of [['mail ledger', defaultMsgStorePath(auditRoot)], ['open PR snapshot', snapshot]] as const) {
+      renameSync(path, `${path}.absent`);
+      try {
+        const result = audit(now);
+        const observed = 'reason' in result ? result : result.told;
+        assert.equal(observed, null, `E1 missing ${name} was measured: expected null, observed ${JSON.stringify(observed)}.`);
+      } finally { renameSync(`${path}.absent`, path); }
+    }
+    writeFileSync(goals, '{not json');
+    const unreadable = audit(now);
+    const observed = 'reason' in unreadable ? unreadable : unreadable.told;
+    assert.equal(observed, null, `E1 unreadable goal ledger was measured: expected null, observed ${JSON.stringify(observed)}.`);
     return { ok: true };
   },
 }, {

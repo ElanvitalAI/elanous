@@ -23,9 +23,9 @@ afterEach(() => {
 });
 
 const SOCKET_SAFE_TMP = tmpdir().length > 40 ? '/tmp' : tmpdir();
-const until = async (check: () => boolean, ms = 5_000): Promise<void> => {
+const until = async (check: () => boolean | Promise<boolean>, ms = 5_000): Promise<void> => {
   const stop = Date.now() + ms;
-  while (!check()) { if (Date.now() > stop) throw new Error('timed out waiting'); await new Promise((resolve) => setTimeout(resolve, 10)); }
+  while (!await check()) { if (Date.now() > stop) throw new Error('timed out waiting'); await new Promise((resolve) => setTimeout(resolve, 10)); }
 };
 const settle = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -80,6 +80,11 @@ test('SCENE 12-10: the idle view re-attaching last does not take the size; autom
     expect(P.last()!.sizeOwner).toBeUndefined();
     expect(U.last()!.sizeOwner).toBe(false);             // the idle view letterboxes instead
 
+    // WATCHED-TAB-WAITS: the server says when a person last used each open tab — the newest of both views, nothing for a closed one
+    const people = async () => (JSON.parse((await requestEls(socket, { op: 'ls', people: true })).message) as { peopleAt: Record<string, number> }).peopleAt;
+    expect(Object.keys(await people())).toEqual([pane]);
+    expect(Date.now() - (await people())[pane]!).toBeLessThan(60_000);
+
     // read-only calls and automation on another pane: nothing moves the person's view
     const before = P.frames.length;
     expect((await requestEls(socket, { op: 'ls' })).exitCode).toBe(0);
@@ -101,7 +106,9 @@ test('SCENE 12-10: the idle view re-attaching last does not take the size; autom
     // the active view leaves: the view whose person was active last is promoted, not the machine one
     P.close();
     await until(() => U.last()?.rows === idle.rows && U.last()?.sizeOwner === undefined);
-    machine.close(); U.close();
+    U.close();
+    await until(async () => (await people())[pane] === undefined);   // only the machine view is left: no person
+    machine.close();
     await started.close();
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

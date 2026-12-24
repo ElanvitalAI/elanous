@@ -1,0 +1,31 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createGuardedDesignDevice } from '../../graph-runner/capability-providers/design-gen-registry.js';
+import { listDesignOrders, retryDesignOrder, startDesignOrder } from './design-orders.js';
+
+test('stopped order only retries once after a person asks and paid keys cannot order', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'board-orders-'));
+  const scope = { root, project: root, board: 'board', person: 'person' };
+  let calls = 0;
+  const pending = createGuardedDesignDevice({ root, brain: async () => ({ auth: 'oauth', complete: async () => { calls++; return new Promise<{ text: string; model: string }>(() => {}); } }) });
+  const old = await startDesignOrder(scope, pending, 'A shop');
+  expect(old.state).toBe('running');
+  if (!('jobId' in old) || !old.jobId) throw new Error('Running order has no jobId');
+  const file = join(root, '.elanous', 'design', 'jobs', `${old.jobId}.json`);
+  const row = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...row, owner: { ...row.owner, boot: 'different' } }));
+  expect((await listDesignOrders(scope, pending))[0]?.state).toBe('stopped');
+  expect(calls).toBe(1);
+  let paidCalls = 0;
+  const paid = createGuardedDesignDevice({ root, brain: async () => ({ auth: 'apikey', complete: async () => { paidCalls++; return { text: '', model: 'fixture' }; } }) });
+  await expect(retryDesignOrder(scope, paid, old.id)).rejects.toThrow('DESIGN_NEEDS_SUBSCRIPTION');
+  expect(paidCalls).toBe(0);
+  expect(await listDesignOrders({ ...scope, person: 'other' }, pending)).toEqual([]);
+  const [one, two] = await Promise.all([retryDesignOrder(scope, pending, old.id), retryDesignOrder(scope, pending, old.id)]);
+  expect(one.id).toBe(two.id);
+  expect(calls).toBe(2);
+  expect(await listDesignOrders(scope, pending)).toHaveLength(2);
+  expect(JSON.parse(readFileSync(file, 'utf8')).cost).toEqual({ usd: 0, credits: null, payer: 'subscription' });
+});

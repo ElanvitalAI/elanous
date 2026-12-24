@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-SAYS-WHEN-SAVED": { "expect": "green", "reason": "A file counts as saved only when it is on the disk; words stand above the product.", "greenSince": "2026-12-24" }
+  }
+}

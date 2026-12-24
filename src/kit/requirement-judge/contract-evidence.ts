@@ -4,6 +4,11 @@ import type { GoalContract, GoalProof } from '../goal-contract/index.js';
 import { proofKey, proofRows, sceneRef, type SettlementEvidence } from '../goal-contract/settled.js';
 import { assessSimEvidence, DEVICE_SCENE, deviceWorldRegistered, simWorldScenes, type SimEvidenceResult } from './sim-evidence.js';
 import { simWorldNames } from './sim-evidence-scenes.js';
+import { redTestRefusal } from '../gate-desk/main-repair-proof.js';
+import { validCheapReceipt } from '../gate-desk/cheap-check.js';
+import { contractDocumentBlock } from '../goal-contract/index.js';
+import type { Job } from '../gate-desk/index.js';
+import { failingFile } from '../failure-inbox/close-evidence.js';
 
 /** One E4 evidence-run line → its universe and command. `eln …` lines carry the label «증거 명령:»
  *  (JUDGE-EVIDENCE-ACCEPT-SIM-RUN); every older line says «명령:» — both read the same. */
@@ -78,9 +83,15 @@ export function contractEvidence(
     paths?: readonly string[] | null;
     reviewCoreClear?: boolean;
     securityClear?: boolean;
+    redTestJobs?: readonly Job[];
+    redTestPrs?: readonly { pr: number; merged: boolean; landedHead: string | null; files: readonly string[] | null }[];
   },
 ): SettlementEvidence {
   const passedProofs = new Set<string>();
+  const file = contract.red_test && failingFile({ kind: 'main-red', ref: contract.red_test });
+  const redTestPassed = !!file && !!contract.red_test && (input.redTestPrs ?? []).some(pr => pr.merged && pr.landedHead && pr.files &&
+    redTestRefusal({ id: contract.goal ?? '', kind: 'main-red', goal: contractDocumentBlock(contract) }, [],
+      { number: pr.pr, head: pr.landedHead }, pr.files, input.redTestJobs ?? [], validCheapReceipt) === null);
   const passedUniverseRows = new Set<string>();
   const receipts = (input.eventReceipts ?? []).flatMap(line => { const r = e4ReceiptOf(line); return r ? [r] : []; });
   const deviceRow = availableDeviceRow(contract);
@@ -100,22 +111,24 @@ export function contractEvidence(
     const simPassed = ref && registeredScene(ref) && passedScenes.has(ref) &&
       sceneImportsTarget({ kind: 'sim', ref, status: 'exists' }, input.paths ?? []);
     const testPassed = proof.kind === 'test' && input.focusedTests.includes(proof.ref);
-    const eventPassed = proof.kind === 'synthetic' && !ref &&
-      receipts.some(receipt => receipt.command === (proof.command ?? proof.ref));
+    const eventPassed = proof.kind === 'synthetic' && !ref && (contract.red_test
+      ? redTestPassed && proof.ref === `bun test ${file}` && (proof.command === undefined || proof.command === proof.ref)
+      : receipts.some(receipt => receipt.command === (proof.command ?? proof.ref)));
     if (simPassed || testPassed || eventPassed) passedProofs.add(proofKey(proof));
   }
   // Evidence runs execute in the isolated test universe even for ops-synthetic rows.
   for (const row of contract.universe ?? []) {
     const { proof } = row;
-    if (proof.kind === 'synthetic' && !sceneRef(proof) &&
-      receipts.some(receipt => (receipt.universe === row.universe ||
+    if (proof.kind === 'synthetic' && !sceneRef(proof) && (contract.red_test
+      ? redTestPassed && proof.ref === `bun test ${file}` && (proof.command === undefined || proof.command === proof.ref)
+      : receipts.some(receipt => (receipt.universe === row.universe ||
         (row.universe === 'ops-synthetic' && receipt.universe === 'test')) &&
-        receipt.command === (proof.command ?? proof.ref))) {
+        receipt.command === (proof.command ?? proof.ref)))) {
       passedUniverseRows.add(row.id);
     }
   }
   return {
-    passedProofs, passedUniverseRows, deviceRegistered: !!contract.sim && deviceWorldRegistered(contract.sim.device), ...(deviceRow ? { passedCoreRows: new Set([deviceRow.id]) } : {}), reviewCoreClear: input.reviewCoreClear, securityClear: input.securityClear,
+    passedProofs, passedUniverseRows, redTestPassed, deviceRegistered: !!contract.sim && deviceWorldRegistered(contract.sim.device), ...(deviceRow ? { passedCoreRows: new Set([deviceRow.id]) } : {}), reviewCoreClear: input.reviewCoreClear, securityClear: input.securityClear,
     docsOnly: !!input.paths?.length && input.paths.every(path => posix.normalize(path).startsWith('docs/')),
   };
 }

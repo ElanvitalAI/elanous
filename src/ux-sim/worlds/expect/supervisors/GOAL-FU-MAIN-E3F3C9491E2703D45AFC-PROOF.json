@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-E3F3C9491E2703D45AFC-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-E3F3C9491E2703D45AFC",
+      "reason": "The focused test runs and the conductor retries a failed capsule and harvests a simulated open PR."
+    }
+  }
+}

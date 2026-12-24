@@ -51,6 +51,8 @@ export function capReviewImages(images: readonly ReviewImage[]): { kept: ReviewI
 
 export interface ReviewerContextItem {
   optionalContextPack?: boolean;
+  intentExcerpt?: boolean;
+  intentTargetOnly?: string;
   label: string;
   body: string;
   /**
@@ -77,6 +79,8 @@ export interface ReviewerContextBudget {
 export interface ReviewInput {
   /** Delta rounds may split within a file. Full single-file reviews retain lane escalation. */
   deltaReview?: boolean;
+  requireFullDiff?: boolean;
+  intentExcerptTargets?: string;
   inputCapBytes?: number;
   prDiff: string;
   phaseIntent: string;
@@ -469,7 +473,7 @@ export function contextMatchesDiffPath(label: string, paths: ReadonlySet<string>
 }
 
 export function budgetContextWithDiffFiles(items: readonly ReviewerContextItem[], paths: ReadonlySet<string>, maxOtherChars = REVIEWER_CONTEXT_MAX_CHARS) {
-  const protectedIndices = items.flatMap((item, index) => !item.image && contextMatchesDiffPath(item.label, paths) ? [index] : []);
+  const protectedIndices = items.flatMap((item, index) => !item.image && (item.intentExcerpt || contextMatchesDiffPath(item.label, paths)) ? [index] : []);
   if (!protectedIndices.length) return budgetReviewerContextWithParts(items, maxOtherChars);
   const protectedSet = new Set(protectedIndices);
   const otherIndices = items.flatMap((_, index) => protectedSet.has(index) ? [] : [index]);

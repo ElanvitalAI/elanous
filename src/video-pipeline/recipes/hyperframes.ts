@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { basename, relative, resolve } from 'node:path';
+import { basename, extname, relative, resolve } from 'node:path';
 import { type RunResult } from './ffmpeg.js';
 import { UNOBSERVED, type Recipe, type RecipeCtx, type RecipeResult } from './types.js';
 
@@ -33,7 +33,7 @@ interface HyperframesDeps {
 }
 
 export interface StoryboardEdl {
-  readonly shots: readonly { readonly kind: 'capture' | 'terminal' | 'generated'; readonly file: string; readonly duration: number; readonly caption: string }[];
+  readonly shots: readonly { readonly kind: 'capture' | 'terminal' | 'generated' | 'still'; readonly file: string; readonly duration: number; readonly caption: string }[];
   readonly outputDir: string;
   readonly width: number;
   readonly height: number;
@@ -75,7 +75,7 @@ export async function renderStoryboard(project: HyperframesProject): Promise<Ren
       !Number.isInteger(project.width) || project.width <= 0 || !Number.isInteger(project.height) || project.height <= 0 || !project.outputDir)
     return blocked('Invalid storyboard dimensions or duration');
   for (const shot of project.timeline) {
-    if (!['capture', 'terminal', 'generated'].includes(shot.kind) || !Number.isFinite(shot.duration) || shot.duration <= 0 ||
+    if (!['capture', 'terminal', 'generated', 'still'].includes(shot.kind) || !Number.isFinite(shot.duration) || shot.duration <= 0 ||
         typeof shot.caption !== 'string' || typeof shot.file !== 'string' || !shot.file)
       return blocked('Invalid storyboard shot');
     try { if (!statSync(shot.file).isFile()) return blocked(`Missing shot: ${shot.file}`); }
@@ -91,9 +91,12 @@ export async function renderStoryboard(project: HyperframesProject): Promise<Ren
     if (existsSync(master) || existsSync(subtitles)) return blocked('Output already exists');
     staging = mkdtempSync(join(resolve(project.outputDir), '.storyboard-'));
     const clips = project.timeline.map((shot, i) => {
-      const name = `clip-${i}.mp4`;
+      const extension = shot.kind === 'still' ? extname(shot.file).toLowerCase() : '.mp4';
+      if (shot.kind === 'still' && !['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(extension)) throw new Error('Invalid still image');
+      const name = `clip-${i}${extension}`;
       cpSync(shot.file, join(staging!, name));
-      return `<video id="clip-${i}" class="clip" src="${htmlEscape(name)}" playsinline data-source-kind="${shot.kind}" data-start="${shot.start}" data-duration="${shot.duration}" data-track-index="1" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain"></video>`;
+      const attrs = `id="clip-${i}" class="clip" src="${htmlEscape(name)}" data-source-kind="${shot.kind}" data-start="${shot.start}" data-duration="${shot.duration}" data-track-index="1" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain"`;
+      return shot.kind === 'still' ? `<img ${attrs}>` : `<video ${attrs} playsinline></video>`;
     });
     const html = `<!doctype html><html><body style="margin:0"><div data-composition-id="root" data-width="${project.width}" data-height="${project.height}" data-duration="${project.duration}">${clips.join('')}</div></body></html>`;
     writeFileSync(join(staging, 'index.html'), html);
@@ -109,12 +112,15 @@ export async function renderStoryboard(project: HyperframesProject): Promise<Ren
     const black = run('ffmpeg', ['-hide_banner', '-i', candidate, '-vf', 'blackframe=amount=98:threshold=32', '-an', '-f', 'null', '-'], PROBE_MS, staging);
     if (!black.ok || unspawned(black)) return unobserved('Could not measure black frames');
     if (/\bframe:\s*\d+\s+pblack:/i.test(black.err + black.out)) return blocked('Black frames failed QC');
-    const loud = run('ffmpeg', ['-hide_banner', '-i', candidate, '-af', 'volumedetect', '-vn', '-f', 'null', '-'], PROBE_MS, staging);
-    if (!loud.ok || unspawned(loud)) return unobserved('Could not measure loudness');
-    const volume = /mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i.exec(loud.err + loud.out);
-    const peak = /max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i.exec(loud.err + loud.out);
-    if (!volume || !peak) return unobserved('Could not measure loudness');
-    if (Number(volume[1]) < -40 || Number(peak[1]) > -1) return blocked('Loudness failed QC');
+    // Still images introduce no audio; every other composition must pass loudness QC.
+    if (!project.timeline.every(shot => shot.kind === 'still')) {
+      const loud = run('ffmpeg', ['-hide_banner', '-i', candidate, '-af', 'volumedetect', '-vn', '-f', 'null', '-'], PROBE_MS, staging);
+      if (!loud.ok || unspawned(loud)) return unobserved('Could not measure loudness');
+      const volume = /mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i.exec(loud.err + loud.out);
+      const peak = /max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i.exec(loud.err + loud.out);
+      if (!volume || !peak) return unobserved('Could not measure loudness');
+      if (Number(volume[1]) < -40 || Number(peak[1]) > -1) return blocked('Loudness failed QC');
+    }
     const srt = project.timeline.map((shot, i) => `${i + 1}\n${subtitleTime(shot.start)} --> ${subtitleTime(shot.start + shot.duration)}\n${shot.caption.replace(/[\r\n]+/g, ' ')}\n`).join('\n');
     const stagedSubtitles = join(staging, 'subtitles.srt');
     writeFileSync(stagedSubtitles, srt);

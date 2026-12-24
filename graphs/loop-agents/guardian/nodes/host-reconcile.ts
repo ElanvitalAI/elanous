@@ -32,14 +32,15 @@ function readInventoryPrevious(root: string): CloudInventoryPrevious | null {
 
 export async function reconcileStep(root: string, deps: ReconcileDeps): Promise<Record<string, unknown>> {
   // CLOUD-INVENTORY-RECONCILE: the same tick judges the full inventory (census-blind · cloud-only deadlines · daily VM cost table).
-  const inventory = await reconcileCloudInventory({ apply: true, ...deps, previous: readInventoryPrevious(root) });
+  const now = deps.now ?? new Date();
+  const inventory = await reconcileCloudInventory({ apply: true, ...deps, now, previous: readInventoryPrevious(root) });
   const rep: ReconcileReport = inventory.report;
   mkdirSync(dir(root), { recursive: true });
   writeFileSync(join(dir(root), 'inventory.json'), `${JSON.stringify({ at: inventory.at, status: inventory.status, excluded: inventory.excluded, incidents: inventory.incidents,
     deadlines: inventory.deadlines, costReport: inventory.costReport, costReportAt: inventory.costReportAt })}\n`);
   writeFileSync(join(dir(root), 'last.json'), `${JSON.stringify(rep)}\n`);
   // HOST-POOL-SEPARATION-LEDGER: the same tick keeps the gate and implementation pools (host_pools ledger rows) apart by load.
-  const pools = rebalanceHostPools({ apply: true, facts: deps.facts, write: deps.write, schema: deps.schema, now: deps.now });
+  const pools = rebalanceHostPools({ apply: true, facts: deps.facts, write: deps.write, schema: deps.schema, now });
   writeFileSync(join(dir(root), 'pools.json'), `${JSON.stringify(pools)}\n`);
   appendFileSync(join(dir(root), 'reconcile.jsonl'), `${JSON.stringify({ at: rep.at, measured: rep.measured, drift: rep.drift.map(d => `${d.kind}:${d.host}`), applied: rep.applied, proposed: rep.proposed.length, escalations: rep.escalations.length,
     power: rep.power ? { drift: rep.power.drift.map(d => `${d.origin}:${d.host}:${d.observed}`), recorded: rep.power.recorded.filter(x => x.result === 'recorded').length, failed: rep.power.reactions.filter(x => x.result === 'failed').map(x => `${x.host}:${x.change}`) } : null })}\n`);
@@ -87,6 +88,10 @@ export function verifyStep(root: string, sinceMs: number): Record<string, unknow
     const blind = inventory.incidents.filter(i => i.kind === 'census-blind').map(i => i.provider);
     if (blind.length) return { outcome: 'fail', why: `cloud census blind: ${blind.join(',')}` };
     if (!rep.measured.length || rep.unavailable.length) return { outcome: 'fail', why: `cloud census incomplete (measured: ${rep.measured.join(',') || '-'} · unavailable: ${rep.unavailable.join(',')})` };
+    const pools = JSON.parse(readFileSync(join(dir(root), 'pools.json'), 'utf8')) as import('../../../../src/guardian/host-pools.js').HostPoolReport;
+    if (pools.at !== rep.at) return { outcome: 'fail', why: 'pool report mismatched' };
+    const failedPools = pools.results.filter(r => r.result === 'refused' || r.result === 'proposed');
+    if (failedPools.length) return { outcome: 'fail', why: `pool move not applied: ${failedPools.map(r => `${r.kind}:${r.host} (${r.why})`).join(' · ')}` };
     // The judge keeps the reconcile's failures: a self-heal that did not apply, or an escalation that was not delivered.
     const failedHeals = rep.applied.filter(a => a.result === 'refused' || a.result === 'proposed');
     if (failedHeals.length) return { outcome: 'fail', why: `self-heal not applied: ${failedHeals.map(a => `${a.kind}:${a.host} (${a.why})`).join(' · ')}` };

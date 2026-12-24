@@ -34,7 +34,7 @@ async function inspectBaseline(ctx: SimWorldScenarioContext, cwd: string): Promi
     });
     const checks = {
       spotGuardConnected: trigger.includes("recipe: 'cmd:res-spot-guard'")
-        && recipes.includes('src/res-graphs/spot-workers.ts" guard')
+        && /src\/res-graphs\/spot-workers\.ts"? guard/u.test(recipes)
         && graph.includes("case 'guard':")
         && graph.includes('nodeGuard(d)')
         && graph.includes('const candidates = guardSpot(fleet, facts,'),

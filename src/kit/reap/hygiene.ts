@@ -1006,3 +1006,30 @@ export function runSourceWorktreePass(i: {
     }
   });
 }
+
+/** Report only: a deleted Linux cwd is identified by the kernel's readlink suffix. */
+export function removedCwdProcesses(host: string, deps: {
+  platform?: string; procRoot?: string; ps?: () => string;
+} = {}): { processes: Array<{ host: string; pid: number; owner: string; ageSeconds: number }>; errors: string[] } {
+  const processes: Array<{ host: string; pid: number; owner: string; ageSeconds: number }> = [];
+  const errors: string[] = [];
+  if ((deps.platform ?? process.platform) !== 'linux') return { processes, errors: ['removed cwd inspection unsupported on this operating system'] };
+  let rows: string;
+  try { rows = (deps.ps ?? (() => execFileSync('ps', ['-eo', 'pid=,user:256=,etimes='], { encoding: 'utf8', timeout: 10_000 })))(); }
+  catch (e) { return { processes, errors: [`process inventory failed: ${String(e)}`] }; }
+  if (!rows.trim()) return { processes, errors: ['process inventory empty'] };
+  for (const row of rows.trim().split('\n')) {
+    const m = /^\s*(\d+)\s+(\S+)\s+(\d+)\s*$/.exec(row);
+    if (!m || m[2] === 'unknown' || Number(m[1]) <= 0 || !Number.isSafeInteger(Number(m[3]))) { errors.push(`invalid process inventory row: ${row}`); continue; }
+    const pid = Number(m[1]);
+    try {
+      const cwd = readlinkSync(join(deps.procRoot ?? '/proc', String(pid), 'cwd'));
+      if (!cwd) errors.push(`empty cwd for pid ${pid}`);
+      else if (cwd.endsWith(' (deleted)')) processes.push({ host, pid, owner: m[2]!, ageSeconds: Number(m[3]) });
+    } catch (e) {
+      // A process may exit between ps and readlink; do not claim it was inspected.
+      errors.push(`cannot inspect cwd for pid ${pid}: ${String(e)}`);
+    }
+  }
+  return { processes, errors };
+}

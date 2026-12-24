@@ -18,7 +18,7 @@ export type GridAsk = Pick<GridJob, 'pieces' | 'why'>;
 export interface GridBack { readonly name: string; readonly end?: End; readonly lost?: string; /** no residence can do this piece: HQ does not carry it */ readonly keep?: true }
 export interface AcrossPorts { /** bodies at once on the captain's own server */ readonly places: number; readonly now: () => number; readonly wait: (ms: number) => Promise<void>; /** the commit a body handed over */ readonly headOf: (end: End) => string | null; /** its brain had no seat: it says nothing about the work */ readonly full: (end: End) => boolean; /** the chunk is still this captain's */ readonly mine: () => boolean }
 
-export const OUT_REF = 'refs/grid-out/', IN_REF = 'refs/grid-in/';
+export const OUT_REF = 'refs/grid-out/', IN_REF = 'refs/grid-in/', KEEP_REF = 'refs/grid-keep/';
 const JOB = /^[\w-]+\.json$/u;
 export const putJson = (at: string, value: unknown): void => { writeFileSync(`${at}.tmp`, JSON.stringify(value)); renameSync(`${at}.tmp`, at); };
 export const jobsIn = (dir: string): GridJob[] => existsSync(join(dir, 'out')) ? readdirSync(join(dir, 'out')).filter(f => JOB.test(f)).map(f => JSON.parse(readFileSync(join(dir, 'out', f), 'utf8')) as GridJob) : [];
@@ -47,8 +47,9 @@ export function acrossResidences<G extends GridGoal>(dir: string, repo: string, 
     }
   };
   /** The work must begin where the captain said, and be here. */
-  const bad = (end: End, goal: GridGoal): string | null => {
+  const bad = (end: End, goal: GridGoal & { readonly deliverable?: string }): string | null => {
     if (end.id !== goal.id) return 'the answer names another piece';
+    if (goal.deliverable && goal.deliverable !== 'code') return null;
     const head = p.headOf(end); if (!head) return null;
     return git('merge-base', '--is-ancestor', goal.base, head).status === 0 ? null : `its commit ${head.slice(0, 12)} is not here or did not begin at ${goal.base.slice(0, 12)}`;
   };
@@ -63,7 +64,7 @@ export function acrossResidences<G extends GridGoal>(dir: string, repo: string, 
         putJson(join(dir, 'out', `${job.name}.json`), job);
       }
       note(old ? 'taken over' : 'placed', goal.id, { residence: job.residence, job: job.name });
-      const back = await answer(job), why = back.lost ?? (back.end ? bad(back.end, job.goal) : 'an empty answer');
+      const back = await answer(job), why = back.lost ?? (back.end ? bad(back.end, goal) : 'an empty answer');
       shelve(job, why ? 'dropped' : 'done');
       if (why) return { moved: why, residence: job.residence, ...(back.keep ? { keep: true } : {}) };
       note('back', goal.id, { residence: job.residence, state: back.end!.state });
@@ -71,7 +72,7 @@ export function acrossResidences<G extends GridGoal>(dir: string, repo: string, 
     } finally { busy.set(k, busy.get(k)! - 1); }
   };
   const place = async (goal: G, ask: GridAsk): Promise<(End & { at?: string })[]> => {
-    let last: End | undefined, triedHere = false, home = false;
+    let last: End | undefined, triedHere = false, home = false; const full = new Set<string>();
     for (;;) {
       if (!p.mine()) throw new Error('the lease of the chunk is gone');
       // A captain before this one may have placed it already: its body is waited for, not doubled.
@@ -82,12 +83,12 @@ export function acrossResidences<G extends GridGoal>(dir: string, repo: string, 
         const end = ends.find(e => e.id === goal.id); if (!end || end.state !== 'refused' && !p.full(end)) return ends;
         last = { ...end, state: 'refused' }; triedHere = true; note('refused here', goal.id, { why: end.summary.slice(0, 200) }); continue;
       }
-      const fit = home ? [] : seats().filter(s => !unfit.has(s.residence)), seat = fit.filter(s => (busy.get(key(s)) ?? 0) < s.places).sort((a, b) => (b.places - (busy.get(key(b)) ?? 0)) - (a.places - (busy.get(key(a)) ?? 0)))[0] ?? null;
+      const fit = home ? [] : seats().filter(s => !unfit.has(s.residence) && !full.has(s.residence)), seat = fit.filter(s => (busy.get(key(s)) ?? 0) < s.places).sort((a, b) => (b.places - (busy.get(key(b)) ?? 0)) - (a.places - (busy.get(key(a)) ?? 0)))[0] ?? null;
       if (!old && !seat) { if (triedHere && !fit.length) return [last!]; await pause(); continue; }
       if (old) adopted.add(old.name);
       const got = await elsewhere(goal, ask, seat, old);
       if ('moved' in got) { note('moved', goal.id, { residence: got.residence, why: got.moved }); if (got.keep) home = true; else if (got.moved !== 'its seat is gone') giveUp(got.residence); continue; }
-      if (got.end.state === 'refused' || p.full(got.end)) { last = { ...got.end, state: 'refused' }; note('moved', goal.id, { residence: got.at, why: got.end.summary.slice(0, 200) }); giveUp(got.at); continue; }
+      if (got.end.state === 'refused' || p.full(got.end)) { last = { ...got.end, state: 'refused' }; note('moved', goal.id, { residence: got.at, why: got.end.summary.slice(0, 200) }); /* a full brain has room again later */ if (p.full(got.end)) full.add(got.at); else giveUp(got.at); continue; }
       return [{ ...got.end, at: got.at }];
     }
   };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-GCP-12230843-4432AD7E-2612230459": {
+      "expect": "green",
+      "greenSince": "2026-12-23 host sanity mismatch replay",
+      "reason": "Mismatch remains isolated and the next run proceeds"
+    }
+  }
+}

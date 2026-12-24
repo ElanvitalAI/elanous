@@ -1,13 +1,17 @@
 // INSTALL-ANY-TIME (CEO 12-23 22:42): the regular install is hourly, a high-leverage repair comes after 30 minutes, an ask or an urgent patch any
 // time. The real triggers, the real rail graph and the real `rail run`; git and the ledgers are real files, the servers are played.
 import { expect, test } from 'bun:test';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canaryLedger } from '../../../worker/fleet-canary-ledger.js';
-import { decidedMain, receipts } from '../../../loops/rail-landing.js';
+import { askedNow, decidedMain, receipts } from '../../../loops/rail-landing.js';
 import { releaseStepRunning } from '../../../release-loop/release-graph-exec.js';
 import { appendTriggerEvent, triggerEventLedgerPath } from '../../../loops/trigger-events.js';
 import { mainCheck, scene } from './GOAL-RAIL-EVENT-DRIVEN-INSTALL-PROOF.test.js';
+import { railLedgerRun } from '../../../cli/rail-ledger-cli.js';
+import { projectRail, readRailRows } from '../../../kit/stage-ledger/rail.js';
+import { resolveFacts } from '../../../kit/resource-facts/facts.js';
+import { defaultMsgStorePath, openMsgStore } from '../../../msg/msg-store.js';
 
 // The ledger rows of `rail run` carry the real clock. Scene minutes lie years later, so a row of this run is always «before» the next ask.
 const T = 5_256_000;
@@ -31,6 +35,74 @@ function hq(remotes = 0) {
   return { ...s, land: (m: number, path?: string) => s.land(T + m, path), tick: (m: number, o = {}) => s.tick(T + m, o), ask, why, canary, council };
 }
 
+function endedInstall(s: ReturnType<typeof hq>, end = 0) {
+  mkdirSync(join(s.dir, 'stage-ledger'), { recursive: true });
+  const common = { stage: 'rail', id: 'last', actor: 'OP', path: 'rail', subject: 'hq' };
+  writeFileSync(join(s.dir, 'stage-ledger/rail.jsonl'), [
+    { ...common, phase: 'request', at: at(-10).toISOString(), reason: 'install', meta: { kind: 'rail', host: 'hq', door: 'test', target: s.info.commit } },
+    { ...common, phase: 'result', at: at(end).toISOString(), outcome: 'done', reason: 'rc=0', meta: { rc: 0 } },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
+}
+
+test('UNNAMED-ASK-KEEPS-THE-SPACING · nine minutes after the install', async () => {
+  const s = hq(); endedInstall(s);
+  s.land(1); s.ask(9);
+  for (const minute of [9, 10, 11]) await s.tick(minute);
+  expect(s.calls).toEqual([]);
+  const store = openMsgStore(defaultMsgStorePath(s.dir));
+  try {
+    const messages = store.list('OP').map(m => m.body).filter(body => body.startsWith('🚨 The next install waits'));
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain('expected_sha');
+    expect(messages[0]).toContain(at(60).toISOString());
+  } finally { store.close(); }
+}, 60_000);
+
+test('UNNAMED-ASK-KEEPS-THE-SPACING · named green commit starts at once', async () => {
+  const s = hq(); endedInstall(s); s.land(1); s.ask(9, 'OP', { expected_sha: s.main() });
+  await s.tick(9, { regular: true }); // the ask's own run comes before the decision, as in RAIL-ASK-ONE-COMMIT
+  for (const minute of [10, 12]) await s.tick(minute);
+  expect(s.calls.map(c => c.sha)).toEqual([s.main()]);
+}, 60_000);
+
+test('UNNAMED-ASK-KEEPS-THE-SPACING · unnamed after 61 minutes starts', async () => {
+  const s = hq(); endedInstall(s); s.land(1); s.ask(61);
+  await s.tick(61);
+  expect(s.calls.map(c => c.sha)).toEqual([s.main()]);
+}, 60_000);
+
+test('UNNAMED-ASK-KEEPS-THE-SPACING · unreadable last install retains immediate behavior', async () => {
+  const s = hq(); endedInstall(s);
+  appendFileSync(join(s.dir, 'stage-ledger/rail.jsonl'), '{damaged\n');
+  s.land(1); s.ask(9); await s.tick(9);
+  expect(s.calls.map(c => c.sha)).toEqual([s.main()]);
+}, 60_000);
+
+test('UNNAMED-ASK-KEEPS-THE-SPACING · named security change asks immediately', async () => {
+  const s = hq(); endedInstall(s); s.land(1, secret); s.ask(9, 'OP', { expected_sha: s.main() });
+  await s.tick(9);
+  expect(s.ledger.list({ status: 'open' })[0]?.answerCheck).toEqual({ kind: 'council-approval', option: 'a', files: [secret] });
+  expect(s.calls).toEqual([]);
+}, 60_000);
+
+test('UNNAMED-ASK-KEEPS-THE-SPACING · hourly landing survives an expired ask', async () => {
+  const s = hq(); endedInstall(s, 20); s.land(1); s.ask(1);
+  await s.tick(61);
+  expect(s.calls.map(c => c.sha)).toEqual([s.main()]);
+  expect(s.why().at(-1)).toBe('hourly');
+}, 60_000);
+
+test('UNNAMED-ASK-KEEPS-THE-SPACING · high leverage retains its earlier clock', async () => {
+  const s = hq(); endedInstall(s, 20);
+  s.council({ claim: ['stuck_hands_open', 'idle_with_work', 'assign_starvation'] });
+  s.land(21, 'src/loops/trigger-registry.ts'); s.ask(22, 'DIRECTOR');
+  await s.tick(22); expect(s.calls).toEqual([]);
+  const store = openMsgStore(defaultMsgStorePath(s.dir));
+  try { expect(store.list('DIRECTOR').map(m => m.body).filter(body => body.includes('expected_sha'))).toHaveLength(1); }
+  finally { store.close(); }
+  await s.tick(30); expect(s.calls.map(c => c.sha)).toEqual([s.main()]);
+}, 60_000);
+
 test('an ask one minute after an install starts the next one at once, also while the canary of the installed build runs', async () => {
   const s = hq();
   s.canary('fleet-canary-running');
@@ -53,6 +125,18 @@ test('nobody but the named seats can ask, and an old or answered ask does not co
   expect(s.calls).toEqual([]);
 }, 60_000);
 
+// ASK-NOT-ANSWERED-BY-TAB-UPDATE, 12-24 11:22: the tab update of the installed build started 18 seconds after an ask, and nobody answered the ask.
+test.each([['update-all', 3, 1], ['rail', 3, 0], ['rail', 1, 1]] as const)('a %s row of the installed build at minute %p, the ask at 2: %p question', async (kind, minute, questions) => {
+  const s = hq();
+  s.land(1, secret);
+  s.ask(2);
+  mkdirSync(join(s.dir, 'stage-ledger'), { recursive: true });
+  appendFileSync(join(s.dir, 'stage-ledger/rail.jsonl'), JSON.stringify({ schema: 'stage-ledger/1', stage: 'rail', id: 'rail-after-ask-0', phase: 'request', at: at(minute).toISOString(),
+    actor: 'OP', reason: 'wave', path: kind, subject: 'hq', meta: { kind, host: 'hq', door: 'test', target: s.info.commit } }) + '\n');
+  await s.tick(4);
+  expect(s.ledger.list({ status: 'open' }).length).toBe(questions);
+}, 60_000);
+
 test('an ask with a security file brings the question at once and installs nothing before the answer', async () => {
   const s = hq();
   s.land(1, secret);
@@ -60,6 +144,7 @@ test('an ask with a security file brings the question at once and installs nothi
   await s.tick(2);
   const [card] = s.ledger.list({ status: 'open' });
   expect(card?.title).toContain(s.main().slice(0, 12));
+  expect(card?.answerCheck).toEqual({ kind: 'council-approval', option: 'a', files: [secret] }); // the answer is checked against what the rail counts
   expect(s.why().at(-1)).toStartWith('asked by OP (');
   expect(s.calls).toEqual([]);
   await s.tick(4);
@@ -84,8 +169,8 @@ test('an ask installs the newest GREEN commit, never a newer one that has not pa
 
 // RAIL-ASK-ONE-COMMIT, 12-24 01:18: the newest GREEN commit 6148631d4bb9 was broken, and nothing could ask for the GREEN commit before it.
 /** Three landings after the installed build: the first and the last are GREEN, the middle one was never measured. */
-function threeLanded(path?: string) {
-  const s = hq(), shas: string[] = [];
+function threeLanded(path?: string, remotes = 0) {
+  const s = hq(remotes), shas: string[] = [];
   for (const m of [1, 2, 3]) { s.land(m, m === 1 ? path : undefined); shas.push(s.main()); }
   mainCheck(s.dir, 'green', shas[2]!);
   writeFileSync(join(s.dir, 'land-rail/installable-main.json'), JSON.stringify({ head: shas[2], at: at(3).toISOString(), since: {}, passed: [shas[0], shas[2]] }));
@@ -98,9 +183,120 @@ test('RAIL-ASK-ONE-COMMIT · the named GREEN commit is installed, not a newer on
   mkdirSync(join(s.dir, 'loops'), { recursive: true });
   writeFileSync(join(s.dir, 'loops/rail-on-landing.jsonl'), JSON.stringify({ at: at(3).toISOString(), pair, batch: pair, decision: 'auto' }) + '\n');
   s.ask(4, 'OP', { expected_sha: shas[0]! });
-  await s.tick(4);
-  await s.tick(6);
+  await s.tick(4, { regular: true });   // the ask runs the rail at once, before anything decided it
+  await s.tick(5);
+  await s.tick(7);
   expect(s.calls.map(c => c.sha)).toEqual([shas[0]!]);
+}, 60_000);
+
+// INSTALLED-ASK-ENDS, 12-24 13:16: the ask of 12:59 failed first, waited, and installed the same build once more after the approved rail.
+test('an ask whose commit was installed meanwhile ends without a second install; for a named server it still installs', async () => {
+  const { s, shas } = threeLanded();
+  const pair = s.info.commit + '..' + shas[2];
+  mkdirSync(join(s.dir, 'loops'), { recursive: true });
+  writeFileSync(join(s.dir, 'loops/rail-on-landing.jsonl'), JSON.stringify({ at: at(3).toISOString(), pair, batch: pair, decision: 'auto' }) + '\n');
+  s.ask(4, 'OP', { expected_sha: shas[2]! });
+  await s.tick(4, { regular: true });
+  expect(s.fires().map(f => f.status)).toEqual(['retry-wait']);
+  await s.tick(5);
+  await s.tick(7);
+  expect(s.calls.map(c => c.sha)).toEqual([shas[2]!]);
+  await s.tick(20, { regular: true, rail: { installedCommit: () => shas[2]! } });  // the waiting ask tries again
+  expect(s.fires().filter(f => f.status === 'retry-wait')).toEqual([]);
+  expect(s.calls.map(c => c.sha)).toEqual([shas[2]!]);
+  expect(readFileSync(join(s.dir, 'stage-ledger/rail.jsonl'), 'utf8')).toContain(`up-to-date: no newer approved main than ${shas[2]}`);
+  s.ask(22, 'OP', { expected_sha: shas[2]!, hosts: 'sim-' + process.pid });
+  await s.tick(22, { regular: true, rail: { installedCommit: () => shas[2]! } });
+  expect(readFileSync(join(s.dir, 'stage-ledger/rail.jsonl'), 'utf8').match(/"namedHosts":true/gu)).toHaveLength(1);
+  expect(s.calls.map(c => c.sha)).toEqual([shas[2]!, shas[2]!]);
+}, 60_000);
+
+// INSTALLED-ASK-ENDS-WITHOUT-A-GONE-SPOT: a vanished spot should not restart the whole fleet.
+test.each(['disposable', 'non-disposable', 'mixed'] as const)('a waiting ask after a %s host failure', async how => {
+  const { s, shas } = threeLanded(undefined, 4);
+  const ledger = join(s.dir, 'stage-ledger/rail.jsonl');
+  const pair = s.info.commit + '..' + shas[2];
+  mkdirSync(join(s.dir, 'loops'), { recursive: true });
+  writeFileSync(join(s.dir, 'loops/rail-on-landing.jsonl'), JSON.stringify({ at: at(3).toISOString(), pair, batch: pair, decision: 'auto' }) + '\n');
+  s.ask(4, 'OP', { expected_sha: shas[2]! });
+  await s.tick(4, { regular: true });
+  const waiting = s.fires().filter(f => f.status === 'retry-wait').map(f => f.runId);
+  expect(waiting).toHaveLength(1);
+  await s.tick(5, { partial: true });
+  const rows = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const result = rows.filter(row => row.phase === 'result' && row.meta?.failedHosts?.length).at(-1);
+  expect(result).toBeDefined();
+  const gone = result.meta.failedHosts[0].host;
+  if (how !== 'non-disposable') result.meta.isolatedHosts.find((host: { host: string }) => host.host === gone).disposable = true;
+  if (how === 'mixed') result.meta.failedHosts.push({ host: 'persistent-server', detail: 'offline' });
+  // A successful rail can still record the lost disposable host, as in the reported incident.
+  result.outcome = 'done'; result.meta.rc = 0;
+  writeFileSync(ledger, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const before = s.calls.length, desired = join(s.dir, 'seat/OP/rail/DESIRED.json');
+  const desiredBefore = readFileSync(desired, 'utf8'), desiredStat = statSync(desired, { bigint: true });
+  await s.tick(19.5, { regular: true, rail: { installedCommit: () => shas[2]! } });
+  if (how === 'disposable') {
+    expect(s.calls).toHaveLength(before);
+    expect(readFileSync(desired, 'utf8')).toBe(desiredBefore);
+    expect(statSync(desired, { bigint: true }).ctimeNs).toBe(desiredStat.ctimeNs);
+    expect(readFileSync(ledger, 'utf8')).toContain(`left out disposable hosts: ${gone}`);
+    expect(s.fires().filter(f => waiting.includes(f.runId) && f.status === 'retry-wait')).toEqual([]);
+  } else {
+    expect(s.calls.slice(before).map(c => c.actor)).toEqual(Array(5).fill('OP'));
+  }
+}, 60_000);
+
+test.each([false, true])('two asks remember the left-out spot; caught up between asks: %s', async catchUp => {
+  const { s, shas } = threeLanded(undefined, 4), sha = shas[2]!;
+  const ledger = join(s.dir, 'stage-ledger/rail.jsonl');
+  const pair = s.info.commit + '..' + sha;
+  mkdirSync(join(s.dir, 'loops'), { recursive: true });
+  writeFileSync(join(s.dir, 'loops/rail-on-landing.jsonl'), JSON.stringify({ at: at(3).toISOString(), pair, batch: pair, decision: 'auto' }) + '\n');
+  s.ask(4, 'OP', { expected_sha: sha });
+  await s.tick(4, { regular: true });
+  await s.tick(5, { partial: true });
+  const rows = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const result = rows.filter(row => row.phase === 'result' && row.meta?.failedHosts?.length).at(-1);
+  const gone = result.meta.failedHosts[0].host;
+  result.meta.isolatedHosts.find((host: { host: string }) => host.host === gone).disposable = true;
+  result.outcome = 'done'; result.meta.rc = 0;
+  writeFileSync(ledger, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const host = 'sim-' + process.pid, installs: string[] = [];
+  const world = resolveFacts({ policy: null, actors: [host, gone].map(name => ({ id: 'host:' + name, kind: 'host' as const, host: name,
+    declaredState: 'on' as const, state: 'on' as const, reason: null,
+    meta: { tags: ['os:linux', 'role:hand'], registryHealth: 'ready', health: 'healthy' } })) });
+  const run = (hosts?: string) => railLedgerRun([], { stateRoot: s.dir, host, railAllowed: () => true, readWorldFacts: () => world,
+    installedCommit: () => sha, installHost: async c => { installs.push(c.host); return { ok: true, installedSha: c.sha }; },
+    env: { ELANOUS_ACTOR: 'OP', OPS_GRAPH: 'rail' }, out: () => {}, err: () => {} },
+  { worldHosts: true, useDesired: true, expectedSha: sha, hosts, railDir: join(s.dir, 'seat/OP/rail') });
+  const last = () => projectRail(readRailRows(s.dir)).lastByKind.rail!;
+  expect(await run()).toBe(4);
+  expect(last().detail).toContain(`left out disposable hosts: ${gone}`);
+  expect(installs).toEqual([]);
+  if (catchUp) {
+    expect(await run(gone)).toBe(0);
+    expect(installs).toEqual([gone]);
+    installs.length = 0;
+  }
+  expect(await run()).toBe(4);
+  if (catchUp) expect(last().detail).not.toContain(gone);
+  else expect(last().detail).toContain(`left out disposable hosts: ${gone}`);
+  expect(installs).toEqual([]);
+}, 60_000);
+
+test.each(['a server was left behind', 'the installed build is unknown', 'only named servers got it'])('a waiting ask still installs when %s', async how => {
+  const { s, shas } = threeLanded(undefined, 4);
+  const pair = s.info.commit + '..' + shas[2], ledger = join(s.dir, 'stage-ledger/rail.jsonl');
+  mkdirSync(join(s.dir, 'loops'), { recursive: true });
+  writeFileSync(join(s.dir, 'loops/rail-on-landing.jsonl'), JSON.stringify({ at: at(3).toISOString(), pair, batch: pair, decision: 'auto' }) + '\n');
+  s.ask(4, 'OP', { expected_sha: shas[2]! });
+  await s.tick(4, { regular: true });
+  await s.tick(5, { partial: how.includes('left behind') });
+  if (how.includes('named')) writeFileSync(ledger, readFileSync(ledger, 'utf8').replaceAll('"installedHosts":', '"namedHosts":true,"installedHosts":'));
+  const before = s.calls.length;
+  expect(before).toBeGreaterThan(0);
+  await s.tick(19.5, { regular: true, rail: { installedCommit: () => how.includes('unknown') ? null : shas[2]! } });
+  expect(s.calls.slice(before).map(c => c.actor)).toEqual(Array(5).fill('OP')); // the ask itself, on HQ and on every other server
 }, 60_000);
 
 test('RAIL-ASK-ONE-COMMIT · a named commit that was not measured brings nothing, and no other commit instead', async () => {
@@ -133,6 +329,33 @@ test('RAIL-ASK-ONE-COMMIT · with a security file the question ends at the named
   await s.tick(8);
   await s.tick(10);
   expect(s.calls.map(c => c.sha)).toEqual([shas[0]!]);
+}, 60_000);
+
+// OLDER-ASK-DOES-NOT-REPLACE, 12-24 12:02: another hand named an older commit while the card of the first ask was open.
+test('an ask for an older commit does not take the place of an open ask that contains it; asked on purpose it does', async () => {
+  const { s, shas } = threeLanded(secret);
+  s.ask(4, 'OP', { expected_sha: shas[2]! });
+  await s.tick(4);
+  const [card] = s.ledger.list({ status: 'open' });
+  expect(card?.title).toContain(shas[2]!.slice(0, 12));
+  s.ask(5, 'OP', { expected_sha: shas[0]! });
+  await s.tick(5, { regular: true });   // it runs the rail at once and waits for a retry
+  await s.tick(5.5);
+  expect(s.ledger.list({ status: 'open' }).map(c => c.id)).toEqual([card!.id]);
+  expect(askedNow(s.dir, s.info.commit, +at(5))?.sha).toBe(shas[2]!);
+  s.ask(6, 'OP', { expected_sha: shas[0]!, hosts: 'sim-' + process.pid + '-1' });   // one server is to be caught up to that commit
+  await s.tick(6, { regular: true });
+  await s.tick(6.5);
+  s.ledger.decide(card!.id, 'a', { kind: 'auto', agent: 'OP', delegation: 'read' }, 'read ' + secret);
+  await s.tick(7);
+  await s.tick(9);
+  expect(s.calls.map(c => c.sha)).toEqual([shas[2]!]);
+  expect(s.fires().filter(f => f.status === 'stale-skipped').map(f => f.error).join('\n')).toContain(`an open ask for the newer commit ${shas[2]} contains ${shas[0]}`);
+  expect(s.fires().filter(f => String(f.error).startsWith('an open ask for the newer commit'))).toHaveLength(1); // the one for the named server is not closed
+  s.ask(10, 'OP', { expected_sha: shas[0]!, replace: 'yes' });
+  expect(askedNow(s.dir, s.info.commit, +at(10))?.sha).toBe(shas[0]!);
+  s.ask(11, 'OP', { expected_sha: shas[0]! });                       // asked again: what was replaced does not come back
+  expect(askedNow(s.dir, s.info.commit, +at(11))?.sha).toBe(shas[0]!);
 }, 60_000);
 
 test('two asks while an install runs: one install at a time, then at most one more', async () => {

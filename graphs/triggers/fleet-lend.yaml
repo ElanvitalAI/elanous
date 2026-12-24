@@ -1,0 +1,33 @@
+graph_id: fleet-lend
+version: 1
+# CONDUCTOR-LENDS-A-CHUNK: until 12-24 a person typed the command for each chunk of the grid, so between two of them it did nothing.
+# KPI-OWNERS: FLEET-LEAD — events chunk-start · chunk-over carry the numbers. Numbers: graphs/policies/fleet-conductor.yaml grid.lend.
+# Node kinds: code (agent · cmd) = lend. Code: src/kit/fleet-conductor/lend-chunk.ts. Every captain starts by handover@1 (graphs/units/grid/carry-round.yaml). Sim: fleet/CONDUCTOR-LENDS-A-CHUNK.
+supervisors:
+  - { ref: 'loop:fleet-lead@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Fleet lend — the conductor gives the grid its next chunk and carries it
+  root: 조율자
+  managed_by: trigger-registry
+  description: >-
+    When no chunk runs and nothing stops it, takes the next independent work, names its goals in the conductor's ledger, starts a captain on a lent seat and carries the
+    chunk a round a minute. One chunk at a time. Goals without a result go back to the ordinary placement with their commit. Live, no shadow mode.
+  owner: FLEET-LEAD
+  scope: hq
+  trigger:
+    cron: '* * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/fleet-conductor/lend-chunk.json'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 1
+    backoff_sec: [30]
+entry_node: lend
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: lend, kind: agent, recipe: 'cmd:fleet-conductor-lend', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: lend, on: outcome, map: { ok: done, error: failed } }

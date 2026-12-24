@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3DC4E84C67853CFA9F42-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-3DC4E84C67853CFA9F42 proof",
+      "reason": "The focused test passes and an isolated conductor preserves the target file on retry and harvests a simulated open PR."
+    }
+  }
+}

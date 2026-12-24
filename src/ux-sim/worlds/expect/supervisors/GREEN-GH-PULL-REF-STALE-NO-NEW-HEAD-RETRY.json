@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-GH-PULL-REF-STALE-NO-NEW-HEAD-RETRY": {
+      "expect": "green",
+      "reason": "The review waits the policy interval before rechecking a mismatch that settles.",
+      "greenSince": "2026-12-24 GH-PULL-REF-STALE-NO-NEW-HEAD"
+    }
+  }
+}

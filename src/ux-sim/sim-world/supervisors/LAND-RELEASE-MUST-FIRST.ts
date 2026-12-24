@@ -4,7 +4,7 @@
 // an unreadable ops-values ledger keeps the usual p0-first order and logs train.must-land-unreadable.
 import assert from 'node:assert/strict';
 import { Command } from 'commander';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { registerLandTrainCommand, serveLandTrain } from '../../../cli/land-train-cli.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
@@ -13,7 +13,8 @@ import { resetOpsValuesMemo } from '../../../kit/ops-values/reader.js';
 import { opsLedgerPath } from '../../../kit/ops-values/store.js';
 import { emptyTrainResult } from '../../../land-graph/train/body.js';
 import { parseLandTrainPolicy, type Car } from '../../../land-graph/train/plan.js';
-import { fileQueueStore, parseQueue, type QueueLine } from '../../../land-graph/train/queue.js';
+import { fileQueueStore } from '../../../land-graph/train/queue.js';
+import { writePregateReceipt } from '../../../kit/receipt/index.js';
 import type { SimWorldScenario } from '../types.js';
 
 const REPO = join(import.meta.dir, '../../../..');
@@ -65,26 +66,66 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const env = { ...process.env, LAND_TRAIN_REPO: REPO, LAND_TRAIN_QUEUE: queueFile, ELANOUS_PREGATE_GREEN_DIR: join(stateRoot, 'green') };
     const paths = { stateRoot, ledgerFile, repo: REPO, seatState: stateRoot, greenDir: join(stateRoot, 'green') } as never;
 
+    // Real GREEN intake and file lock: the list changes while a car is running, before the next intake tick.
+    const offline = join(root, 'offline-bin');
+    mkdirSync(offline);
+    writeFileSync(join(offline, 'gh'), '#!/bin/sh\nexit 1\n');
+    chmodSync(join(offline, 'gh'), 0o755);
+    const priorPath = process.env.PATH;
+    process.env.PATH = `${offline}:${priorPath ?? ''}`;
+    try {
+      const greenDir = join(stateRoot, 'green');
+      mkdirSync(greenDir, { recursive: true });
+      for (const pr of [901, 902]) writePregateReceipt(join(greenDir, `${pr}-${HEAD.slice(0, 12)}-fixture`),
+        { pr, head: HEAD, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+      const queue = fileQueueStore(queueFile, `${queueFile}.lk`);
+      writeFileSync(queueFile, '800|p0\n900|p0\n');
+      await runCli(stateRoot, ledgerFile, ['must', 'set', '--release', '0.4.25', '800', '--by', 'OP', '--why', 'first pick']);
+      let held = true;
+      const github = {
+        listPrs: async () => [901, 902].map(number => ({ number })),
+        prNow: async () => ({ head: HEAD, state: 'OPEN', draft: false }),
+        heads: (prs: readonly number[]) => new Map(prs.map(pr => [pr, HEAD])),
+        head: () => HEAD,
+        view: () => ({ ok: true, stdout: Buffer.from(JSON.stringify({ head: { sha: HEAD }, state: 'open', draft: false })) }),
+      };
+      const rows: Record<string, unknown>[] = [], order: number[] = [];
+      const policy = { ...testPolicy(), intake: { ...testPolicy().intake, idleSec: 30 } };
+      let turns = 0;
+      await serveLandTrain(policy, paths, {
+        queue, currentPolicy: () => policy, currentRelease: () => '0.4.25',
+        ledger: row => rows.push(row),
+        resolve: async prs => ({ cars: prs.map(pr => makeCar(pr, { p0: pr === 800 || pr === 900 })), skipped: [] }),
+        runTrain: async cars => {
+          const pr = cars[0]!.pr; order.push(pr);
+          if (pr === 800) {
+            held = false;
+            await runCli(stateRoot, ledgerFile, ['must', 'set', '--release', '0.4.25', '902', '901', '--by', 'OP', '--why', 'changed mid-train']);
+          }
+          return { ...emptyTrainResult(), status: 'done', landed: [{ pr, head: HEAD, train: 1 }] };
+        },
+        stop: () => ++turns > 20 || order.length >= 3,
+      }, { wait: async () => {} }, github, env,
+      async prs => new Map(prs.map(pr => [pr, { head: HEAD, state: 'OPEN', draft: false, roundCap: false,
+        ...(pr === 902 || (pr === 901 && held) ? { held: 'review hold: pending' } : {}) }])));
+      assert.deepEqual(order.slice(0, 3), [800, 901, 900], `changed list must admit #901 before #900: expected [800,901,900], observed ${JSON.stringify(order.slice(0, 3))}`);
+      assert.ok(rows.some(row => row.event === 'train.green-intake-skip' && row.pr === 902 && row.why === 'held' && row.hold === 'review hold: pending'),
+        'held #902 must have a receipt reason: expected review hold: pending, observed none');
+      ctx.recorder.event('land.must-green-intake', { order, held: rows.filter(row => row.event === 'train.green-intake-skip' && row.pr === 902) });
+      rmSync(greenDir, { recursive: true, force: true });
+    } finally {
+      if (priorPath === undefined) delete process.env.PATH; else process.env.PATH = priorPath;
+    }
+
     // 1. Official command writes the release must-land list: [102, 101, 103] for 0.4.25.
     //    Queue has: 201 (P0, high leverage), 100 (normal parent of 101), 101 (normal child), 102 (normal, will be held/red), 103 (normal), 300 (normal).
     await runCli(stateRoot, ledgerFile, ['must', 'set', '--release', '0.4.25', '102', '101', '103', '--by', 'OP', '--why', '0.4.25 cut']);
     const shown = await runCli(stateRoot, ledgerFile, ['must', 'show', '--json']);
     assert.equal(JSON.parse(shown[0]!).prs.join(','), '102,101,103');
 
-    let lines: QueueLine[] = parseQueue('201|p0\n101|stack-parent:#100\n100|\n102|\n103|\n300|\n');
-    const setQueue = (text: string) => { lines = parseQueue(text); };
-    const queue = {
-      ...fileQueueStore(queueFile, `${queueFile}.lk`),
-      read: () => lines,
-      take: (prs: readonly number[]) => { lines = lines.filter((q) => !prs.includes(q.pr)); },
-      requeue: (back: readonly QueueLine[]) => { lines = [...back, ...lines]; },
-      snapshot: () => lines.map((l) => `${l.pr}|${l.note}`).join('\n'),
-      transact: (update: (before: string) => string | undefined) => {
-        const next = update(lines.map((l) => `${l.pr}|${l.note}`).join('\n'));
-        if (next !== undefined) lines = parseQueue(next);
-        return true;
-      },
-    };
+    const queue = fileQueueStore(queueFile, `${queueFile}.lk`);
+    const setQueue = (text: string) => { writeFileSync(queueFile, text); };
+    setQueue('201|p0\n101|stack-parent:#100\n100|\n102|\n103|\n300|\n');
     const rows: Record<string, unknown>[] = [];
     const landed: number[] = [];
     let release: string | null = '0.4.25';

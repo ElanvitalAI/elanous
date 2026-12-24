@@ -1,6 +1,6 @@
 import { deepStrictEqual, equal, ok } from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadSalvagePushPolicy } from '../../../worker/capsule-salvage-push.js';
@@ -21,8 +21,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-CHILD-HARNESS-SALVAGE-PUSH-4-PROOF',
   title: 'Salvage survives child failure and the expired checkout sweep before the next driver',
   async run(ctx) {
-    const repo = join(ctx.universeRoot, 'source');
-    const remote = join(ctx.universeRoot, 'remote.git');
+    const universeRoot = realpathSync(ctx.universeRoot);
+    const repo = join(universeRoot, 'source');
+    const remote = join(universeRoot, 'remote.git');
     mkdirSync(repo, { recursive: true });
     git(repo, ['init', '-q', '-b', 'main']);
     git(repo, ['commit', '-q', '--allow-empty', '-m', 'Base']);
@@ -43,10 +44,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }, loadElanWorkdirPolicy());
     const drafts: string[] = [];
     const children: ChildProcess[] = [];
+    const starts: Array<{ argv: readonly string[]; cwd: string }> = [];
     const launch = async (now: Date, script: string) => {
       const driver = createChildHarnessFleetDriver({
         git,
-        start(_argv, cwd) {
+        start(argv, cwd) {
+          starts.push({ argv: [...argv], cwd });
           const child = spawn(process.execPath, ['-e', script], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
           children.push(child);
           return child;
@@ -57,7 +60,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           drafts.push(head);
           return draft;
         },
-      }, { now: () => now, afterDone: null, rulesGatePolicy: null, shipToHqPolicy: null, salvagePushPolicy: salvage });
+      }, {
+        // The synthetic repository has its own history, not the caller's dispatched universe.
+        env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_UNIVERSE_PATCH_HASH: undefined },
+        now: () => now, afterDone: null, rulesGatePolicy: null, shipToHqPolicy: null, salvagePushPolicy: salvage,
+      });
       const { ref } = await driver.spawn({
         owner: 'sim', budget: JSON.stringify({ turns: 1 }), goal: 'Preserve partial work', params: { repo, runtime, workdir },
       }, policy, () => {});
@@ -73,6 +80,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await Bun.write('untracked.txt', 'pending');
       process.exit(17);
     `);
+    const firstStart = starts[0];
+    ok(firstStart?.cwd === failed.checkout && firstStart.argv.some(arg => arg.includes('Preserve partial work')),
+      `Child driver should launch goal "Preserve partial work" in ${failed.checkout}; expected that goal and cwd, observed ${JSON.stringify(firstStart ?? null)}.`);
     deepStrictEqual(children.map(child => child.exitCode), [17]);
     equal(failed.end.state, 'budget');
     ok(failed.end.reason.includes('last exit 17'));
@@ -87,7 +97,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const expired = new Date(Date.parse(marker.keptAt) + marker.maxAgeH * 3_600_000 + 1);
     const store = openWorkspaceStore(stateRoot);
     try {
-      ok(store.port.rows().some(row => row.path === failed.checkout && row.kind === 'autopsy'));
+      const workspaceRows = store.port.rows();
+      ok(workspaceRows.some(row => row.path === failed.checkout && row.kind === 'autopsy'),
+        `Expected an autopsy workspace for ${failed.checkout}; observed ${JSON.stringify(workspaceRows)}.`);
       const result = sweepWorkspaceGc(store.port, workspaceGcPolicy(stateRoot), expired.getTime());
       equal(result.refusals, 0);
       ok(!store.port.rows().some(row => row.path === failed.checkout));

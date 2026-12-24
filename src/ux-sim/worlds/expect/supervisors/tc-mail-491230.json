@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-491230": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-491230",
+      "reason": "The proof test and scene are discoverable; the isolated hand board and exact synthetic E4 request exercise reopening on a new head or supplied scene. Live hand-cell registration is not established."
+    }
+  }
+}

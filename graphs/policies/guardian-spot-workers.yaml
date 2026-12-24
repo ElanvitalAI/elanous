@@ -31,7 +31,10 @@ on_demand_requires_justification: true
 retire_check:                # asked of the guest before a spot is terminated (src/res-graphs/spot-retire-guard.ts)
   max_checkpoint_mb: 32      # unsaved work copied to the HQ; larger = the machine is kept. 12-22 live hosts: 0.15 to 0.45 MB
   timeout_s: 420             # git status over up to 240 work trees took 8 to 66 s
+  again_min: 60              # work that could not be taken is tried again after this long, and then a person gets the list
+  unread_tries: 3            # a folder git cannot read is copied to the HQ as it is at this try, when the machine answers
   overload_notice_min: 120   # an overloaded HQ keeps every spot; after this long the guardian says so once
+  held_notice_min: 30        # one that is leaving but held this long is named in the red rows with what holds it
   unread_notice_min: 30      # a working record nobody can read keeps every idle spot; after this long the guardian names it
 
 watch:
@@ -146,6 +149,7 @@ price:
     max_pages: 20 # Reader caps catalog pagination to 1..100 pages.
     gcp: https://cloudbilling.googleapis.com/v1/services/6F81-5844-456A/skus
     azure: https://prices.azure.com/api/retail/prices
+  cache_max_age_min: 10 # Reuse a quote only while its policy and observation are current.
   history_h: 720 # Own worker lifetime window; reader clamps to 1..2160 hours.
   spike_ratio: 0.8
   # A zone whose spot worker was reclaimed by the cloud within this many hours goes after every other usable zone; among the rest
@@ -268,6 +272,9 @@ providers:
     key_name: elanous-burst
     security_group: sg-031e78375e5bd2898
     user: ubuntu
+    # AWS-SPOT-DISK-ONE-SIZE (12-24): the root disk of every AWS machine we launch. Without it a machine got its image's size: 150 on arm64, 60 on
+    # amd64, where two checks left less than the 30 GB a fleet body asks for. gp3, deleted with the machine · an offer's own disk_gb wins.
+    disk_gb: 150
     # Boot pins by image architecture (shared by AWS and GCP); official release SHASUMS256.txt.
     node:
       architectures:
@@ -316,6 +323,8 @@ onboard:
   # install ⊕ `eln self-update --from <it> --dev --skip-pwa-build` (12-06 live ≈ 4 min per worker), then the commit must match.
   catchup_source_dir: source/elanous-ready
   pack_retry_min: 5   # SPOT-CATCHUP-FROM-BUNDLE: ask the fixed servers again for a version's packs; they get the version minutes after HQ
+  again_s: 10       # SPOT-DIFFERENT-STILL-WORKS: a new machine that did not answer, or a ledger another process holds, is asked again after this long
+  work_s: 180       # the most time one real piece of work of a new machine may take: an answer of a brain, a commit HQ takes, a note
   # RESOURCE-READINESS-CONTRACT git_identity (12-21: 스팟 6대가 git 신원 없이 편입 → 함대·발행 준비 lane 후보 아님): 편입 catch-up 이
   # 비어 있을 때만 --global 로 넣는 커밋 신원(비밀 아님) — HQ 가 받아 싣는 캡슐 커밋과 같은 값(src/worker/capsule-ship-to-hq.ts).
   git_identity: { name: elanous-capsule, email: capsule@elanous.invalid }

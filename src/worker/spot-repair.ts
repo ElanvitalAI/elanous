@@ -22,7 +22,14 @@ export async function sendRepairBundle(repo: string, pr: number, read: ReadPr, p
   const result = repairTargetOf(pr, view);
   if ('refused' in result) throw new Error(result.refused);
   const { target } = result;
-  const git = (...args: string[]) => realChildHarnessHost.git(repo, args).trim();
+  const git = (...args: string[]) => {
+    try { return realChildHarnessHost.git(repo, args).trim(); }
+    catch (error) {
+      const command = ['fetch', 'rev-parse', 'cat-file', 'merge-base', 'bundle', 'update-ref'].includes(args[0] ?? '') ? args[0] : 'unknown';
+      const overflow = (error as NodeJS.ErrnoException)?.code === 'ENOBUFS';
+      throw Object.assign(new Error(`git ${command} ${overflow ? 'output limit exceeded' : 'failed'}`), { code: overflow ? 'ENOBUFS' : 'GIT_FAILED' });
+    }
+  };
   const ref = `refs/fleet-bundle/${randomUUID()}`;
   const dir = mkdtempSync(join(tmpdir(), 'repair-bundle-'));
   const file = join(dir, 'head.bundle');
@@ -33,13 +40,13 @@ export async function sendRepairBundle(repo: string, pr: number, read: ReadPr, p
     let comparison: string | undefined;
     if (view?.base && /^[a-f0-9]{40}$/.test(view.base)) {
       try { git('cat-file', '-e', view.base); }
-      catch { git('fetch', '-q', '--no-tags', '--no-write-fetch-head', policy.ship.remote, view.base); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOBUFS') throw error; git('fetch', '-q', '--no-tags', '--no-write-fetch-head', policy.ship.remote, view.base); }
       comparison = git('merge-base', view.base, target.head);
     }
     // Reuse history the worker already has. An unrelated or newer checkout can take a self-contained bundle.
     let base = '';
     if (workerHead && /^[a-f0-9]{40}$/.test(workerHead)) {
-      try { base = git('merge-base', workerHead, target.head); } catch { /* full bundle */ }
+      try { base = git('merge-base', workerHead, target.head); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOBUFS') throw error; /* full bundle */ }
     }
     git('bundle', 'create', file, ref, ref + '-main', ...(base && base !== target.head ? [`^${base}`] : []));
     // A prerequisite (often main itself) has no advertised bundle ref. Import objects and pin both known commits.
@@ -53,7 +60,7 @@ prior=$(git rev-parse -q --verify refs/remotes/origin/main || true) &&
 git update-ref refs/remotes/origin/main ${main} "$prior"`);
     const [r] = await Promise.all([collectChild(child, null, { keepStdin: true, timeoutMs: policy.ship.timeoutSec * 1000, capBytes: 65536 }),
       pipeline(createReadStream(file), child.stdin)]);
-    if (r.code !== 0) throw new Error(`repair bundle import failed: ${r.stderr.slice(-300)}`);
+    if (r.code !== 0) throw new Error(`repair bundle import failed (exit ${r.code})`);
     return { ...target, comparison };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -65,7 +72,7 @@ git update-ref refs/remotes/origin/main ${main} "$prior"`);
 export function finishSpotRepair(repo: string, host: string, target: RepairTarget, read: ReadPr, policy: FleetConductorPolicy,
   envelope: BatchEnvelope): BatchEnvelope {
   if (envelope.state !== 'done') return envelope;
-  const match = /^CAPSULE_SHIP (\S+) branch=([\w./-]+) head=([a-f0-9]{40}) original=([a-f0-9]{40})( tests=red)?$/.exec(envelope.summary.trim().split('\n').at(-1)!);
+  const match = /^CAPSULE_SHIP (\S+) branch=([\w./-]+) head=([a-f0-9]{40}) original=([a-f0-9]{40})(?: tests=(red|not-finished))?$/.exec(envelope.summary.trim().split('\n').at(-1)!);
   if (!match || match[1] !== envelope.id || match[4] !== target.head)
     return { ...envelope, state: 'failed', summary: 'missing or mismatched HQ repair receipt' };
   const branch = match[2]!, expectedHead = match[3]!;
@@ -77,7 +84,7 @@ export function finishSpotRepair(repo: string, host: string, target: RepairTarge
     repair: { ...target, stillOpen } }, policy, repo);
   // The repair owner recognizes this exact stranded line and retries on the host holding the commit.
   return ship.ok
-    ? { ...envelope, summary: `CHILD_RESULT ${envelope.id} pr=${target.pr} head=${ship.head.slice(0, 12)} tests=${match[5] ? 'red' : 'gate'} via HQ` }
+    ? { ...envelope, summary: `CHILD_RESULT ${envelope.id} pr=${target.pr} head=${ship.head.slice(0, 12)} tests=${match[5] ?? 'gate'} via HQ` }
     : { ...envelope, state: 'failed', summary: `repair: stranded ${branch} ${expectedHead} — not on ${target.branch} · ${ship.detail}` };
 }
 

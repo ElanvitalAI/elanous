@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROCESS-IN-REMOVED-FOLDER-SEEN
+    module: src/ux-sim/sim-world/supervisors/process-in-removed-folder-seen.ts

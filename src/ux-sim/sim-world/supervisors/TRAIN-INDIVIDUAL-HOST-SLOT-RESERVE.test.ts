@@ -1,4 +1,5 @@
 import { deadlineTrial } from './train-slot-deadline-device.js';
+import { healMeasurements } from '../../../kit/host-readiness/capability.js';
 import { expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,19 +12,31 @@ import { LIVE_SLOT_PROBE_CMD, liveSlotProbe, loadLandTrainPolicyFile, runShard, 
 import { parseLandTrainPolicy, type Car } from '../../../land-graph/train/plan.js';
 
 const policy = parseLandTrainPolicy(loadLandTrainPolicyFile());
-const slots = loadLandChecksPolicy().slots!;
+// These scenes model two 9 GB checks on a 32 GB gate-only host, independently
+// of the live fleet's changing per-check memory allowance.
+const slots: NonNullable<ReturnType<typeof loadLandChecksPolicy>['slots']> = {
+  memReserveGb: 16, memReserveGateSpotGb: 8, boxGb: 24,
+  ratchetPerHost: 1, ratchetInstallSec: 300,
+  memGb: { gates: 4, ratchet: 9, tsc: 9, isolation: 3 },
+  waitSec: 120, pollSec: 15, probeCacheSec: 60,
+};
+const scenePolicy = { ...loadLandChecksPolicy(), slots };
 const kb = (gb: number) => Math.round(gb * 1048576);
 const probeStdout = (totalGb: number, availGb: number, tscN = 0, isoN = 0) =>
   `${kb(totalGb)}\n${kb(availGb)}\n${tscN}\n${isoN}\n`;
 
 function spotHost(index: number, memGb = 32, memAvailGb = 28): HostFact {
+  const readiness = { at: new Date().toISOString(), verdict: 'ready' as const, failed: [], repoLagH: 0,
+    passed: ['repo_fresh', 'data_disk', 'base', 'work_tree', 'git_identity', 'impl_role', 'worker_identity', 'pty_spawn', 'relay_status', 'gate_mirror', 'gate_role', 'gate_runtime', 'eln_version', 'root_disk', 'unheld', 'tailnet_name'] };
   return {
     host: `spot-${index}`, roles: ['gate'], preemptible: true, paid: false, paidApproved: true,
     hq: false, health: 'healthy', priority: index, ncpu: 8, load1: index, loadAt: new Date().toISOString(),
-    memAvailGb, readiness: { at: new Date().toISOString(), verdict: 'ready', failed: [] }, note: null,
+    memAvailGb, diskFreeMb: 65536, readiness, capability: healMeasurements(readiness, null), note: null,
     source: 'ledger', guardian: { capacity: { memGb } },
   };
 }
+
+const evidence = () => [spotHost(100), spotHost(101)].map(f => ({ ...f, registryHealth: 'ready' as const }));
 
 function setupScene() {
   const root = mkdtempSync(join(tmpdir(), 'individual-slot-reserve-'));
@@ -82,7 +95,7 @@ test('C1/E1/U1 · 8 ready cars fan out with cached probe; no host exceeds measur
           signal,
           excluded,
           gates: ranked,
-          resources: { facts: [spotHost(-1, 64, 60), ...hosts], ranked, slots },
+          resources: { facts: [spotHost(-1, 64, 60), ...hosts], ranked, slots, evidence: evidence() },
           slotReserve,
           execute: async (_cmd, args) => {
             const hostArg = args[args.indexOf('--hosts') + 1]!;
@@ -143,7 +156,7 @@ test('C2/E2 · throwing or aborting a check releases its reserved slot so the ne
       fast: true,
       signal,
       gates: ranked,
-      resources: { facts: [knobHost], ranked, slots },
+      resources: { facts: [knobHost], ranked, slots, evidence: evidence() },
       slotReserve,
       execute: async (_cmd, _args, opts) => {
         const idx = ++call;
@@ -260,7 +273,7 @@ test('R2-2 · runShard stays unmeasured and does not run unreserved when every p
     {
       fast: true,
       gates: ranked,
-      resources: { facts: hosts, ranked, slots },
+      resources: { facts: hosts, ranked, slots, evidence: evidence() },
       slotReserve,
       execute: async () => {
         executeCalls++;
@@ -317,7 +330,7 @@ test('R2-4 · slot acquisition and run share one deadline in runShard', async ()
       fast: true,
       timeoutMs: 160,
       gates: ranked,
-      resources: { facts: [knobHost], ranked, slots },
+      resources: { facts: [knobHost], ranked, slots, evidence: evidence() },
       slotReserve,
       execute: async (_cmd, _args, opts) => {
         runTimeoutMs = opts.timeoutMs;
@@ -447,7 +460,7 @@ test('R4-2 · 10 s finishing grace stays inside one deadline', async () => {
       timeoutMs: 15_000,
       now: () => 0,
       gates: ranked,
-      resources: { facts: [host], ranked, slots },
+      resources: { facts: [host], ranked, slots, evidence: evidence() },
       execute: async (_cmd, _args, opts) => {
         seenOpts = { timeoutMs: opts.timeoutMs, killGraceMs: opts.killGraceMs };
         return { rc: 0, out: 'TSC_PREFLIGHT result=passed fast=complete' };
@@ -509,7 +522,7 @@ test('R5-1 · REAL train/live path (runShard + liveSlotProbe): late dispatch, pr
       fast: true,
       timeoutMs: 1_500,
       gates: ranked,
-      resources: { facts: [host], ranked, slots },
+      resources: { facts: [host], ranked, slots, evidence: evidence() },
       slotReserve: reserveA,
       execute: async (_cmd, _args, opts) => {
         execCallsA++;
@@ -545,7 +558,7 @@ test('R5-1 · REAL train/live path (runShard + liveSlotProbe): late dispatch, pr
       fast: true,
       timeoutMs: 60,
       gates: ranked,
-      resources: { facts: [host], ranked, slots },
+      resources: { facts: [host], ranked, slots, evidence: evidence() },
       slotReserve: reserveA,
       execute: async () => ({ rc: 0, out: 'TSC_PREFLIGHT result=passed fast=complete' }),
     },
@@ -569,7 +582,7 @@ test('R5-1 · REAL train/live path (runShard + liveSlotProbe): late dispatch, pr
       fast: true,
       timeoutMs: 500,
       gates: ranked,
-      resources: { facts: [host], ranked, slots },
+      resources: { facts: [host], ranked, slots, evidence: evidence() },
       slotReserve: reserveA,
       execute: async () => ({ rc: 0, out: 'TSC_PREFLIGHT result=passed fast=complete' }),
     },
@@ -620,7 +633,7 @@ test('R5-1 · REAL train/live path (runShard + liveSlotProbe): late dispatch, pr
       fast: true,
       timeoutMs: 1_500,
       gates: ranked,
-      resources: { facts: [host], ranked, slots },
+      resources: { facts: [host], ranked, slots, evidence: evidence() },
       slotReserve: reserveB,
       execute: async (_cmd, _args, opts) => {
         b1SlotId = opts.env?.LAND_TSC_SLOT_ID;
@@ -644,7 +657,7 @@ test('R5-1 · REAL train/live path (runShard + liveSlotProbe): late dispatch, pr
       fast: true,
       timeoutMs: 500,
       gates: ranked,
-      resources: { facts: [host], ranked, slots },
+      resources: { facts: [host], ranked, slots, evidence: evidence() },
       slotReserve: reserveB,
       execute: async () => ({ rc: 0, out: 'TSC_PREFLIGHT result=passed fast=complete' }),
     },
@@ -732,7 +745,7 @@ test('R5-2 · count reads 0 → marker appears → next request must not get the
       fast: true,
       timeoutMs: 2_000,
       gates: ranked,
-      resources: { facts: [host], ranked, slots: cap1Slots },
+      resources: { facts: [host], ranked, slots: cap1Slots, evidence: evidence() },
       slotReserve: reserve,
       execute: async (_cmd, _args, opts) => {
         execCalls++;
@@ -761,7 +774,7 @@ test('R5-2 · count reads 0 → marker appears → next request must not get the
       fast: true,
       timeoutMs: 120,
       gates: ranked,
-      resources: { facts: [host], ranked, slots: cap1Slots },
+      resources: { facts: [host], ranked, slots: cap1Slots, evidence: evidence() },
       slotReserve: reserve,
       execute: async () => { execCalls++; return { rc: 0, out: 'TSC_PREFLIGHT result=passed fast=complete' }; },
     },
@@ -781,7 +794,7 @@ test('R5-2 · count reads 0 → marker appears → next request must not get the
       fast: true,
       timeoutMs: 120,
       gates: ranked,
-      resources: { facts: [host], ranked, slots: cap1Slots },
+      resources: { facts: [host], ranked, slots: cap1Slots, evidence: evidence() },
       slotReserve: reserve,
       execute: async () => { execCalls++; return { rc: 0, out: 'TSC_PREFLIGHT result=passed fast=complete' }; },
     },
@@ -803,7 +816,7 @@ test('R5-2 · count reads 0 → marker appears → next request must not get the
       fast: true,
       timeoutMs: 1_000,
       gates: ranked,
-      resources: { facts: [host], ranked, slots: cap1Slots },
+      resources: { facts: [host], ranked, slots: cap1Slots, evidence: evidence() },
       slotReserve: reserve,
       execute: async () => { execCalls++; return { rc: 0, out: 'TSC_PREFLIGHT result=passed fast=complete' }; },
     },
@@ -842,7 +855,7 @@ for (const shell of ['sh', '/bin/bash', '/bin/zsh'].filter(x => x === 'sh' || ex
   const check = (pr: number, timeoutMs: number, execute: () => Promise<{ rc: number; out: string }>, onId?: (id: string) => void) => runShard(
     s.paths, policy, 'tsc', { host: '', spot: true }, `commit-${pr}`, 'main',
     [{ pr, head: `h${pr}`, files: [], changedLines: 1, priorRefusals: 0, receipt: '' }], undefined, undefined,
-    { fast: true, timeoutMs, gates: [host.host], resources: { facts: [host], ranked: [host.host], slots }, slotReserve: reserve,
+    { fast: true, timeoutMs, gates: [host.host], resources: { facts: [host], ranked: [host.host], slots, evidence: evidence() }, slotReserve: reserve,
       execute: async (_cmd, _args, opts) => { ran++; onId?.(opts.env!.LAND_TSC_SLOT_ID!); return execute(); } });
   const pass = async () => ({ rc: 0, out: 'TSC_PREFLIGHT result=passed fast=complete' });
 
@@ -881,7 +894,7 @@ test('R7-2 · the reserved host fills up before the check starts: its slot is gi
     const calls: { host: string; id: string; first: number }[] = [];
     const result = await runShard(s.paths, policy, 'tsc', { host: '', spot: true }, 'commit', 'main',
       [{ pr: 1, head: `h-${fullHosts}`, files: [], changedLines: 1, priorRefusals: 0, receipt: '' }], undefined, undefined,
-      { fast: true, timeoutMs: 5_000, gates: ranked, resources: { facts: [spotHost(-1, 64, 60), ...hosts], ranked, slots }, slotReserve: reserve,
+      { fast: true, timeoutMs: 5_000, gates: ranked, resources: { facts: [spotHost(-1, 64, 60), ...hosts], ranked, slots, evidence: evidence() }, slotReserve: reserve,
         execute: async (_cmd, args, opts) => {
           const host = args[args.indexOf('--hosts') + 1]!;
           calls.push({ host, id: opts.env!.LAND_TSC_SLOT_ID!, first: reserve.inFlight(calls[0]?.host ?? host) });
@@ -914,7 +927,7 @@ test('R7-3 · the first host never frees: the check gives up its wait there earl
   const result = await runShard(s.paths, policy, 'tsc', { host: '', spot: true }, 'commit', 'main',
     [{ pr: 1, head: 'h1', files: [], changedLines: 1, priorRefusals: 0, receipt: '' }], undefined, undefined,
     // The policy lets a check wait 120 s for a slot; the whole budget here is 60 s.
-    { fast: true, timeoutMs: 60_000, gates: ranked, resources: { facts: [spotHost(-1, 64, 60), ...hosts], ranked, slots }, slotReserve: reserve,
+    { fast: true, timeoutMs: 60_000, gates: ranked, resources: { facts: [spotHost(-1, 64, 60), ...hosts], ranked, slots, evidence: evidence() }, slotReserve: reserve,
       execute: async (_cmd, args, opts) => {
         // The real check runner of the child, on a clock of its own.
         const host = args[args.indexOf('--hosts') + 1]!, full = calls.length === 0;
@@ -924,7 +937,7 @@ test('R7-3 · the first host never frees: the check gives up its wait there earl
           probe: () => ({ status: 0, stdout: probeStdout(32, 28, full ? 9 : 0, 0) }), hostKind: () => reserveKindOf(hosts[0]),
           ssh: () => ({ status: 0, stdout: 'TSC_PREFLIGHT result=passed fast=complete errors=0', stderr: '' }),
         };
-        const r = runRemoteCheck('tsc', { pr: '1', head: 'a'.repeat(40), main: 'b'.repeat(40), tree: '/repo', hosts: [host], fast: true }, io, withSlotWait(loadLandChecksPolicy(), opts.env!));
+        const r = runRemoteCheck('tsc', { pr: '1', head: 'a'.repeat(40), main: 'b'.repeat(40), tree: '/repo', hosts: [host], fast: true }, io, withSlotWait(scenePolicy, opts.env!));
         const timedOut = t >= opts.timeoutMs;
         calls.push({ host, waitedSec: t / 1000, rc: timedOut ? 124 : r.rc });
         return timedOut ? { rc: 124, out: '' } : { rc: r.rc, out: r.line };

@@ -38,7 +38,7 @@ async function tabAndMail() {
     assert.equal(opened.length, 1);
     assert(['GRD', 'HEAL', 'heal'].every(s => opened[0]!.includes(s)));
     const graph = parse(readFileSync(join(repo, 'graphs/triggers/heal-agent.yaml'), 'utf8'));
-    assert(['cmd:heal-tick', 'cmd:guardian-host-sanity'].every(s => graph.nodes.some((n: { recipe: string }) => n.recipe === s)));
+    assert(['cmd:heal-tick', 'cmd:heal-servers'].every(s => graph.nodes.some((n: { recipe: string }) => n.recipe === s)));
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 }
 

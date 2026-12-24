@@ -3,11 +3,12 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { repoRoot } from '../../src/domains/schedule-registry.js';
+import { noLazyFetchEnv } from '../../src/git-fs/no-lazy-fetch.js';
 
 export interface CheckoutStep { name: string; ok: boolean; seconds: number; tail: string }
 export interface CheckoutResult { pr: number; mergeSha: string; ok: boolean; steps: CheckoutStep[] }
 export interface CheckoutDeps {
-  git: (args: string[], options: { cwd: string; timeout: number }) => string;
+  git: (args: string[], options: { cwd: string; timeout: number; env?: NodeJS.ProcessEnv }) => string;
   run: (args: string[], options: { cwd: string; timeout: number; env?: NodeJS.ProcessEnv }) => string;
   now: () => number;
 }
@@ -58,17 +59,17 @@ export function verifyCleanCheckout({ pr, mergeSha, files, deps = defaultDeps }:
   try {
     if (step('worktree add', (timeout) => {
       const commit = `${mergeSha}^{commit}`;
-      const git = (args: string[]) => {
+      const git = (args: string[], localOnly = false) => {
         const remaining = Math.min(timeout, deadline - deps.now());
         if (remaining <= 0) throw new Error('clean checkout 600s timeout');
-        return deps.git(args, { cwd: root, timeout: remaining });
+        return deps.git(args, { cwd: root, timeout: remaining, ...(localOnly ? { env: noLazyFetchEnv() } : {}) });
       };
       try {
-        git(['cat-file', '-e', commit]);
+        git(['cat-file', '-e', commit], true);
       } catch (error) {
         if (deadline - deps.now() <= 0) throw error;
         git(['fetch', '--no-tags', 'origin', mergeSha]);
-        git(['cat-file', '-e', commit]);
+        git(['cat-file', '-e', commit], true);
       }
       return git(['worktree', 'add', '--detach', checkout, mergeSha]);
     })) {

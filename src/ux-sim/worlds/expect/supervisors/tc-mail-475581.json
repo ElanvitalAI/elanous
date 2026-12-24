@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-475581": {
+      "expect": "green",
+      "reason": "The original and fixed files are checked independently, pinned Bun 1.5.0 property behavior is measured, and the synthetic request is routed exactly once; fetch.preconnect is not undefined on this runtime.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -7,6 +7,7 @@ storyboard:
   name: { en: Atelier Storyboard, ko: 아뜰리에 스토리보드 }
 packs:
   - { id: pavilion, name: { en: Pavilion, ko: 파빌리온 }, studio: booth-studio, default: true }
+  - { id: motion, name: { en: Motion, ko: 모션 }, studio: atelier-storyboard, default: false }
 display: "{app} · {pack}"
 core: [canvas-scene, provider-pick, credits-byok, job-ledger]
 pack_shape:
@@ -19,7 +20,9 @@ packaging:
   icon: build/atelier-icon.png
   files:
     - dist/atelier-main.js
+    - dist/repo/**
     - src/booth-studio/booth-studio.html
+    - src/booth-studio/fonts/**
     - src/booth-studio/THIRD-PARTY-NOTICES
     - dist/booth-studio/**
     - dist/grant-preload.cjs

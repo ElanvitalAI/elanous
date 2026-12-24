@@ -123,7 +123,7 @@ recordOnly:
 # Crown stakes (about ∈ crownTopics) and escalateKinds are never answered here: one wake-now mail to the recipient.
 # The answer is a ledger row bound to the block (src/kit/work-pull/block-answers.ts) — it survives later cell changes.
 blockAnswer:
-  answerFor: [OP]
+  answerFor: [OP, TC]
   # `eln work block --about <topic>` — what the wait is about (structured · optional).
   topics: [assign, receipt, writer, launch-path, runner, board, money, security, irreversible, scope, other]
   crownTopics: [money, security, irreversible, scope]

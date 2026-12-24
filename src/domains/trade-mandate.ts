@@ -237,3 +237,22 @@ export function evaluateMandate(
   // 주문당 상한(null=없음)은 executor의 estimateValueKrw 단계에서 별도 체크.
   return { allowed: true, live: mandate.live, reason: `mandate 내 자율 집행 허용(${mandate.strategy})` };
 }
+
+/** Evaluate one user-supplied price rule without contacting a broker or implying a fill. */
+export function evaluatePaperRule(ruleValue: unknown, eventValue: unknown): Record<string, unknown> {
+  if (!ruleValue || typeof ruleValue !== 'object' || !eventValue || typeof eventValue !== 'object') throw new Error('Rule and event are required');
+  const rule = ruleValue as Record<string, unknown>, event = eventValue as Record<string, unknown>;
+  if (typeof rule.symbol !== 'string' || !rule.symbol.trim() || (rule.side !== 'buy' && rule.side !== 'sell')
+    || (rule.when !== 'at-or-below' && rule.when !== 'at-or-above')
+    || typeof rule.price !== 'number' || !Number.isFinite(rule.price) || rule.price <= 0
+    || typeof rule.quantity !== 'number' || !Number.isSafeInteger(rule.quantity) || rule.quantity <= 0
+    || typeof event.id !== 'string' || !event.id.trim() || typeof event.symbol !== 'string' || !event.symbol.trim()
+    || typeof event.price !== 'number' || !Number.isFinite(event.price) || event.price <= 0) throw new Error('Invalid paper rule or price event');
+  const matches = rule.symbol.trim().toUpperCase() === event.symbol.trim().toUpperCase()
+    && (rule.when === 'at-or-below' ? event.price <= rule.price : event.price >= rule.price);
+  if (!matches) return { matched: false, order: null };
+  const notional = event.price * rule.quantity;
+  if (!Number.isFinite(notional)) throw new Error('Paper order value is out of range');
+  return { matched: true, order: { eventId: event.id.trim(), symbol: rule.symbol.trim().toUpperCase(), side: rule.side,
+    quantity: rule.quantity, assumedPrice: event.price, hypotheticalNotional: notional, status: 'hypothetical' } };
+}

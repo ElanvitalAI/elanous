@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7264125A6BD11DA7EC77-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-7264125A6BD11DA7EC77",
+      "reason": "The named reservation fallback passes with the repaired fixture and fails on the recorded main baseline."
+    }
+  }
+}

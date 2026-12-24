@@ -217,4 +217,7 @@ capabilities:
 
 # Daily mission canary: own the failed/unmeasured sample and its repair handoff.
 supervises:
+  - { graph: capacity-council, file: triggers/capacity-council.yaml, kpis: [] }
+  - { graph: stage-meter, file: triggers/stage-meter.yaml, kpis: [] }
+  - { graph: pipeline-council-check, file: triggers/pipeline-council-check.yaml, kpis: [] }
   - { graph: elan-canary-mission }

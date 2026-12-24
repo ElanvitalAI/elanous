@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNDO-RECORD-REFUSES-COPIED-ROWS": {
+      "expect": "green",
+      "greenSince": "SC-1512",
+      "reason": "The shipped measuring command refuses copied rows before starting a measurement."
+    }
+  }
+}

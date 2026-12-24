@@ -80,7 +80,7 @@ export async function runLadderBatch(root: string, goals: readonly BatchGoal[], 
       }
       return options?.(body) ?? { definition: { name: 'ladder-proof', tools: [], systemPrompt: 'Analyze.', omitInheritedContext: true },
         provider: testFakeLlmProvider, tools: [] };
-    }, host, { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null }, {
+    }, host, { env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_UNIVERSE_PATCH_HASH: undefined }, rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null }, {
       read,
       acquireSnapshot: async () => { snapshots++; return { root: repo, release: () => {} }; }, record: row => { rows.push(row); },
     });

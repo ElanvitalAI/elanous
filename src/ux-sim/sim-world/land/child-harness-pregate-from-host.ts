@@ -3,6 +3,7 @@
 // and the RES pregate launcher/worker (seat-state/RES/tools/pregate.py) for gcp4, gcp3, and aws1, plus injected SSH
 // and receipt-ledger write failures.
 import { execFileSync } from 'node:child_process';
+import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -16,6 +17,8 @@ import {
   type CapsulePregateOutcome, type CapsulePregatePorts,
 } from '../../../worker/capsule-pregate.js';
 import { spawnSceneChild } from '../scene-children.js';
+import { loadSimWorldPack } from '../pack-loader.js';
+import { DEFAULT_SIM_WORLD_PACK_ROOT } from '../world-registry.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 export const CELL = 'CHILD-HARNESS-PREGATE-FROM-HOST';
@@ -236,16 +239,11 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
       '#!/bin/sh',
       'for arg do remote_command=$arg; done',
       'case "$remote_command" in',
-      '  *"ls-remote --get-url origin"|*"git cat-file -e"*"echo asked")',
+      '  *"ls-remote --get-url origin"*|*"git cat-file -e"*"echo asked")',
       '    printf "preflight %s\\n" "$*" >> "${SIM_SSH_LOG:?}"',
       '    exec sh -c "$remote_command" ;;',
       'esac',
       'printf "ssh %s\\n" "$*" >> "${SIM_SSH_LOG:?}"',
-      'for arg do command=$arg; done',
-      'case "$command" in',
-      '  *"ls-remote --get-url origin") exec git -C "$HOME/elanous-hq/repo.git" ls-remote --get-url origin ;;',
-      '  *"git cat-file -e"*"echo asked") exec sh -c "$command" ;;',
-      'esac',
       'printf "ssh: connect to host %s port 22: %s\\n" "$1" "${SIM_SSH_ERROR:?}" >&2',
       'exit 255',
       '',
@@ -345,7 +343,7 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
   writeExecutable(join(fakeBin, 'placement'), [
     '#!/bin/sh',
     'case "$*" in',
-    '  "ops-value pregate-scratch") echo "$SIM_SCRATCH_POLICY" ;;',
+    '  "ops-value pregate-scratch") [ "${SIM_FAIL_POLICY:-}" = 1 ] && exit 1; echo "$SIM_SCRATCH_POLICY" ;;',
     `  "world facts get hosts.pregate-placement --json") echo '${JSON.stringify(childHosts)}' ;;`,
     '  *) exit 1 ;;',
     'esac',
@@ -677,6 +675,7 @@ async function runInjectedFailure(
   fixture: PrFixture,
   policy: ReturnType<typeof loadCapsulePregatePolicy>,
   failScp = false,
+  failPolicy = false,
 ): Promise<InjectedFailureObservation> {
   const greenRoot = join(layout.evidenceDir, 'PREGATE-GREEN');
   mkdirSync(greenRoot, { recursive: true });
@@ -692,7 +691,7 @@ async function runInjectedFailure(
         pr: fixture.pr,
         checkout: fixture.checkout,
         policy,
-        env: { ...layout.baseEnv, PREGATE_SELF_HOST: host, PREGATE_FAKE_HOSTNAME: host, ...(failScp ? { SIM_FAIL_SCP: '1' } : {}) },
+        env: { ...layout.baseEnv, PREGATE_SELF_HOST: host, PREGATE_FAKE_HOSTNAME: host, ...(failScp ? { SIM_FAIL_SCP: '1' } : {}), ...(failPolicy ? { SIM_FAIL_POLICY: '1' } : {}) },
         hostname: `${host}.c.project.internal`,
         hqHost: simHqHost,
         home: layout.hostHome,
@@ -801,6 +800,23 @@ function validateObservation(obs: ChildHarnessPregateObservation): { ok: true } 
 }
 
 /** Deterministic synthetic pregate scene exercising gcp4, gcp3, aws1, and injected SSH/ledger failures. */
+export async function runTransferPolicyFailures(ctx: Pick<SimWorldScenarioContext, 'universeRoot' | 'seed'>) {
+  const layout = setupUniverse(ctx.universeRoot, ctx.seed);
+  try {
+    const policy = loadCapsulePregatePolicy();
+    const base = 49000 + (Math.abs(Math.floor(ctx.seed)) % 1000) * 10;
+    const cases = [];
+    for (const [index, failPolicy] of [true, false].entries()) {
+      const fixture = createPrFixture(layout, `transfer-${index}`, base + index);
+      const result = await runInjectedFailure(layout, 'ssh-failure', simGcp3, fixture, policy, true, failPolicy);
+      cases.push({ failPolicy, result, head: fixture.head, pr: fixture.pr });
+    }
+    return cases;
+  } finally {
+    rmSync(layout.root, { recursive: true, force: true });
+  }
+}
+
 export async function runChildHarnessPregateScene(
   ctx: Pick<SimWorldScenarioContext, 'universeRoot' | 'seed' | 'recorder'> & { random?: () => number; failScp?: boolean },
 ): Promise<SimWorldScenarioOutcome & { readonly observation?: ChildHarnessPregateObservation }> {
@@ -865,11 +881,73 @@ export async function runChildHarnessPregateScene(
   }
 }
 
+// The inner CLI run executes the original scene; only this meta-check is suppressed to avoid recursion.
+function checkPackContract(): string[] {
+  const named = `land/${CELL}`;
+  const unknown = 'land/SC1142-NOT-REGISTERED';
+  const renamed = `land/${CELL}-RENAMED`;
+  const owners: string[] = [];
+  try {
+    loadSimWorldPack('land', DEFAULT_SIM_WORLD_PACK_ROOT, (id, source) => {
+      if (id === CELL) owners.push(source.replace(`${repoRoot}/`, ''));
+    });
+  } catch (error) { owners.push(String(error)); }
+  const invoke = (ref: string) => {
+    const result = spawnElanousSync(['sim', 'run', ref, '--seeds', '1', '--json'], {
+      bin: join(repoRoot, 'bin/elanous.mjs'), cwd: repoRoot, env: { ...process.env, SC1142_INNER: '1' }, encoding: 'utf8', timeout: 120_000,
+    });
+    try {
+      const receipt = JSON.parse(String(result.stdout)) as any;
+      let summary: any = null;
+      if (receipt.runs?.[0]?.summaryPath) summary = JSON.parse(readFileSync(receipt.runs[0].summaryPath, 'utf8'));
+      return { status: result.status, receipt, summary };
+    } catch (error) { return { status: result.status, error: String(error), stdout: result.stdout, stderr: result.stderr }; }
+  };
+  const observations = { named: invoke(named), unknown: invoke(unknown), renamed: invoke(renamed) };
+  const positive = (value: any) => ({
+    status: value.status, world: value.receipt?.world, scenes: value.receipt?.scenes,
+    verdict: value.receipt?.verdict, runs: value.receipt?.totals?.runs,
+    scenarios: value.summary?.scenarios?.map((s: any) => ({ scenario: s.scenario, engine: s.engine, expected: s.expected, actual: s.actual, verdict: s.verdict })),
+  });
+  const expectedPositive = { status: 0, world: 'land', scenes: [CELL], verdict: 'green', runs: 1,
+    scenarios: ['legacy', 'graph'].map(engine => ({ scenario: CELL, engine, expected: 'green', actual: 'pass', verdict: 'pass' })) };
+  const negative = (value: any) => ({ status: value.status, verdict: value.receipt?.verdict, runs: value.receipt?.totals?.runs, events: value.receipt?.events });
+  const expectedNegative = (name: string) => ({ status: 1, verdict: 'red', runs: 0, events: [`setup: simkit: land has no pack shard or scene named ${name}`] });
+  const cases = [
+    { part: 'C1.1 Register and run the child-harness pregate-from-host scene', event: () => ({ owner: owners, run: positive(observations.named) }), expect: { owner: ['src/ux-sim/worlds/packs/land/child-harness-pregate-from-host.yaml'], run: expectedPositive } },
+    { part: 'E1.1 Reject an unregistered scene name', event: () => negative(observations.unknown), expect: expectedNegative('SC1142-NOT-REGISTERED') },
+    { part: 'E1.2 Reject a renamed scene', event: () => negative(observations.renamed), expect: expectedNegative(`${CELL}-RENAMED`) },
+    { part: 'E2.1 Reject an unregistered scene name', event: () => negative(observations.unknown), expect: expectedNegative('SC1142-NOT-REGISTERED') },
+    { part: 'E2.2 Reject a renamed scene', event: () => negative(observations.renamed), expect: expectedNegative(`${CELL}-RENAMED`) },
+    { part: 'U1.1 Find and judge the named scene against its registered expectation', event: () => positive(observations.named), expect: expectedPositive },
+  ];
+  const difference = (expected: any, observed: any, path = 'result'): string | null => {
+    if (JSON.stringify(expected) === JSON.stringify(observed)) return null;
+    if (expected && observed && typeof expected === 'object' && typeof observed === 'object') {
+      for (const key of new Set([...Object.keys(expected), ...Object.keys(observed)])) {
+        const mismatch = difference(expected[key], observed[key], `${path}.${key}`);
+        if (mismatch) return mismatch;
+      }
+    }
+    return `expected ${path} ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`;
+  };
+  return cases.flatMap(({ part, event, expect }) => {
+    try {
+      const mismatch = difference(expect, event());
+      return mismatch ? [`${part}: ${mismatch}`] : [];
+    } catch (error) { return [`${part}: expected a measured result, observed ${String(error)}`]; }
+  });
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: CELL,
     title: 'Child hosts execute shipped pregate paths',
     async run(ctx) {
+      if (process.env.SC1142_INNER !== '1') {
+        const failures = checkPackContract();
+        if (failures.length) return { ok: false, diff: failures.join('\u2028') };
+      }
       const result = await runChildHarnessPregateScene(ctx);
       return result.ok ? { ok: true } : { ok: false, reason: result.reason, diff: result.diff };
     },

@@ -48,7 +48,7 @@ function world(ctx: SimWorldScenarioContext, name: string) {
     const probes: string[] = [];
     const ssh = ((_cmd: string, args: string[]) => {
       probes.push(args[4]!);
-      return { status: 0, stdout: Buffer.from('8\n1.2\n8388608\n41943040\n') };
+      return { status: 0, stdout: Buffer.from('8\n1.2\n8388608\n104857600\n') };
     }) as unknown as typeof spawnSync;
     runHostAvailabilityPulse([], at, root, {
       hosts, probeDeps: { ssh, tailnetPresence: () => 'online' }, checkHq: () => hold, poolSize: () => hosts.length,

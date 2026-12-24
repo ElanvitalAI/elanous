@@ -14,6 +14,8 @@
 // `wsAuthVerifier`, hostname/port for peerId). Capturing those once
 // at construction keeps the per-message hot path branch-free.
 
+import terminalOutput from '../../graphs/policies/terminal-output.yaml';
+import { debug } from '../debug/log.js';
 import type {
   AcpAuthVerifier,
 } from '../acp/transport/auth.js';
@@ -45,6 +47,8 @@ export const WS_VOICE_PATH = '/v1/voice/ws';
 export type WsLike = {
   send: (data: string | Uint8Array) => void;
   close: (code?: number, reason?: string) => void;
+  /** Bytes sent but not yet taken by the network. */
+  getBufferedAmount?: () => number;
   data?: unknown;
 };
 
@@ -57,6 +61,8 @@ export type BunServerLike = {
 export type WsHandlers = {
   open?: (ws: WsLike) => void;
   message?: (ws: WsLike, msg: string | Uint8Array) => void;
+  /** The network took some of what waited. */
+  drain?: (ws: WsLike) => void;
   close?: (ws: WsLike, code: number, reason: string) => void;
 };
 
@@ -66,6 +72,7 @@ interface AcpPerSocketState {
   audience: AcpAudience;
   localDesktop: boolean;
   controller?: ReadableStreamDefaultController<Uint8Array>;
+  outbox?: Outbox;
 }
 
 interface VoicePerSocketState {
@@ -128,6 +135,52 @@ export interface WsBridge {
   tryUpgrade(req: Request, server: BunServerLike): Response | undefined;
 }
 
+const { behind_kb: BEHIND_KB, owed_mb: OWED_MB } = terminalOutput as { behind_kb: number; owed_mb: number };
+
+/** Bun throws messages away once too much waits on a socket. Here they wait instead, in order: chat answers, approval cards and
+ *  stop notices are never dropped, and the sender never waits. A page that owes too much loses its connection, not a message. */
+class Outbox {
+  private held: Uint8Array[] = [];
+  private owed = 0;
+  private ended = false;
+  private waiting: (() => void)[] = [];
+
+  constructor(private readonly ws: WsLike) {}
+
+  send(chunk: Uint8Array): void {
+    if (this.ended) return;
+    if (this.held.length === 0 && !this.isBehind()) { this.ws.send(chunk); return; }
+    this.held.push(chunk);
+    this.owed += chunk.byteLength;
+    if (this.owed <= OWED_MB * 1024 * 1024) return;
+    debug.log('acp.ws', 'too-far-behind', { owedBytes: this.owed, messages: this.held.length }, { level: 'warn' });
+    this.end();
+    this.ws.close(1013, 'too far behind');
+  }
+
+  drain(): void {
+    let sent = 0;
+    while (sent < this.held.length && !this.isBehind()) { const chunk = this.held[sent++]!; this.owed -= chunk.byteLength; this.ws.send(chunk); }
+    this.held.splice(0, sent);
+    if (this.held.length === 0 && !this.isBehind()) this.wake();
+  }
+
+  /** Resolves when little waits: terminal output, which may be cut short, asks before it sends more. */
+  caughtUp(): Promise<void> {
+    if (this.ended || (this.held.length === 0 && !this.isBehind())) return Promise.resolve();
+    return new Promise((resolve) => { this.waiting.push(resolve); });
+  }
+
+  end(): void {
+    this.ended = true;
+    this.held = [];
+    this.wake();
+  }
+
+  private isBehind(): boolean { return (this.ws.getBufferedAmount?.() ?? 0) > BEHIND_KB * 1024; }
+  private wake(): void { for (const go of this.waiting.splice(0)) go(); }
+}
+
 const NOT_FOUND_BODY = JSON.stringify({ error: 'not_found' });
 
 function encodeVoiceFrame(kind: number, payload: Uint8Array): Uint8Array {
@@ -180,11 +233,12 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
   const trace = opts.trace ?? defaultTrace;
 
   function wireAcpForSocket(ws: WsLike, state: AcpPerSocketState): void {
+    const outbox = state.outbox = new Outbox(ws);
     const readable = new ReadableStream<Uint8Array>({
       start(controller) { state.controller = controller; },
     });
     const writable = new WritableStream<Uint8Array>({
-      write(chunk) { ws.send(chunk); },
+      write(chunk) { outbox.send(chunk); },
       close() { ws.close(1000); },
       abort() { ws.close(1011); },
     });
@@ -195,6 +249,7 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
       audience: state.audience,
       localDesktop: state.localDesktop,
       webClient: true,
+      caughtUp: () => outbox.caughtUp(),
       async close() { ws.close(1000); },
     };
     Promise.resolve(opts.acpOnConnection!(conn)).catch(() => { /* swallow */ });
@@ -481,9 +536,14 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
       if (!state.controller) return;
       state.controller.enqueue(new TextEncoder().encode(text));
     },
+    drain(ws) {
+      const state = states.get(ws);
+      if (state?.kind === 'acp') state.outbox?.drain();
+    },
     close(ws, code, reason) {
       const state = states.get(ws);
       if (!state) return;
+      if (state.kind === 'acp') state.outbox?.end();
       if (state.kind === 'dev-proxy') {
         closeDevProxyUpstream(state);
         return;

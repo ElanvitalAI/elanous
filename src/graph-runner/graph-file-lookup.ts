@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 
 export function findGraphFile(graphId: string, extraRoots: string[] = []): string | undefined {
   const roots = [...extraRoots.map((root) => resolve(root)), resolve('graphs'), resolve(import.meta.dir, '../../graphs')];
@@ -12,7 +12,7 @@ export function findGraphFile(graphId: string, extraRoots: string[] = []): strin
         const file = join(dir, name);
         if (!existsSync(join(dir, 'recipes.yaml'))) continue;
         try {
-          const parsed: unknown = parseYaml(readFileSync(file, 'utf8'));
+          const parsed: unknown = readGraphFile(file);
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as Record<string, unknown>).graph_id === graphId) return file;
         } catch { continue; }
       }

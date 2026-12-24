@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GREEN-CODE-SLICE-MISSING-IS-REFUSED-TABLE-E1, module: src/ux-sim/sim-world/supervisors/GREEN-CODE-SLICE-MISSING-IS-REFUSED-TABLE-E1.ts }

@@ -320,12 +320,19 @@ function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string,
   const leases = (w.op === 'retire' || w.op === 'rm') ? require('../secret/static-lease.js') as typeof import('../secret/static-lease.js') : undefined;
   const releaseLeases = leases?.lockStaticLeases(deps.leaseDeps);
   try {
-  // Read · plan · append under one ledger lock: two concurrent tag writes never plan from the same stale row.
+  // Fold the large prefix outside the lock; only concurrent tail rows are folded under it.
   let plan = null as HostWritePlan | null;
   let leasePending = false;
   let cleanupReady = false;
-  r.recordWorldEventsWith(path, events => {
-    const actors = wr.foldWorld(events, now).actors, current = hostRowOf(actors, w.host);
+  r.recordWorldEventsWith(path, events => ({
+    fold: wr.foldWorldInto(wr.emptyWorldFold(), events),
+    relevant: deps.proposalSafety ? events : events.filter(e => e.event === 'world-host-proposal' || e.event === 'world-host-cognition'
+      || (e.event === 'world-actor' && (e.actor.id === `host:${w.host}` || e.actor.id === `vm:${w.host}`))),
+  }), (prepared, tail) => {
+    wr.foldWorldInto(prepared.fold, tail);
+    const events = prepared.relevant.concat(tail);
+    const actors = wr.finishWorld(prepared.fold, now).actors;
+    const current = hostRowOf(actors, w.host);
     const marker = deps.proposalKey ? `${deps.proposalKey}:written` : null;
     if (marker && events.some(e => e.event === 'world-host-cognition' && e.changeKey === marker)) {
       plan = { result: 'noop', why: `${w.host} proposal was already applied`, before: current, after: current, events: [] };
@@ -543,7 +550,7 @@ export interface ReconcileReport {
   readonly at: string;
   readonly measured: string[];
   readonly unavailable: string[];
-  readonly matches?: { host: string; provider: string; id: string; state: string }[];
+  readonly matches?: { host: string; provider: string; id: string; name?: string; state: string }[];
   readonly drift: Drift[];
   readonly applied: Array<{ host: string; kind: DriftKind; result: string; why: string }>;
   readonly proposed: Array<{ host: string; kind: DriftKind }>;
@@ -616,9 +623,13 @@ export async function reconcileClouds(deps: ReconcileDeps = {}): Promise<Reconci
   const facts = deps.facts ?? (() => liveRegistryFacts(now));
   const write = deps.write ?? ((w: HostWrite) => writeHost(w, { now, schema }));
   const recent = deps.recentlyProposed ?? (deps.write ? () => false : liveRecentlyProposed(now));
+  // The clouds take a while to answer. A machine that was entered meanwhile is not in their answer and is not missing: only one that was there
+  // before they were asked can be (12-23: machines minutes old were set aside while they were being prepared).
+  const asked = new Set(facts().active.map(h => h.host));
   const c = await census();
   const f = facts();
-  const drift = detectDrift({ active: f.active, retired: f.retired, instances: c.instances, measured: c.measured, schema });
+  const drift = detectDrift({ active: f.active, retired: f.retired, instances: c.instances, measured: c.measured, schema })
+    .filter(d => d.kind !== 'registry-missing' || asked.has(d.host));
   const applied: ReconcileReport['applied'] = []; const proposed: ReconcileReport['proposed'] = []; const escalations: string[] = [];
   const pending: { d: Drift; escalation: string | null }[] = [];
   for (const d of drift) {
@@ -657,7 +668,7 @@ export async function reconcileClouds(deps: ReconcileDeps = {}): Promise<Reconci
   }
   const matches = c.instances.flatMap(i => {
     const host = registryHostFor(i, [...f.active, ...f.retired], schema);
-    return host && !schema.reconcile.ignoreNames.includes(i.name) ? [{ host, provider: i.provider, id: i.id, state: i.state }] : [];
+    return host && !schema.reconcile.ignoreNames.includes(i.name) ? [{ host, provider: i.provider, id: i.id, name: i.name, state: i.state }] : [];
   });
   return { at: now.toISOString(), matches, measured: c.measured, unavailable: c.unavailable, drift, applied, proposed, escalations, escalationFailures, power };
 }

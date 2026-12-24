@@ -10,7 +10,8 @@
  * ⛔ 걷는 자(walker)는 이 저장소 «밖»에 있다(`GRAPH_WALKER` · 기본 ~/temp/agentic-consulting/scripts/graph-walk.ts).
  *   못 찾으면 null — 「못 돌렸다」다. 시험은 걷는 자를 «주입»한다.
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { readGraphFile } from '../graph-v2/graph-document.js';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { reviewVideo } from './recipes/av-critic.js';
 import { BROLL } from './recipes/broll.js';
@@ -46,8 +47,7 @@ export async function loadWalker(path: string = process.env.GRAPH_WALKER ?? DEFA
 /** `graph_id` → 선언 파일. ⛔ 파일 이름이 아니라 «선언 안의» graph_id 로 찾는다(vlog 는 이름에 `.declaration` 이 붙는다). */
 export function findTemplate(graphId: string, dir: string): string | null {
   for (const f of readdirSync(dir).filter((n) => n.endsWith('.yaml')).sort()) {
-    const m = /^graph_id:\s*["']?([\w-]+)/m.exec(readFileSync(join(dir, f), 'utf8'));
-    if (m?.[1] === graphId) return join(dir, f);
+    try { if ((readGraphFile(join(dir, f)) as { graph_id?: unknown } | null)?.graph_id === graphId) return join(dir, f); } catch { /* another file that is broken does not hide this one */ }
   }
   return null;
 }

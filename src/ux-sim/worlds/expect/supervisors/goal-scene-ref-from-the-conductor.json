@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SCENE-REF-FROM-THE-CONDUCTOR": {
+      "expect": "green",
+      "reason": "The conductor writes goal and landing evidence from the cell contract.",
+      "greenSince": "0.4.25"
+    }
+  }
+}

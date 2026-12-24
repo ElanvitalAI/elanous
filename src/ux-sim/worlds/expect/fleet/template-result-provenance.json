@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/TEMPLATE-RESULT-PROVENANCE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TEMPLATE-RESULT-LEDGER partial",
+      "reason": "The real composition command records template identity and version."
+    }
+  }
+}

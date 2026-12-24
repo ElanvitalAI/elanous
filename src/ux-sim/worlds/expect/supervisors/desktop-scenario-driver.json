@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESKTOP-SCENARIO-DRIVER": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Fake Windows device receives flow requests; transport loss yields missing rather than failure. Real PC evidence remains outstanding."
+    }
+  }
+}

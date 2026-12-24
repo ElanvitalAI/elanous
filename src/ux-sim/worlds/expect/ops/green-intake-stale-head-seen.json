@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-INTAKE-STALE-HEAD-SEEN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Partial evidence: repeated stale receipt without an identity port."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HELD-WAITS-FOR-ITS-CHECK": {
+      "expect": "green",
+      "reason": "The check a machine asked for a held PR keeps its place and does not run until the hold ends or somebody asks",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

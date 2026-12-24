@@ -15,7 +15,7 @@ loop:
   description: "30분마다 LLM 0: 자원 주체(op-phase.yaml resource.actors)의 capacity 행 이동평균 ⊕ 예산 상한(사람 YAML) → resource-plan 한 행 · 수호자가 다음 pulse 에 서명(예산 거부권) · COS 는 서명된 계획만 자원 손잡이 상한으로 쓴다"
   owner: OP
   trigger:
-    cron: '*/30 * * * *'
+    cron: '2-59/30 * * * *'
   goal:
     kind: file-mtime
     path: '{stateRoot}/op-phase/ledger.jsonl'

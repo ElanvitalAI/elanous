@@ -27,12 +27,18 @@ remote_seat_timeout_ms: 150000
 # 480 s): on that child a tab in a turn is marked waiting at once (the next wave verifies it); idle in-place restarts get this window.
 remote_local_verify_ms: 120000
 
+# WATCHED-TAB-WAITS: a tab that a person has open and used within this time keeps its build for now; the next wave asks again.
+watched_tab_quiet_ms: 600000
+
 build_lag:
   # Raise a GUARDIAN incident when a remote eln tab lags behind the host's installed build
   # by strictly more than this many minutes (60 min boundary: 60 = ok, 61 = incident).
   incident_threshold_min: 60
 
 # WIN-UPDATE-FILE-LOCK — Windows self-update daemon stop verification budget before file replacement.
+# While an update, an install or a service re-registration has the background service down on purpose, the desktop app does not
+# start it. A note older than this (or of a dead process) holds nothing.
+service_hold_max_ms: 1800000
 win_update_file_lock:
   # Total time budget (ms) to wait for the running Windows daemon to stop before aborting the update.
   stop_verify_timeout_ms: 15000

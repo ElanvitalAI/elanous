@@ -26,20 +26,19 @@ test('HQ without capacity plans a remote fleet host and explains why', () => {
   expect(planAskFleet({ requested: 'local', host, hqHost: 'hq-test', hqIdentity: 'hq', byHost, policy })).toMatchObject({ substrate: 'fleet', host: 'worker-b', why: expect.stringContaining('cpu') });
 });
 
-test('the plan picks only a conductor-routable non-preemptible host — a spot with more idle never wins', () => {
+test('the plan names only a host the conductor places on', () => {
   const census = { 'hq-test': { idle: 0, working: 4 }, 'spot-1': { idle: 9, working: 0 }, 'worker-b': { idle: 1, working: 2 } };
   expect(planAskFleet({ requested: 'local', host, hqHost: 'hq-test', hqIdentity: 'hq', byHost: census, policy, routable: new Set(['worker-b']) }))
     .toMatchObject({ substrate: 'fleet', host: 'worker-b' });
-  // a census host the conductor does not place on (unknown to its purpose list) is never planned either
-  expect(planAskFleet({ requested: 'fleet', host, hqHost: 'hq-test', byHost: { 'worker-z': { idle: 5, working: 0 } }, policy, routable: new Set(['worker-b']) }))
-    .toMatchObject({ substrate: 'fleet', host: null });
-  expect(planAskFleet({ requested: 'fleet', host, hqHost: 'hq-test', byHost: { 'spot-1': census['spot-1'] }, policy, routable: new Set(['worker-b']) }))
-    .toMatchObject({ substrate: 'fleet', host: null, why: expect.stringContaining('no conductor-routable non-preemptible host') });
+  // the census names nobody the conductor places on: the goal still stands in the line, for one it does place on
+  for (const named of ['worker-z', 'spot-1']) expect(planAskFleet({ requested: 'fleet', host, hqHost: 'hq-test', byHost: { [named]: { idle: 5, working: 0 } }, policy, routable: new Set(['hq-test', 'worker-b']) }))
+    .toMatchObject({ substrate: 'fleet', host: 'worker-b', why: expect.stringContaining('names nobody') });
+  expect(planAskFleet({ requested: 'fleet', host, hqHost: 'hq-test', byHost: {}, policy, routable: new Set(['hq-test']) })).toMatchObject({ host: null, why: expect.stringContaining('no conductor-routable host') });
 });
 
 test('an empty conductor host list refuses — it is not read as «no filter»', () => {
   expect(planAskFleet({ requested: 'fleet', host, hqHost: 'hq-test', byHost: { 'worker-b': { idle: 3, working: 0 } }, policy, routable: new Set() }))
-    .toMatchObject({ substrate: 'fleet', host: null, why: expect.stringContaining('no conductor-routable non-preemptible host') });
+    .toMatchObject({ substrate: 'fleet', host: null, why: expect.stringContaining('no conductor-routable host') });
 });
 
 test('a plan with no host writes one fleet-refused row with reason and next action', () => {
@@ -160,31 +159,24 @@ test('conductor places one ask batch and harvests its envelope into the originat
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('remote launch refusal records reason and next action without local fallback', async () => {
+test('a server that refuses the launch sends an asked goal to the next one · three refusals end it with the reason', async () => {
   const root = mkdtempSync('/tmp/ask-fleet-refuse-');
   const dir = join(root, 'loop-agents', 'fleet-conductor');
   try {
     const fleet = conductorOverflowFleet({ dir, staleMin: 30, policy: {} as never, world: 'ops', version: 'ask' });
     await submitAskFleet({ fleet, runId: 'run-refused', goal: 'goal', host: 'worker-b', why: 'HQ cpu 0', append: () => {} });
     const hosts: string[] = [];
-    const ports = { hosts: () => ['worker-b', 'hq-test'], accountPin: () => ({ account: null, why: 'test' }),
-      launch: (host: string) => { hosts.push(host); return { ok: false, detail: 'connection refused' }; } } as unknown as ConductorPorts;
-    expect(nodePlace({ dir, runId: 'test', now: new Date(), policy: loadFleetConductorPolicy(), ports }).outcome).toBe('refused');
-    expect(hosts).toEqual(['worker-b']);
-    expect(loadRunLedger('run-refused', runLedgerDir(root))).toMatchObject([{ event: 'fleet-refused', data: { host: 'worker-b', reason: 'connection refused', next: 'check fleet host and retry' } }]);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test('an ask candidate absent from conductor placement is refused in its run ledger', async () => {
-  const root = mkdtempSync('/tmp/ask-fleet-unroutable-');
-  const dir = join(root, 'loop-agents', 'fleet-conductor');
-  try {
-    const fleet = conductorOverflowFleet({ dir, staleMin: 30, policy: {} as never, world: 'ops', version: 'ask' });
-    await submitAskFleet({ fleet, runId: 'run-unroutable', goal: 'goal', host: 'worker-b', why: 'HQ cpu 0', append: () => {} });
-    const ports = { hosts: () => ['worker-a'], preemptible: () => false } as unknown as ConductorPorts;
-    const result = nodePlace({ dir, runId: 'test', now: new Date(), policy: loadFleetConductorPolicy(), ports });
-    expect(result.outcome).toBe('refused');
-    expect(loadRunLedger('run-unroutable', runLedgerDir(root))).toMatchObject([{ event: 'fleet-refused', data: { host: 'worker-b', reason: expect.stringContaining('not available for fleet placement'), next: expect.any(String) } }]);
+    const tick = (names: string[]) => {
+      const ports = { hosts: () => names, accountPin: () => ({ account: null, why: 'test' }),
+        launch: (host: string) => { hosts.push(host); return { ok: false, detail: 'connection refused' }; } } as unknown as ConductorPorts;
+      nodePlace({ dir, runId: 'test', now: new Date(), policy: loadFleetConductorPolicy(), ports });
+      return (Object.values(JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).goals)[0] as GoalRow).status;
+    };
+    expect([tick(['worker-b']), tick(['worker-c'])]).toEqual(['verified', 'verified']);
+    expect(loadRunLedger('run-refused', runLedgerDir(root))).toBeNull();
+    expect(tick(['worker-d'])).toBe('failed');
+    expect(hosts).toEqual(['worker-b', 'worker-c', 'worker-d']);
+    expect(loadRunLedger('run-refused', runLedgerDir(root))).toMatchObject([{ event: 'fleet-refused', data: { host: 'worker-d', reason: 'connection refused', next: 'check the base commit and ask again' } }]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -160,7 +160,9 @@ export async function disableKey(store: GrantStore, client: LlmKeysClient, row: 
  *  keys (a retried redeem) has them switched off first — one seat never holds two live keys. */
 export async function issueSeatKey(store: GrantStore, client: LlmKeysClient, spec: LlmKeyProviderSpec, grant: GrantRow, seat: SeatRow, opts: { namePrefix?: string; early?: boolean; now?: () => number } = {}): Promise<IssueResult> {
   const now = opts.now ?? Date.now;
-  for (const old of store.keys(grant.id, { seatId: seat.id, live: true })) {
+  // CLASS-CODE-MANY-PCS: PCs share a key only while the relay holds it. A key a person already has in hand is never switched off for another PC.
+  const mine = (live = false) => spec.delivery === 'relay' ? store.seatKeys(grant.id, seat.id, live) : store.keys(grant.id, { seatId: seat.id, live });
+  for (const old of mine(true)) {
     if (await disableKey(store, client, old, now())) continue;
     // a lost mint still unseen is tracked (counted · adopted and switched off when it appears) — it does not hold the seat
     if (!old.provider_hash && now() - Date.parse(old.created_at) >= spec.pendingMintGraceMs) continue;
@@ -170,7 +172,7 @@ export async function issueSeatKey(store: GrantStore, client: LlmKeysClient, spe
   // A switched-off key whose final usage could not be read counts as fully spent (the budget is never over-promised).
   // every earlier key of the seat counts: switched off = its final use (unknown → its whole limit) · a mint still unseen (past
   // its grace it no longer blocks the seat) = its whole limit, since it may still work (train review ③)
-  const spent = store.keys(grant.id, { seatId: seat.id }).reduce((sum, k) => sum + (k.disabled_at ? (k.final_usage_micros ?? k.limit_micros) : k.limit_micros), 0);
+  const spent = mine().reduce((sum, k) => sum + (k.disabled_at ? (k.final_usage_micros ?? k.limit_micros) : k.limit_micros), 0);
   const limitMicros = Math.min(grant.per_seat_micros, spec.maxPerSeatMicros) - spent;
   if (limitMicros <= 0) return { ok: false, refusal: 'seat-cap-reached', detail: 'this seat has used its whole share' };
   const r = store.reserveKey(grant.id, seat.id, limitMicros, grant.expires_at, opts.namePrefix ?? grant.key_prefix ?? spec.keyNamePrefix, spec.maxKeysPerGrant, { early: opts.early, pendingGraceMs: spec.pendingMintGraceMs });

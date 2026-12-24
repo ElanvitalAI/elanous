@@ -25,13 +25,24 @@ import { listPty, registerPtyControlTarget, startPtyControlPoller, type PtyContr
 import { upsertPtyManifest, markPtyManifestClosed, touchLivePtyManifest } from '../pty-shell/pty-manifest.js';
 import { tapPtyOutput } from '../pty-shell/pty-recording.js';
 import { batchOutput } from './output-batch.js';
+import { KeptOutput, screenOrNothing } from './output-backlog.js';
+import { randomUUID } from 'node:crypto';
+import outputPolicy from '../../graphs/policies/terminal-output.yaml';
+
+const MISSED = (outputPolicy as { missed_kb: number }).missed_kb * 1024;
 
 export interface PreviewTapServerHandle {
-  terminalOutput(sessionId: string, terminalId: string, data: string): Promise<boolean>;
+  /** `at` = the shell's count of printed characters after `data`. */
+  terminalOutput(sessionId: string, terminalId: string, data: string, at?: number): Promise<boolean>;
+  terminalExit?(sessionId: string, terminalId: string, code: number): Promise<boolean>;
 }
 
 interface SessionTap {
   unsubscribe: () => void;
+  /** Sends what the batch still holds. */
+  flush: () => void;
+  /** Tells this session's pages that the shell ended. */
+  end: (code: number) => void;
 }
 
 interface Entry {
@@ -46,6 +57,16 @@ interface Entry {
   /** P4(2026-07-12) — 마지막 PTY 출력 시각(ms). output tap 에서 갱신 —
    *  터미널 탭 "최근 활동" 표면용. 등록 시각으로 초기화. */
   lastOutputAt: number;
+  /** What this shell printed while it was registered: its name, how much, and the newest part of it. */
+  printed: Printed;
+}
+
+interface Printed { shell: string; at: number; kept: KeptOutput; off: () => void }
+
+function countOutput(pt: PreviewTerminal): Printed {
+  const printed: Printed = { shell: randomUUID(), at: 0, kept: new KeptOutput(MISSED), off: () => {} };
+  printed.off = pt.addRawOutputTap((chunk) => { printed.at += chunk.length; printed.kept.push(chunk); });
+  return printed;
 }
 
 const entries = new Map<PreviewTerminal, Entry>();
@@ -129,6 +150,8 @@ export function registerPreviewTerminalForWebTap(
     previous.unsubscribe();
     entry.sessions.delete(sessionId);
   }
+  // Before the session's own tap: the count is right when that tap sends.
+  const printed = entry?.printed ?? countOutput(pt);
   const batch = batchOutput((data) => {
     if (debug.enabled) {
       debug.log('webterm.tap', 'chunk', {
@@ -136,7 +159,7 @@ export function registerPreviewTerminalForWebTap(
         bytes: data.length,
       });
     }
-    void handle.terminalOutput(sessionId, terminalId, data);
+    void handle.terminalOutput(sessionId, terminalId, data, printed.at);
   });
   const offTap = pt.addRawOutputTap((chunk) => {
     const e = entries.get(pt);
@@ -173,12 +196,14 @@ export function registerPreviewTerminalForWebTap(
       paneResolved,
       firstRegisteredAt: registeredAt,
       lastOutputAt: registeredAt,
+      printed,
     };
     entries.set(pt, entry);
   } else {
     entry.paneResolved ||= paneResolved;
   }
-  const tap = { unsubscribe: off };
+  const end = (code: number): void => { void handle.terminalExit?.(sessionId, terminalId, code).catch(() => { /* the page is gone */ }); };
+  const tap = { unsubscribe: off, flush: batch.flush, end };
   entry.sessions.set(sessionId, tap);
   if (debug.enabled) {
     debug.log('webterm.tap', 'register', { sessionId, terminalId, paneResolved });
@@ -196,6 +221,7 @@ function detachPreviewTerminalSession(pt: PreviewTerminal, sessionId: string): v
   e.sessions.get(sessionId)!.unsubscribe();
   e.sessions.delete(sessionId);
   if (e.sessions.size === 0) {
+    e.printed.off();
     if (!pt.isAlive) releaseRecordTarget(pt);
     if (e.paneResolved) {
       try { getDefaultPaneFactory().invalidate(webTerminalPaneRef(e.terminalId)); }
@@ -214,6 +240,7 @@ export function unregisterPreviewTerminalForWebTap(pt: PreviewTerminal): void {
   const e = entries.get(pt);
   if (!e) { releaseRecordTarget(pt); return; }
   for (const tap of e.sessions.values()) tap.unsubscribe();
+  e.printed.off();
   releaseRecordTarget(pt);
   if (e.paneResolved) {
     try { getDefaultPaneFactory().invalidate(webTerminalPaneRef(e.terminalId)); }
@@ -223,6 +250,46 @@ export function unregisterPreviewTerminalForWebTap(pt: PreviewTerminal): void {
   if (debug.enabled) debug.log('webterm.tap', 'unregister', {
     terminalId: e.terminalId, paneInvalidated: e.paneResolved,
   });
+}
+
+/** The shell ended by itself: its pages get its last output, then hear of the end. A code nobody knows is -1. */
+export function endPreviewTerminalForWebTap(pt: PreviewTerminal, code: number | null): void {
+  const taps = [...entries.get(pt)?.sessions.values() ?? []];
+  unregisterPreviewTerminalForWebTap(pt);
+  for (const tap of taps) tap.end(code ?? -1);
+}
+
+/** The screen as it is now, with everything the shell has printed until this call handed to the viewers first. */
+export function paintPreviewTerminalNow(sessionId: string, terminalId: string): Promise<string> {
+  const pt = lookupPreviewTerminal(sessionId, terminalId);
+  if (!pt) return Promise.resolve('');
+  for (const tap of entries.get(pt)?.sessions.values() ?? []) tap.flush();
+  return pt.paintNow();
+}
+
+/** A shell that has just started: the page reads it from its first character. */
+export function shellOfPreviewTerminal(pt: PreviewTerminal): { shell?: string; at?: number } {
+  const shell = entries.get(pt)?.printed.shell;
+  return shell ? { shell, at: 0 } : {};
+}
+
+/**
+ * Where a page that attaches goes on. `readUpTo` is what it has of this shell: it gets the output after that. Without it, or
+ * when that shell is gone, it gets the present screen. Output from now on follows by itself, counted from `at`.
+ */
+export async function attachPreviewTerminal(
+  pt: PreviewTerminal,
+  readUpTo: { shell: string; at: number } | null,
+): Promise<{ shell?: string; at?: number; missed?: string; snapshot?: string }> {
+  const printed = entries.get(pt)?.printed;
+  if (!printed) return { snapshot: await screenOrNothing(pt.renderNow()) };
+  const { shell, at, kept } = printed;
+  if (readUpTo?.shell !== shell || readUpTo.at > at) return { shell, at, snapshot: await screenOrNothing(pt.renderNow()) };
+  const text = kept.text();
+  const from = at - text.length;
+  if (readUpTo.at >= from) return { shell, at, missed: text.slice(readUpTo.at - from) };
+  const before = kept.before();
+  return { shell, at, missed: `${before}${text}${await screenOrNothing(pt.paintNow())}` };
 }
 
 /** Test/diagnostic — number of currently registered PreviewTerminals. */
@@ -309,7 +376,7 @@ export function listPreviewTerminals(sessionId: string): PreviewTerminalListEntr
 /** Test-only — wipe all entries. Production callers should use
  *  `unregisterPreviewTerminalForWebTap` per terminal. */
 export function __resetPreviewTapRegistry(): void {
-  for (const e of entries.values()) for (const tap of e.sessions.values()) tap.unsubscribe();
+  for (const e of entries.values()) { e.printed.off(); for (const tap of e.sessions.values()) tap.unsubscribe(); }
   for (const pt of recordTargets.keys()) releaseRecordTarget(pt);
   entries.clear();
 }

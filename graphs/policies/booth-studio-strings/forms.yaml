@@ -1,0 +1,27 @@
+locales:
+  en:
+    forms.title: Booth form
+    forms.row: Row
+    forms.corner: Corner
+    forms.end: End
+    forms.island: Island
+    forms.floor: Floor graphic
+    forms.central-front: Central wall front
+    forms.central-back: Central wall back
+    forms.sign: Hanging sign
+    forms.changed: Booth form changed.
+    forms.removed: 'This form has no such side: {panels}. Its picture comes back with the form that has it.'
+    forms.invalid: That booth form is not available.
+  ko:
+    forms.title: 부스 형태
+    forms.row: 일자형
+    forms.corner: 코너형
+    forms.end: 반독립형
+    forms.island: 독립형
+    forms.floor: 바닥 그래픽
+    forms.central-front: 중앙 벽 앞면
+    forms.central-back: 중앙 벽 뒷면
+    forms.sign: 상부 간판
+    forms.changed: 부스 형태를 바꿨습니다.
+    forms.removed: '이 형태에는 없는 면: {panels}. 그 면이 있는 형태로 돌아가면 사진도 돌아옵니다.'
+    forms.invalid: 사용할 수 없는 부스 형태입니다.

@@ -6,6 +6,7 @@
 // test-universe classification, and the hostname selected for Bun.listen.
 
 import { codeRevision } from '../../version/code-revision.js';
+import { browserApprovalPublicKey } from '../../browser-shared/browser-approval-proof.js';
 import { resolveCurrentInstance } from '../../instance/current.js';
 import type { NexusState } from '../state/state.js';
 import type { TabRegistry } from '../state/tab-registry.js';
@@ -134,6 +135,7 @@ export function handleHealth(
   }
   return jsonResponse({
     ok: true,
+    browserApprovalPublicKey: browserApprovalPublicKey(),
     nexusVersion: state.nexusVersion,
     phase: state.phase,
     startedAt: state.startedAt,

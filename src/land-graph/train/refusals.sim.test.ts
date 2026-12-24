@@ -57,6 +57,10 @@ describe('codes — structured fields only', () => {
     expect(codeOf({ event: 'train.intake-skip', why: 'state MERGED' }, T)).toBeNull();
     expect(codeOf({ event: 'train.intake-skip', why: 'state CLOSED' }, T)).toBeNull();
     expect(codeOf({ event: 'train.intake-skip', why: 'draft' }, T)).toEqual({ code: 'draft', host: null });
+    // FAIL-STRUCT-B27946AC1F99AD8AB003-3213: an explicit hold is an administrative stop, not a fixable refusal.
+    expect(codeOf({ event: 'decision', action: 'hold', cls: 'held', why: 'held (land-hold by OP) — explicit hold, never auto-readied or landed; remove the mark to release' }, T)).toBeNull();
+    // real refusals still count — the skip must not weaken the refusal ratchet
+    expect(codeOf({ event: 'decision', action: 'wait', cls: 'review-fail' }, T)).toEqual({ code: 'review-fail', host: null });
   });
   test('state MERGED and state CLOSED in train.intake-skip are not unclassified refusals', () => {
     const skipped = Array.from({ length: 24 }, (_, i) => ({

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/GREEN-RELAY-RUN-P95-MUST-AGREE": {
+      "expect": "green",
+      "reason": "The shipped relay evaluator and scene reject a divergent by-kind run p95 and accept agreement.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

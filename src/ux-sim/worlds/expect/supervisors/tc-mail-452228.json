@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-452228": {
+      "expect": "green",
+      "greenSince": "0.4.27 TC-MAIL-452228",
+      "reason": "The synthetic COS incident handoff preserves diagnostic and OP decision boundaries."
+    }
+  }
+}

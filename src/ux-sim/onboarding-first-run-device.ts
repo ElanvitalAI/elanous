@@ -192,6 +192,7 @@ export async function driveFirstRunMenu(
       cwd: repoRoot,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
+      detached: true,
       // `script` only allocates a TTY when it is *not* started on one, so it is
       // deliberately spawned on pipes and the answers are written into its stdin.
     });
@@ -200,6 +201,7 @@ export async function driveFirstRunMenu(
     let stderr = '';
     let seen = 0;
     let keyPasteAnswered = false;
+    let choseSetup = false;
     const answersSent: string[] = [];
     let closed = false;
     let timedOut = false;
@@ -213,6 +215,10 @@ export async function driveFirstRunMenu(
 
     child.stdout.on('data', (chunk: Buffer) => {
       stdout += chunk.toString('utf8');
+      if (!choseSetup && /선택 \[[12]\]:/.test(stdout)) {
+        choseSetup = true;
+        child.stdin.write('1');
+      }
       const count = countFirstRunMenuRenders(stdout);
       while (seen < count) {
         seen += 1;
@@ -232,9 +238,11 @@ export async function driveFirstRunMenu(
     });
 
     const status = await new Promise<number | null>((done) => {
+      // a run that never exits is ended with its whole process group, so the test reports it instead of hanging
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill('SIGKILL');
+        try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); }
+        catch { child.kill('SIGKILL'); }
       }, timeoutMs);
       child.on('close', (code) => {
         closed = true;

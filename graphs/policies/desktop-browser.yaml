@@ -39,7 +39,7 @@ agent:
   # The loopback bridge between the daemon's desktop_browser_* tools and this app.
   # Discovery file base; each instance adds its PID and a random suffix (0600 · removed on quit).
   bridge_file: browser-bridge.json
-  # One tool call never waits longer than this for the page (navigation load, element lookup).
+  # Short actions use this bound for navigation load/element lookup; page_wait has its own end time.
   action_timeout_ms: 15000
   # click/type wait this long for the selector to appear (a typo should fail fast, a late SPA render should still land).
   element_wait_ms: 5000
@@ -134,6 +134,13 @@ handoff:
   screen_probe_ms: 3000
   door_poll_ms: 1500
   door_wait_ms: 300000
+  # An address with checkout or payment in it stops for the person, unless the page was measured and has none of these signs.
+  payment_field_selectors: ['input[autocomplete^="cc-"]', 'input[name*="cardnumber" i]', 'input[name*="card_number" i]', 'input[id*="cardnumber" i]', 'input[id*="card-number" i]']
+  payment_markers: ['place order', 'pay now', 'complete purchase', 'order summary', 'order total', 'payment method', 'card number', 'credit card', '결제', '주문하기', '주문 금액', '카드 번호', '카드번호', '무통장']
+  payment_frame_url_parts: [js.stripe.com, checkout.stripe.com, paypal.com, tosspayments.com, inicis.com, kcp.co.kr, nicepay.co.kr, braintreegateway.com, adyen.com, pay.google.com, squareup.com]
+  payment_min_text_chars: 80
+  # The button about to be pressed, or the address its form sends to, says one of these → the person presses it. One press with a saved card spends money.
+  payment_press_words: [결제, 구매, 주문, 송금, 이체, 충전, 후원, 구독 시작, pay, payment, buy, purchase, place order, checkout, transfer, donate, subscribe, top up]
   # A frame or page whose URL contains one of these is a CAPTCHA → the agent stops and hands the tab to the person.
   captcha_url_parts: [google.com/recaptcha, recaptcha.net, hcaptcha.com, challenges.cloudflare.com, arkoselabs.com, funcaptcha.com]
   # A frame or page whose URL contains one of these is a sign-in provider → hand off (no password field needed to see it).
@@ -160,10 +167,15 @@ credentials:
   http_hosts: [localhost, 127.0.0.1]
   # «Always allow for <host>» answers live in ~/.elanous/desktop/<this> (0600). Delete a line to be asked again.
   consent_file: browser-site-consent.json
+  # A manually submitted sign-in is held only briefly while its success is checked.
+  save_offer_pending_ms: 60000
   # The consent question closes itself (= not allowed this time) after this long, inside the bridge's request timeout.
   consent_wait_ms: 15000
-  # The app reads the vault through `elanous secret site <host>` (a pipe; the agent never sees it) — give up after this long.
-  cli_timeout_ms: 8000
+  # The app reads the vault through one `elanous secret site-serve` that stays up (a pipe; the agent never sees it).
+  # Give up after this long. Only its start is slow: 5.8 to 11.9 s measured on a Windows PC on 12-24; at 8 s a save was lost there.
+  cli_timeout_ms: 30000
+  # It stops after this long without a question.
+  cli_idle_ms: 300000
 # DESKTOP-BROWSER-GOOGLE-SESSION (0.4.5 · 대표 12-03 22:2x «Google signed in → YouTube shows signed out, then signs in ~5 s later»).
 # Google sets a site's own sign-in cookies (SID, __Secure-1PSID, …) only on a top-level hop through that site
 # (accounts.youtube.com/accounts/SetSID). When the sign-in skipped that hop, the site's page renders signed out and its hidden
@@ -336,6 +348,7 @@ chrome:
   # Highlight renderer processes exceeding these task-manager thresholds (memory in MiB; CPU percentage of one core).
   task_memory_limit_mib: 1024
   task_cpu_limit_percent: 80
+  suggest_debounce_ms: 80 # Coalesce local toolbar IPC while the person types; no daemon or model request.
   suggest_max: 8
   suggest_row_px: 30
   # ELANOUS-BROWSER-TABS — store the last addresses of pinned tabs.
@@ -372,3 +385,14 @@ session_keepalive:
     kbstar.com, shinhan.com, kebhana.com, hanafn.com, nonghyup.com, ibk.co.kr, kdb.co.kr, toss.im, kiwoom.com, miraeasset.com, samsungpop.com, upbit.com, bithumb.com,
     inicis.com, danal.co.kr, kcp.co.kr]
   never_path_parts: [/checkout, /payment, /billing, /banking]
+
+# Long browser work uses short start/status/finish requests, never a minutes-long HTTP request.
+page_wait:
+  max_ms: 900000
+  default_ms: 60000
+  poll_ms: 1000
+  stable_ms: 3000
+  lease_ms: 15000
+  max_active: 8
+  credit_history_max: 500
+  credit_press_words: [credits, credit, tokens, token, points, point, 크레딧, 포인트]

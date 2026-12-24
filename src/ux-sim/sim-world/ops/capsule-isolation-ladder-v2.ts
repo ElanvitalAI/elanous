@@ -103,7 +103,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (l0Catalog.tools?.length !== 0) {
         return simWorldFailure('L0 catalog must have no tools', JSON.stringify(l0Catalog.tools));
       }
-      if (JSON.stringify(l0Refusal) !== JSON.stringify({ code: 'workspace-tool-refused', level: 'L0', tool: 'Read' })) {
+      // c7fc17708c (SUBAGENT-VERB-WATCH-L0): L0 refusals are one-line over-reach messages, not objects.
+      if (l0Refusal !== 'workspace-tool-refused: L0 disallows Read (over-reach)') {
         return simWorldFailure('L0 tool refusal mismatch', JSON.stringify(l0Refusal));
       }
       if (l1ReadOk !== 'hello-snapshot') {
@@ -131,26 +132,30 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       }
 
       // 4. Real fleet batch (`kind: 'subagent'`) provisions through the ladder:
-      //    workspace travels in ElanWorkdirContract, L0/L1 create 0 worktrees, L2b creates worktrees, L3 is refused.
+      //    workspace travels in ElanWorkdirContract; only L2b gets a body worktree; L3 is refused.
       const prevStateRoot = getTestStateRoot();
       setTestStateRoot(stateRoot);
       const savedFakeLlm = process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE;
       process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE = 'Analysis complete.';
 
-      const worktreeAdds: string[] = [];
+      const worktreeAdds: string[][] = [];
       const git: ChildHarnessHost['git'] = (cwd, args) => {
-        if (args[0] === 'worktree' && args[1] === 'add') worktreeAdds.push(args.join(' '));
-        return execFileSync('git', ['-C', cwd, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid',
+        const result = execFileSync('git', ['-C', cwd, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid',
           '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+        if (args[0] === 'worktree' && args[1] === 'add') worktreeAdds.push([...args]);
+        return result;
       };
       git(repo, ['init', '-q', '-b', 'main']);
       writeFileSync(join(repo, 'README.md'), 'base\n');
       git(repo, ['add', '.']);
       git(repo, ['commit', '-qm', 'base']);
+      // f78ad0a07b requires an immutable capsule base; pin this synthetic repository's actual commit.
+      const baseSha = git(repo, ['rev-parse', 'HEAD']).trim();
 
       const store = new WorkerRegistryStore(':memory:');
       const registry = new AgentRegistry();
       const bodyWorkspaces: CapsuleWorkspace[] = [];
+      let l2bCwd = '';
       const recordedRows: CapsuleWorkspace[] = [];
       const host: ChildHarnessHost = {
         git,
@@ -165,6 +170,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           registry,
           body => {
             if (body.workdir.workspace) bodyWorkspaces.push(body.workdir.workspace);
+            if (body.workdir.workspace?.level === 'L2b') l2bCwd = body.cwd;
             return {
               definition: { name: 'ladder-v2', tools: [], systemPrompt: 'Analyze.', omitInheritedContext: true },
               provider: testFakeLlmProvider,
@@ -172,7 +178,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             };
           },
           host,
-          { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null },
+          // 7bde638fe1 adds a CoW snapshot and fallback; force the unsupported-CoW branch on every host.
+          { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null,
+            cloneWorkspace: () => { throw new Error('simulated unsupported CoW'); } },
           {
             read: () => undefined,
             acquireSnapshot: async () => ({ root: snapshot, release: () => {} }),
@@ -199,7 +207,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             { id: 'g-l3-unk', goal: 'Unknown tag', isolationTags: ['verb:unknown-op'] },
           ],
           kind: 'subagent',
-          params: { repo, workdir },
+          params: { repo, workdir: { ...workdir, base: { ref: baseSha, sha: baseSha } } },
           owner: 'sim',
           fleet,
           host: { hostname: 'synthetic', totalRamMb: 16384, freeRamMb: 16384, cpus: 8 },
@@ -218,10 +226,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ctx.recorder.event('simkit.metric', { tasks: 6, completed: 6, hints: 0, calls: 6 });
 
         if (JSON.stringify(seenLevels) !== JSON.stringify(['L0', 'L1', 'L2a', 'L2b'])) {
-          return simWorldFailure('Unexpected body workspace levels', JSON.stringify({ seenLevels, states }));
+          return simWorldFailure('Unexpected body workspace levels', JSON.stringify({ seenLevels, envelopes: batchResult.envelopes }));
         }
-        if (worktreeAdds.length !== 1) {
-          return simWorldFailure('Expected exactly 1 worktree (only L2b)', JSON.stringify({ worktreeAdds }));
+        // 7bde638fe1: the fallback creates a shared snapshot, registers L2b without checkout,
+        // removes that registration after clone failure, then creates L2b's regular worktree.
+        const [snapshotAdd, cowAdd, fallbackAdd] = worktreeAdds;
+        if (worktreeAdds.length !== 3 || !snapshotAdd?.at(-2)?.startsWith(join(repo, '.worktrees/capsule/snapshot-'))
+          || snapshotAdd.at(-1) !== baseSha || !l2bCwd || cowAdd?.at(-2) !== l2bCwd
+          || !cowAdd.includes('--no-checkout') || cowAdd.at(-1) !== baseSha
+          || fallbackAdd?.at(-2) !== l2bCwd || fallbackAdd.includes('--no-checkout') || fallbackAdd.at(-1) !== baseSha) {
+          return simWorldFailure('Expected CoW snapshot and L2b fallback worktree only', JSON.stringify({ worktreeAdds, l2bCwd }));
         }
         if (states[4] !== 'refused' || states[5] !== 'refused') {
           return simWorldFailure('L3 items must be refused by subagent batch', JSON.stringify({ states }));

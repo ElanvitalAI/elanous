@@ -1,7 +1,4 @@
-// HOST-CHECK-FAILS-ALONE · test universe: the shipped readiness sweep and policy over synthetic hosts.
-// S: one sweep checks every server. C: an error while one server was judged ended the sweep, so no verdict after it was written; the old
-//    ones aged out and healthy servers took no work. Q: does an error stay with its own server, without calling that server unreachable?
-import assert from 'node:assert/strict';
+// HOST-CHECK-FAILS-ALONE: the shipped readiness sweep over synthetic outside-server facts.
 import { loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
 import { sweepReadiness, type SweepDeps } from '../../../kit/host-readiness/live.js';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
@@ -12,24 +9,56 @@ const fact = (host: string): HostFact => ({ host, roles: ['gate'], paid: false, 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-HOST-CHECK-FAILS-ALONE-PROOF', title: 'An error while one server is checked does not take the verdicts of the others',
   async run(ctx) {
+    const errors: string[] = [];
+    const equal = (part: string, what: string, expected: unknown, observed: unknown) => {
+      if (JSON.stringify(expected) !== JSON.stringify(observed)) errors.push(`${part} ${what}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+    };
     try {
-      const now = new Date(), epoch = Math.floor(+now / 1000), written: string[] = [];
-      const good = ['os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v26.0.0', 'git=git version 2.43.0', 'tailnet=ok', 'repo=/work', 'modules=/work', 'native=ok',
+      const now = new Date(), epoch = Math.floor(+now / 1000);
+      const good = ['os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v26.0.0', 'git=git version 2.43.0', 'tailnet=ok', 'repo=/work', 'modules=/work', 'native=ok', 'pty_spawn=ok',
         'disk_free_kb=209715200', 'mem_total_kb=33554432', 'epoch=' + epoch, 'head_epoch=' + epoch].join('\n');
+      const hosts = ['a', 'b', 'c', 'd'].map(fact);
+      const callChecks: string[][] = [];
       const sweep = async (broken: readonly string[]) => {
-        written.length = 0;
-        const deps: SweepDeps = { policy: loadReadinessPolicy(), done: null, hosts: ['a', 'b', 'c', 'd'].map(fact), tipEpoch: epoch, now: () => now,
-          ssh: async host => { if (broken.includes(host)) throw Error('unreadable record'); return { status: host === 'd' ? 255 : 0, stdout: host === 'd' ? '' : good, stderr: '', startMs: +now, endMs: +now }; },
+        const written: string[] = [], called: string[] = [];
+        const deps: SweepDeps = { policy: loadReadinessPolicy(), done: null, hosts, tipEpoch: epoch, now: () => now,
+          ssh: async host => { called.push(host); if (broken.includes(host)) throw Error('unreadable record'); return { status: host === 'd' ? 255 : 0, stdout: host === 'd' ? '' : good, stderr: '', startMs: +now, endMs: +now }; },
           writeRows: rows => { written.push(...rows.map(r => r.host)); return rows.length; } };
-        const r = await sweepReadiness(deps);
-        return { written: [...written].sort(), results: r.results.map(x => `${x.host}:${x.outcome}`).sort(), failed: r.writeFailed };
+        const report = await sweepReadiness(deps);
+        callChecks.push([...called].sort());
+        return { called: called.sort(), written: written.sort(), results: report.results.map(x => `${x.host}:${x.outcome}`).sort(), failed: [...report.writeFailed].sort() };
       };
-      const one = await sweep(['b']), all = await sweep(['a', 'b', 'c', 'd']);
+      type Observed = Awaited<ReturnType<typeof sweep>>;
+      const checkFailure = (part: string, observed: Observed) => equal(part, 'only the throwing server must have a check failure', ['b: check error unreadable record'], observed.failed);
+      const checkOthers = (part: string, observed: Observed) => {
+        // Walk the very list passed to the product, including both ready and genuinely unreachable hosts.
+        for (const { host } of hosts.filter(h => h.host !== 'b')) {
+          equal(part, `verdict for ${host}`, [`${host}:${host === 'd' ? 'unreachable' : 'ready'}`], observed.results.filter(r => r.startsWith(`${host}:`)));
+        }
+      };
+      const checkNotSilent = (part: string, observed: Observed) => equal(part, 'the exception must not become unreachable', [], observed.results.filter(r => r === 'b:unreachable'));
+      const cases: { part: string; event: readonly string[]; expect: (part: string, observed: Observed) => void }[] = [
+        { part: 'C1.1', event: ['b'], expect: checkFailure },
+        { part: 'C1.2', event: ['b'], expect: checkOthers },
+        { part: 'C1.3', event: ['b'], expect: checkNotSilent },
+        { part: 'E1.1', event: ['b'], expect: checkFailure },
+        { part: 'E1.2', event: ['b'], expect: checkOthers },
+        { part: 'E1.3', event: ['b'], expect: checkNotSilent },
+        { part: 'U1.1', event: ['b'], expect: checkFailure },
+        { part: 'U1.2', event: ['b'], expect: checkOthers },
+        { part: 'U1.3', event: ['b'], expect: checkNotSilent },
+      ];
+      for (const row of cases) {
+        try { row.expect(row.part, await sweep(row.event)); }
+        catch (error) { errors.push(`${row.part} sweep must complete: expected a report, observed ${String(error)}`); }
+      }
+      // Preserve the original single-error and all-error cases as well as their exact checks.
+      const one = await sweep(['b']), all = await sweep(hosts.map(h => h.host));
       ctx.recorder.event('sweep.alone', { one, all });
-      // the first server is good, the second breaks, the third is still judged, the fourth really does not answer
-      assert.deepEqual(one, { written: ['a', 'c'], results: ['a:ready', 'c:ready', 'd:unreachable'], failed: ['b: check error unreadable record'] });
-      assert.deepEqual([all.written, all.results, all.failed.length], [[], [], 4]);
-      return { ok: true };
-    } catch (error) { return simWorldFailure(String(error)); }
+      for (const called of callChecks) equal('C1.2', 'all servers contacted in each sweep', hosts.map(h => h.host).sort(), called);
+      equal('C1.1', 'single error sweep', { written: ['a', 'c'], results: ['a:ready', 'c:ready', 'd:unreachable'], failed: ['b: check error unreadable record'] }, { written: one.written, results: one.results, failed: one.failed });
+      equal('C1.1', 'all error sweep', [[], [], 4], [all.written, all.results, all.failed.length]);
+    } catch (error) { errors.push(`C1.1 scene must complete: expected a report, observed ${String(error)}`); }
+    return errors.length ? simWorldFailure(errors.join('\u2028')) : { ok: true };
   },
 }];

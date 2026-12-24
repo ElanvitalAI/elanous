@@ -102,7 +102,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ...kitPorts(doorFailure),
       card: () => {},
       hosts: () => [{ host: HOST, hq: false, health: 'healthy', note: '' }],
-      diskPct: () => 95,
+      diskSpace: () => ({ totalGb: 1000, freeGb: 50 }),
       runDoor: () => { doorCalls++; return { ok: false, line: 'Injected door failure' }; },
     };
     const doorRun = runDutyPlaybook('guardian', 'consume-prescriptions', OWNER, false, doorFailure, doorPorts);
@@ -120,7 +120,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ...forbiddenLive,
       card: () => {},
       hosts: doorPorts.hosts,
-      diskPct: doorPorts.diskPct,
+      diskSpace: doorPorts.diskSpace,
       readText: (rel: string) => {
         const text = forbiddenLive.readText(rel);
         return rel === disk.playbook && text !== null ? text.replace(/\['hand', /gu, `['${forbiddenWord}', `) : text;
@@ -141,7 +141,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ...kitPorts(repeat),
       card: () => {},
       hosts: doorPorts.hosts,
-      diskPct: doorPorts.diskPct,
+      diskSpace: doorPorts.diskSpace,
       runDoor: () => { successfulDoors++; return { ok: true, line: 'Relief attempted' }; },
     };
     runDutyPlaybook('guardian', 'consume-prescriptions', OWNER, false, repeat, repeatPorts);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-RECEIPT-CARRY-STACKED-PARENT-LANDED-SENSITIVE": {
+      "expect": "green",
+      "greenSince": "GREEN-RECEIPT-CARRY-STACKED-PARENT-LANDED-SENSITIVE",
+      "reason": "Security-4 and review-first same-file changes each require a fresh review after a stacked parent lands."
+    }
+  }
+}

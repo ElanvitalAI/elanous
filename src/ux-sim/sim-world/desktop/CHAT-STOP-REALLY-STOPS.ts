@@ -18,8 +18,9 @@ const TOOL_SECONDS = 2;
 const OLD_STOP_ID = 'older-stop';
 const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
-/** now · older = an app up to 0.4.24 · lesson = the small model that writes the after-turn lesson is slow · question = an approval card is up. */
-type StopCase = 'now' | 'older' | 'lesson' | 'question';
+/** now · older = an app up to 0.4.24 · lesson = the small model that writes the after-turn lesson is slow · question = an approval card is up
+ *  · writing = no command: the answer itself is being written, by a brain that does not look at its stop signal (6 s of text). */
+type StopCase = 'now' | 'older' | 'lesson' | 'question' | 'writing';
 
 async function pressStop(root: string, kind: StopCase) {
   const olderApp = kind === 'older';
@@ -29,7 +30,9 @@ async function pressStop(root: string, kind: StopCase) {
   const env = {
     ELANOUS_TEST_FAKE_LLM: '1',
     ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'RUN-SLOW', name: 'Bash', args: { command: `sleep ${TOOL_SECONDS} && touch the-command-finished` } }),
-    ELANOUS_TEST_FAKE_LLM_RESPONSE: 'Done.',
+    ELANOUS_TEST_FAKE_LLM_RESPONSE: kind === 'writing' ? 'word '.repeat(60) : 'Done.',
+    ELANOUS_TEST_FAKE_LLM_CHUNK_SIZE: '5',
+    ELANOUS_TEST_FAKE_LLM_CHUNK_DELAY_MS: kind === 'writing' ? '100' : '0',
     ELANOUS_TEST_FAKE_LLM_DELAY_MS: kind === 'lesson' ? '4000' : '0',
     ELANOUS_TEST_FAKE_LLM_DELAY_WHEN: 'signature=',
   };
@@ -83,18 +86,23 @@ async function pressStop(root: string, kind: StopCase) {
     const press = () => { if (pressedAt) return; pressedAt = Date.now(); button.abort(); };
     // Nobody answers the card, as when another window or an older app shows it.
     connection.onRequest('session/request_permission', () => { setTimeout(press, 50); return new Promise(() => {}); });
-    const outcome = await runChatTurnAcp(connection, 'RUN-SLOW please', { sessionId } as never, {
+    let shown = 0;
+    const outcome = await runChatTurnAcp(connection, kind === 'writing' ? 'Write something long' : 'RUN-SLOW please', { sessionId } as never, {
       signal: button.signal,
+      onPartial: (full) => { shown = full.length; if (kind === 'writing' && full.length >= 20) press(); },
       onPartialBlocks: (blocks) => {
         if (kind !== 'question' && blocks.some((block) => block.kind === 'tool_use' && block.status === 'running')) press();
       },
     });
     const stopMs = Date.now() - pressedAt;
+    const lettersAtStop = shown;
+    process.env.ELANOUS_TEST_FAKE_LLM_CHUNK_DELAY_MS = '0';
     const next = await runChatTurnAcp(connection, 'And now something short', { sessionId } as never);
     if (pressedAt) await wait(Math.max(0, TOOL_SECONDS * 1_000 + 500 - (Date.now() - pressedAt)));
     return {
       pressed: pressedAt > 0, endedAs: outcome.message.meta?.stopReason, withinLimit: stopMs <= LIMIT_MS,
       commandFinished: existsSync(leftBehind), nextAnswered: next.message.meta?.stopReason === 'end_turn' && next.message.text.length > 0,
+      ...(kind === 'writing' ? { wroteToTheEnd: lettersAtStop >= 300 } : {}),
       requestAccepted: !olderApp || (oldReply !== null && oldReply.error === undefined),
       stopMs,
     };
@@ -118,7 +126,7 @@ async function judge(ctx: Parameters<SimWorldScenario['run']>[0], kinds: readonl
   const runs = [];
   for (const kind of kinds) runs.push({ kind, ...await pressStop(ctx.universeRoot, kind) });
   const ok = runs.every((run) => run.pressed && run.endedAs === 'cancelled' && run.withinLimit
-    && !run.commandFinished && run.nextAnswered && run.requestAccepted);
+    && !run.commandFinished && run.nextAnswered && run.requestAccepted && !run.wroteToTheEnd);
   // The exact milliseconds stay out of the recorded event: they differ from run to run.
   ctx.recorder.event('chat.stop', { runs: runs.map(({ stopMs: _ms, ...run }) => run) });
   return ok ? { ok: true as const } : { ok: false as const, diff: JSON.stringify(runs) };
@@ -132,4 +140,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CHAT-STOP-ENDS-THE-TURN',
   title: 'After Stop the chat is free at once: no wait for the after-turn lesson and none for an approval card',
   run: (ctx) => judge(ctx, ['lesson', 'question']),
+}, {
+  id: 'CHAT-STOP-WHILE-WRITING',
+  title: 'Stop ends an answer that is being written, also when the brain goes on after its stop signal',
+  run: (ctx) => judge(ctx, ['writing']),
 }];

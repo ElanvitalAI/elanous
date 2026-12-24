@@ -21,7 +21,11 @@ import { organHtmlReportHandler } from '../kit/elan-organ/html-report.js';
 import { runRecoverHandler } from './run-recover-handler.js';
 import { mapReduceDecideHandler, mapReduceMapHandler } from './map-reduce-handlers.js';
 import { bodyHandler } from './body-handler.js';
+import { unboundReady } from '../kit/spot-ready/index.js';
+import { unboundHandover } from '../kit/handover/index.js';
+import { releasePublishedHandler } from './release-published-handler.js';
 import { verbOnHandTabHandler } from './verb-on-hand-tab.js';
+import { motionProvenanceVerifyHandler, motionProvenanceWriteHandler } from '../ad-pipeline/provenance.js';
 
 /** A run-scoped registry keeps in-process graph effects out of YAML and shell recipes. */
 export interface InProcessHandlerContext {
@@ -32,6 +36,8 @@ export interface InProcessHandlerContext {
   readonly graphId: string;
   readonly runId: string;
   readonly nodeId: string;
+  /** Set by the runner: this graph and every graph that called it are ours (shipped-graph.ts). Absent = not known, so not ours. */
+  readonly ourRun?: boolean;
   /** Host-owned artifact location, never taken from the input envelope. */
   readonly artifactDir?: string;
   /** Authenticated owner supplied by the execution host, never copied from graph input. */
@@ -225,9 +231,15 @@ export function defaultProductionInProcessHandlers(): InProcessHandlerRegistry {
     // MAP-REDUCE@1 — graphs/units/map-reduce.yaml (SUBAGENT-SCALE-OUT core: split → fan-out → fan-in → reduce → decide)
     'map-reduce-map': mapReduceMapHandler,
     'map-reduce-decide': mapReduceDecideHandler,
+    // SPOT-READY@1 — graphs/units/spot-ready.yaml. A graph that takes machines in brings its own ports; without them it says «later»
+    ...unboundReady,
+    // HANDOVER@1 — graphs/units/handover.yaml. A graph with bodies brings its own ports (kit/handover handoverHandlers); without them it waits and says so
+    ...unboundHandover,
     // HETERO-M2-BODY-HANDLER — a node picks its body (codex · claude · agy · claude-acp · child-harness · elanous) through one door
     body: bodyHandler,
     'verb-on-hand-tab': verbOnHandTabHandler,
+    'motion-provenance-write': motionProvenanceWriteHandler,
+    'motion-provenance-verify': motionProvenanceVerifyHandler,
   };
 }
 
@@ -249,6 +261,7 @@ export function requireInProcessHandler(recipe: string, nodeId: string,
   const name = inProcessHandlerName(recipe);
   if (name === undefined) return undefined;
   const builtin: InProcessHandlerRegistry = {
+    'release-published': releasePublishedHandler,
     'kit-mail-route': kitMailRouteHandler,
     'kit-host-pick': kitHostPickHandler,
     'kit-reap-simulation': kitReapSimulationHandler,

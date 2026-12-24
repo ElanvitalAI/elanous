@@ -140,14 +140,23 @@ const RECEIPT_PATH = /[\w~./-]*(?:PREGATE-GREEN\/\d+-[0-9a-f]{12}-[\w.-]+|receip
 function refOnLine(line: string, pr: number): boolean {
   return new RegExp(`(?<![A-Za-z0-9_&/])#${pr}(?![0-9])|\\bpull/${pr}\\b|PREGATE-GREEN/${pr}-`, 'u').test(line);
 }
+/** BOARD-READ-ONCE: PR number → its last-named GREEN lane, read off the folder's names once for the whole board. */
+export function newestLanes(names: readonly string[]): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  for (const name of names) {
+    const pr = /^(\d+)-[0-9a-f]{12}-/u.exec(name)?.[1];
+    if (pr && name > (out.get(pr) ?? '')) out.set(pr, name);
+  }
+  return out;
+}
 /** A receipt for `pr`: an evidence receipt path on a line that cites the PR, else the newest-named pregate GREEN lane of that PR. */
-export function receiptFor(pr: number, evidence: string, greenLanes: readonly string[]): string | null {
+export function receiptFor(pr: number, evidence: string, greenLanes: readonly string[] | ReadonlyMap<string, string>): string | null {
   for (const line of evidence.split(/\r?\n|⏎/u)) {
     if (!refOnLine(line, pr)) continue;
     const path = [...line.matchAll(RECEIPT_PATH)].map((match) => match[0]).find((token) => !token.includes('PREGATE-GREEN/') || token.includes(`PREGATE-GREEN/${pr}-`));
     if (path) return path;
   }
-  const lane = greenLanes.filter((name) => name.startsWith(`${pr}-`) && /^\d+-[0-9a-f]{12}-/u.test(name)).sort().at(-1);
+  const lane = ('get' in greenLanes ? greenLanes : newestLanes(greenLanes)).get(String(pr));
   return lane ? `PREGATE-GREEN/${lane}` : null;
 }
 
@@ -334,6 +343,7 @@ export function triageGreen(version: string, items: readonly ChecklistItem[], so
   const rows: Record<GreenTriageBucket, GreenTriageRow[]> = { judge: [], evidence: [], supply: [] };
   const ctx = sources.binding ? sources.binding.context(items) : null;
   const memo = new Map<number, PrCellBinding | null>();
+  const lanes = newestLanes(sources.greenLanes);
   const queued = new Map((sources.butlerQueue?.rows ?? []).map((r) => [r.cell, r] as const));
   const bindingFor = (pr: number): PrCellBinding | null => { if (!memo.has(pr)) memo.set(pr, bindingOf(pr, sources.binding!.meta(pr), ctx!)); return memo.get(pr) ?? null; };
   for (const item of items) {
@@ -350,7 +360,7 @@ export function triageGreen(version: string, items: readonly ChecklistItem[], so
       rows.supply.push({ ...base, bucket: 'supply', receipt: null, reason });
       continue;
     }
-    const withReceipt = mergedPrs.map((pr) => ({ pr, receipt: receiptFor(pr, evidence, sources.greenLanes) })).find((entry) => entry.receipt);
+    const withReceipt = mergedPrs.map((pr) => ({ pr, receipt: receiptFor(pr, evidence, lanes) })).find((entry) => entry.receipt);
     const q = withReceipt ? queued.get(item.id) : undefined;
     if (withReceipt && q?.lane === 'evidence') rows.evidence.push({ ...base, bucket: 'evidence', receipt: withReceipt.receipt, butlerReason: q.reason, reason: `#${withReceipt.pr} merged + receipt · butler: ${q.reason} — ${q.why.slice(0, 160)}` });
     else if (withReceipt) {

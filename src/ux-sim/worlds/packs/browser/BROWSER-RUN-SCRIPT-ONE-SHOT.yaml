@@ -1,0 +1,6 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-RUN-SCRIPT-ONE-SHOT
+    module: src/ux-sim/sim-world/browser/browser-run-script-one-shot.ts
+    packages: [apps/desktop]

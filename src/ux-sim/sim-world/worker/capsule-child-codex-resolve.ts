@@ -22,12 +22,12 @@ function fixture(home: string) {
   const fallback = join(prod, 'auth.json');
   mkdirSync(capsule, { recursive: true });
   mkdirSync(dirname(mirror), { recursive: true });
-  const auth = (expiresAt: number) => ({ authMode: 'chatgpt', accountUuid: 'fixture-account', tokens: {
+  const auth = (expiresAt: number) => ({ authMode: 'chatgpt', accountUuid: 'fixture-account', codexHome: join(home, 'fixture-codex-home'), tokens: {
     accessToken: 'fixture-access', refreshToken: '', refresh_token: '', expiresAt,
   } });
   // One day on either side of the fixture clock keeps both samples outside the refresh window.
   const day = 24 * 60 * 60 * 1000;
-  writeFileSync(mirror, JSON.stringify({ version: 1, providers: { 'openai-codex': auth(Date.now() + day) } }));
+  writeFileSync(mirror, JSON.stringify({ version: 1, providers: { 'openai-codex': auth(Date.now() + day), 'openai-codex:team': auth(Date.now() + day) } }));
   writeFileSync(fallback, JSON.stringify({ version: 1, providers: {
     'openai-codex': { ...auth(Date.now() - day), codexHome: join(home, 'removed-home') },
     'openai-codex:team': auth(Date.now() + day),
@@ -93,9 +93,12 @@ async function runResolverScene(id: string) {
           check(codexOAuthAvailable(), 'openai-codex configured');
           check(readCodexOwnerMirrorForRun().storePath === mirror, 'implement child consumed host mirror');
           // The harness records its lifecycle, and tree CLI boot records its identity and launch.
-          const expectedEntries = id === eventId ? ['cli-spawn', 'identity.json', 'surface_events.db'] : ['surface_events.db'];
-          check(JSON.stringify(readdirSync(capsule).sort()) === JSON.stringify(expectedEntries),
-            'capsule gained an unexpected file');
+          const expectedEntries = id === eventId
+            ? ['cli-spawn', 'context-bus', 'identity.json', 'resource-facts', 'surface_events.db']
+            : ['context-bus', 'resource-facts', 'surface_events.db'];
+          const actualEntries = readdirSync(capsule).sort();
+          check(JSON.stringify(actualEntries) === JSON.stringify(expectedEntries),
+            `capsule gained an unexpected file: ${JSON.stringify(actualEntries)}`);
           accepted = true;
           return { status: 0, stdout: 'GOAL-COMPLETE', stderr: '' };
         } finally {
@@ -141,14 +144,14 @@ export async function runCapsuleResolverFixture(id: string): Promise<SimWorldSce
   try {
     const env = { HOME: home, TMPDIR: home, PATH: process.env.PATH, NODE_ENV: 'production',
       ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness', ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1',
-      ELANOUS_CODEX_ACCOUNT: 'default', ELANOUS_LLM_PROVIDER: 'openai-codex', ELANOUS_LLM_MODEL: model(),
+      ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_LLM_PROVIDER: 'openai-codex', ELANOUS_LLM_MODEL: model(),
     };
     // Start the probe in its own HOME. The probe itself invokes the production functions.
     const child = Bun.spawn([process.execPath, import.meta.path, id], { env, stdout: 'pipe', stderr: 'pipe' });
     const [exitCode, stdout, stderr] = await Promise.all([
       child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
     ]);
-    check(exitCode === 0, stdout.trim() || stderr.trim() || 'fixture process failed');
+    check(exitCode === 0, stderr.trim() || stdout.trim() || 'fixture process failed');
     return { ok: true };
   } catch (error) {
     return { ok: false, diff: error instanceof Error ? error.message : String(error) };

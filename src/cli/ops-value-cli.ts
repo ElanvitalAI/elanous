@@ -53,9 +53,10 @@ export function registerOpsValueCommands(program: Command, client = opsClient): 
       try {
         const { latestHandSupply, supplyLine } = await import('../kit/resource-facts/active-pool-dynamic.js');
         const s = { ...await client().showRows(async () => (await k()).showRows()), handSupply: latestHandSupply() };
+        if (s.error) process.exitCode = 1;
         if (!o.json) console.log(supplyLine(s.handSupply));
         if (o.json) { console.log(JSON.stringify(s)); return; }
-        const L = [`Operating values (graphs/policies/ops-values.yaml · ledger rev ${s.resolved.rev} · source ${s.resolved.source} · snapshot ${s.snapshot})`];
+        const L = [`Operating values (graphs/policies/ops-values.yaml + ops-values/ · ledger rev ${s.resolved.rev} · source ${s.resolved.source} · snapshot ${s.snapshot})`];
         if (s.error) L.push(`⚠ registry: ${s.error}`);
         for (const r of s.rows) L.push(`  ${r.key}  ${fmt(r.effective)}  [${r.source}${r.ledger ? ` rev ${r.ledger.rev} · ${r.ledger.by} · «${r.ledger.why.slice(0, 60)}»${r.ledger.until ? ` · ~${r.ledger.until}` : ''}` : ''}]  (YAML ${fmt(r.yamlDefault)})`);
         const hosts = Object.entries(s.readers);

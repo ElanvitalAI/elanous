@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-CANCEL-CHANGES-NOTHING": { "expect": "green", "reason": "Cancel at the cost question changes nothing; a failure keeps the picture on the wall.", "greenSince": "2026-12-24" }
+  }
+}

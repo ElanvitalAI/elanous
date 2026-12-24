@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"desktop/COREFIX-48880":{"expect":"green","greenSince":"2026-12-24","reason":"Council ledger errors and unknown speakers, unknown red cells, and colliding minutes are checked through the real room functions."}}}

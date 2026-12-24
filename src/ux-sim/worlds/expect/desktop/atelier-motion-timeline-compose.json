@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-MOTION-TIMELINE-COMPOSE": {
+      "expect": "green",
+      "greenSince": "ATELIER-MOTION-TIMELINE-COMPOSE",
+      "reason": "Mixed shots publish a master and subtitles only after measured QC."
+    }
+  }
+}

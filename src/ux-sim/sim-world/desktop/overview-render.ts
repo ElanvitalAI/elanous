@@ -23,7 +23,9 @@ export async function renderPwa(
   exportName: string,
   answer: (path: string, method: string, body: unknown, signal?: AbortSignal | null) => unknown,
   props: Record<string, unknown> = {},
-  opts: { readonly url?: string; readonly userAgent?: string; readonly sessionId?: string; readonly pretendToBeVisual?: boolean } = {},
+  opts: { readonly url?: string; readonly userAgent?: string; readonly sessionId?: string; readonly pretendToBeVisual?: boolean;
+    /** What the page sends over the chat connection (absent = the page has no connectAcp). */
+    readonly acpSend?: (method: string, params: unknown) => unknown } = {},
 ): Promise<RenderedPage> {
   const component = (await import(modulePath))[exportName];
   const providerModule = '../../../../apps/pwa/src/components/providers/DaemonProvider.tsx';
@@ -57,6 +59,7 @@ export async function renderPwa(
   };
   const client = {
     fetchJson,
+    ...(opts.acpSend ? { connectAcp: () => ({ send: async (method: string, params: unknown) => opts.acpSend!(method, params) }) } : {}),
     fetchResponse: async (path: string, init?: RequestInit) => Response.json(await fetchJson(path, init)),
   };
   const root = createRoot(dom.window.document.getElementById('root')!);

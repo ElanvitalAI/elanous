@@ -66,9 +66,11 @@ test('the readiness sweep files one HEAL host intake only for oversized stale or
       const stdout = scratch + Object.entries({
         epoch: String(now / 1000), tailnet: 'ok', bun: 'synthetic', node: `v${policy.nodeMinMajor}.0.0`,
         git: 'synthetic', repo: root, modules: root, native: 'ok',
-        disk_free_kb: String(policy.minFreeGb * 1048576), mem_total_kb: String(policy.minTotalGb * 1048576),
+        disk_free_kb: '209715200', mem_total_kb: '33554432',
         work_tree: 'true', git_name: 'Synthetic', git_email: 'synthetic@example.invalid', gh: 'synthetic', codex: 'synthetic',
         remote_peer: 'ok', data_disk: 'ok', brain_login: 'ok', eln_version: role.hqVersion!,
+        origin_url: 'https://example.invalid/repo.git', root_free_kb: '209715200',
+        tailnet_name: 'ok', unheld: 'ok', gate_role: 'ok', gate_mirror: 'ok', pty_spawn: 'ok',
       }).map(([key, value]) => `${key}=${value}`).join('\n');
       return { status: 0, stdout, stderr: '', startMs: now, endMs: now };
     } });

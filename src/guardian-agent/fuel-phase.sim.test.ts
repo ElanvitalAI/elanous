@@ -43,7 +43,7 @@ afterEach(() => {
 /** A world the 연료관 reads: usage per codex account, the default credit balance, cards and journal kept in memory. */
 function world() {
   const w = {
-    used: { team: 10, third: 10, default: 10 } as Record<string, number>,
+    used: { team: 10, third: 10, fourth: 10, default: 10 } as Record<string, number>,
     balance: 30_000 as number | null,
     sent: {} as Record<string, string>,
     cards: [] as Array<{ id: string; card: PhaseCard }>,
@@ -113,7 +113,8 @@ describe('phase chain — subscriptions → credits → OpenRouter → reset →
       const w = world();
       w.tick(at(0));
       expect(phaseNow()).toBe('normal');
-      // team and third fill up (in a seed-chosen order) → subscription-tight.
+      // the named accounts fill up (team and third in a seed-chosen order) → subscription-tight.
+      w.used.fourth = 100;
       const [first, second] = r() < 0.5 ? ['team', 'third'] : ['third', 'team'];
       w.used[first!] = 100; w.tick(at(2));
       expect(phaseNow()).toBe('normal');
@@ -132,7 +133,7 @@ describe('phase chain — subscriptions → credits → OpenRouter → reset →
       expect(d.route['openai-codex']).toEqual([]);
       expect(d.fallback).toEqual(['openrouter']);
       // reset: every window back to 0 % and the balance topped up — the phase relaxes only after the dwell.
-      w.used = { team: 0, third: 0, default: 0 }; w.balance = 40_000;
+      w.used = { team: 0, third: 0, fourth: 0, default: 0 }; w.balance = 40_000;
       w.tick(at(12));
       const held = phaseNow();
       expect(['fallback-openrouter', 'normal']).toContain(held);
@@ -155,6 +156,7 @@ describe('every provider the same way — usage facts, prepaid balances, no fact
       { provider: 'codex', account: 'default', usedPercent: 10, status: 'ok' },
       { provider: 'codex', account: 'team', usedPercent: 10, status: 'ok' },
       { provider: 'codex', account: 'third', usedPercent: 10, status: 'ok' },
+      { provider: 'codex', account: 'fourth', usedPercent: 10, status: 'ok' },
       { provider: 'zai', account: 'plan-5h', usedPercent: 0, status: 'ok' },
       { provider: 'zai', account: 'plan-week', usedPercent: 100, status: 'ok' },
       { provider: 'openrouter', account: 'default', usedPercent: 93.2, leftUsd: 887.23, status: 'ok' },
@@ -171,7 +173,7 @@ describe('every provider the same way — usage facts, prepaid balances, no fact
 describe('interventions', () => {
   test('CEO «no credits» beats the automatic credits-default phase', () => {
     const w = world();
-    w.used = { team: 100, third: 100, default: 100 }; w.tick(at(0));
+    w.used = { team: 100, third: 100, fourth: 100, default: 100 }; w.tick(at(0));
     expect(phaseNow()).toBe('credits-default');
     expect(decidedCreditAccounts('openai-codex')).toEqual(['default']);
     const o = setOverride({ by: 'CEO', scope: '*', action: 'credits_deny', why: 'no credits today', until: '1h', ref: 'bus-1630', now: new Date(), crownApproves });
@@ -183,7 +185,7 @@ describe('interventions', () => {
   });
   test('override expiry restores the policy', () => {
     const w = world();
-    w.used = { team: 100, third: 100, default: 100 }; w.tick(at(0));
+    w.used = { team: 100, third: 100, fourth: 100, default: 100 }; w.tick(at(0));
     const now = Date.now();
     setOverride({ by: 'CEO', scope: '*', action: 'credits_deny', why: 'one hour only', until: '1h', ref: 'bus-1631', now: new Date(now), crownApproves });
     resetLlmDecisionCache();
@@ -195,7 +197,7 @@ describe('interventions', () => {
   });
   test('guardian auto override when the credit balance falls under the floor — cleared on recovery; an OP override is never touched', () => {
     const w = world();
-    w.used = { team: 100, third: 100, default: 100 }; w.tick(at(0));
+    w.used = { team: 100, third: 100, fourth: 100, default: 100 }; w.tick(at(0));
     const op = setOverride({ by: 'OP', scope: 'openai-codex:team', action: 'demote', why: 'team flaky', now: new Date() });
     if (!('event' in op)) throw new Error(op.error);
     w.balance = 1_500; w.tick(at(2));
@@ -217,7 +219,7 @@ describe('interventions', () => {
     resetLlmAccountPackCache();
     expect(loadLlmAccountPack().pack!.providers['openai-codex']!.accounts.default!.dailyCreditBudget).toBeNull();
     const w = world();
-    w.used = { team: 100, third: 100, default: 100 }; w.tick(at(0));
+    w.used = { team: 100, third: 100, fourth: 100, default: 100 }; w.tick(at(0));
     expect(phaseNow()).toBe('subscription-tight');
     expect(w.cards.map(c => c.card.title)).toEqual(['LLM 국면 credits-default 진입 승인 (돈)']);
     expect(w.cards[0]!.card.category).toBe('money');
@@ -234,7 +236,7 @@ describe('interventions', () => {
     writeFileSync(join(dir, 'overlay.yaml'), 'providers:\n  openai-codex:\n    accounts:\n      default: { daily_credit_budget: null }\n');
     resetLlmAccountPackCache();
     const w = world();
-    w.used = { team: 100, third: 100, default: 100 }; w.tick(at(0));
+    w.used = { team: 100, third: 100, fourth: 100, default: 100 }; w.tick(at(0));
     expect(latestState(readLlmPolicyEvents().events)!.pendingPhase).toBe('credits-default');
     w.answers['dec-1'] = { choice: 'a', human: true };
     w.crownOk = false; // the override write is refused this pass
@@ -251,7 +253,7 @@ describe('interventions', () => {
   });
   test('a phase that becomes CEO-gated by a policy edit is left at once (no dwell keeps unbudgeted credits going)', () => {
     const w = world();
-    w.used = { team: 100, third: 100, default: 100 }; w.tick(at(0));
+    w.used = { team: 100, third: 100, fourth: 100, default: 100 }; w.tick(at(0));
     expect(phaseNow()).toBe('credits-default');
     writeFileSync(join(dir, 'overlay.yaml'), 'providers:\n  openai-codex:\n    accounts:\n      default: { daily_credit_budget: null }\n');
     resetLlmAccountPackCache();
@@ -264,7 +266,7 @@ describe('interventions', () => {
     writeFileSync(join(dir, 'overlay.yaml'), 'providers:\n  openai-codex:\n    accounts:\n      default: { daily_credit_budget: null }\n');
     resetLlmAccountPackCache();
     const w = world();
-    w.used = { team: 100, third: 100, default: 100 }; w.tick(at(0));
+    w.used = { team: 100, third: 100, fourth: 100, default: 100 }; w.tick(at(0));
     expect(fuelPhaseDue(w.ports(at(1)))).toBe(false);
     w.answers['dec-1'] = { choice: 'b', human: true };
     expect(fuelPhaseDue(w.ports(at(2)))).toBe(true);
@@ -274,7 +276,7 @@ describe('interventions', () => {
     resetLlmAccountPackCache();
     const w = world();
     w.raiseFails = 1;
-    w.used = { team: 100, third: 100, default: 100 }; w.tick(at(0));
+    w.used = { team: 100, third: 100, fourth: 100, default: 100 }; w.tick(at(0));
     expect(w.cards).toEqual([]);
     expect(w.journal.some(j => j.action === 'phase-card' && j.status === 'failed')).toBe(true);
     expect(fuelPhaseDue(w.ports(at(1)))).toBe(true);
@@ -308,9 +310,9 @@ describe('interventions', () => {
     writeFileSync(join(dir, 'overlay.yaml'), 'providers:\n  openai-codex:\n    accounts:\n      default: { daily_credit_budget: null }\n');
     resetLlmAccountPackCache();
     const w = world();
-    w.used = { team: 100, third: 100, default: 100 }; w.tick(at(0));
+    w.used = { team: 100, third: 100, fourth: 100, default: 100 }; w.tick(at(0));
     expect(w.cards.map(c => c.id)).toEqual(['dec-1']);
-    w.used = { team: 0, third: 0, default: 0 }; w.tick(at(20)); w.tick(at(40));
+    w.used = { team: 0, third: 0, fourth: 0, default: 0 }; w.tick(at(20)); w.tick(at(40));
     resetLlmDecisionCache();
     expect(latestState(readLlmPolicyEvents().events)!.pendingPhase).toBeNull();
     w.answers['dec-1'] = { choice: 'a', human: true };

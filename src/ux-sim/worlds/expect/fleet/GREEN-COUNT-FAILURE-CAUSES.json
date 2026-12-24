@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-COUNT-FAILURE-CAUSES": {
+      "expect": "green",
+      "reason": "The same harvest names 90 failures, assigns the unnamed failure and excludes 19 delivered items.",
+      "greenSince": "2026-12-24 COUNT-FAILURE-CAUSES"
+    }
+  }
+}

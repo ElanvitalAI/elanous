@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49590": {
+      "expect": "green",
+      "reason": "A stored legacy two-run subagent lease switches to harness at the real tick; a single recorded failure still permits another brain.",
+      "greenSince": "SC-1781"
+    }
+  }
+}

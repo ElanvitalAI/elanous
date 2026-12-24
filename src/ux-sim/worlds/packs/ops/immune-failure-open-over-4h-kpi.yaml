@@ -1,5 +1,6 @@
 schema: 1
 world: ops
+# Sealed C1/E1/U1 cases share this one council scene.
 scenarios:
   - id: IMMUNE-FAILURE-OPEN-OVER-4H-KPI
     module: src/ux-sim/sim-world/ops/immune-failure-open-over-4h-kpi.ts

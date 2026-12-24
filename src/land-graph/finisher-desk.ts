@@ -4,11 +4,16 @@ import { readFinisherConcurrency } from './finisher-knob.js';
 import { skipHeadMove } from './smart-merge/head-move.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { collect, submit, TERMINAL, type DeskStore, type Job, type JobKinds } from '../kit/gate-desk/index.js';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import { gitAt } from '../git-fs/smart-run.js';
+import { policiesDir, withOpsValues } from '../kit/ops-values/reader.js';
+import { collect, submit, TERMINAL, isInfraOutcome, type DeskStore, type Job, type JobKinds } from '../kit/gate-desk/index.js';
 import { jobKey, runFinisher, type FinishBook, type FinishCand, type FinishDeps, type FinishOutcome } from './finisher.js';
 
 export const FINISHER_KIND = 'land-finisher';
 export const FINISHER_BY = 'land-graph-finisher';
+export const HEAD_MOVE_BY = 'land-graph-head-move';
 
 export interface FinisherReceipt {
   readonly jobs: FinishBook['jobs'];
@@ -21,10 +26,12 @@ export interface FinisherCompletion {
   readonly why?: string;
 }
 
-/** Batches and head moves share a requester budget. Their PRs wait for collection. */
+/** Finisher batches and remote head moves have separate requester budgets. */
 export interface FinisherDesk {
   headMoves?(): readonly number[];
-  submitHeadMove?(pr: FinishCand['pr'], observed: number): string | null;
+  submitHeadMove?(pr: FinishCand['pr'], observed: number, main?: string | null, green?: boolean): string | null;
+  collectHeadMoves?(): readonly Job[];
+  ackHeadMove?(job: Job): void;
   open(): readonly number[];
   submit(candidates: readonly FinishCand[]): string;
   collect(apply: (result: FinisherCompletion) => void): void;
@@ -34,15 +41,30 @@ export function finisherCandidates(job: Job): FinishCand[] {
   return JSON.parse(job.params.candidates ?? '[]') as FinishCand[];
 }
 
-export function finisherDesk(store: DeskStore, kinds: JobKinds, now: () => number = Date.now, stateRoot?: string): FinisherDesk {
+export function finisherDesk(store: DeskStore, kinds: JobKinds, now: () => number = Date.now, stateRoot?: string, repo?: string): FinisherDesk {
   const room = () => store.open().filter(j => j.by === FINISHER_BY && j.kind === FINISHER_KIND && !TERMINAL.has(j.status)).length < readFinisherConcurrency(stateRoot);
+  const moves = () => { const marks = store.collected(HEAD_MOVE_BY); return store.list().filter(j => j.by === HEAD_MOVE_BY && (!TERMINAL.has(j.status) || marks[j.key] !== j.attempt)); };
+  const infraDue = (j: Job) => isInfraOutcome(j) && kinds.kinds.get(j.kind)?.infraRequeue === true && (j.infraAttempts ?? 0) < (kinds.desk.infraRequeueMax ?? 0) && now() - Date.parse(j.endedAt ?? j.updatedAt) <= (kinds.desk.infraRequeueWindowMin ?? 0) * 60_000; // not-policy: unit conversion; wait for the desk's bounded retry
+  const moveRoom = () => {
+    const path = join(policiesDir(), 'smart-merge-graph.yaml');
+    const doc = withOpsValues('smart-merge-graph.yaml', parse(readFileSync(path, 'utf8')), stateRoot ? { stateRoot } : {}) as { head_move_running_max: number };
+    return Number.isSafeInteger(doc.head_move_running_max) && doc.head_move_running_max > 0 && moves().length < doc.head_move_running_max; // not-policy: zero disables admission
+  };
   return {
-    headMoves: () => store.open().filter(j => j.by === FINISHER_BY && j.kind === FINISHER_KIND && j.params.observed && !TERMINAL.has(j.status))
+    headMoves: () => [...moves(), ...store.open().filter(j => j.by === FINISHER_BY && j.kind === FINISHER_KIND && j.params.observed && !TERMINAL.has(j.status))]
       .flatMap(j => finisherCandidates(j).map(c => c.pr.number)),
-    submitHeadMove: (pr, observed) => !room() ? null : submit(store, kinds, {
-      kind: FINISHER_KIND, by: FINISHER_BY,
-      params: { batch: randomUUID(), observed: String(observed), candidates: JSON.stringify([{ pr, kind: 'refresh' }]) },
-    }, now()).job.key,
+    submitHeadMove: (pr, observed, main, green) => {
+      if (!repo || !main || !moveRoom()) return null;
+      const snapshot = gitAt(repo)(['rev-parse', '--verify', 'HEAD']).stdout.trim();
+      if (!/^[0-9a-f]{40}$/u.test(snapshot)) return null;
+      return submit(store, kinds, { kind: 'offload-run', by: HEAD_MOVE_BY, params: {
+        repo, snapshot, cwd: '.', cmd: JSON.stringify(['bun', 'src/land-graph/smart-merge/head-move-remote.ts', JSON.stringify({ pr, main, green: !!green })]),
+        env: '{}', nonce: randomUUID(), pinned_main: main, pinned_head: pr.head, head_move: '1', observed: String(observed), green: green ? '1' : '',
+        candidates: JSON.stringify([{ pr, kind: 'refresh' }]),
+      } }, now()).job.key;
+    },
+    collectHeadMoves: () => moves().filter(j => TERMINAL.has(j.status) && !infraDue(j)), // Wait for the desk's own infra retry before collecting its terminal result.
+    ackHeadMove: job => store.withLock(`collect-${HEAD_MOVE_BY}`, () => store.setCollected(HEAD_MOVE_BY, { ...store.collected(HEAD_MOVE_BY), [job.key]: job.attempt })),
     open: () => store.open().filter(j => !j.params.observed)
       .filter(j => j.by === FINISHER_BY && j.kind === FINISHER_KIND && !TERMINAL.has(j.status))
       .flatMap(j => finisherCandidates(j).map(c => c.pr.number)),

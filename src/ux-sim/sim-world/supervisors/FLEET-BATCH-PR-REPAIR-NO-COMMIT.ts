@@ -75,7 +75,7 @@ export interface RepairWorld {
 
 /** A bare remote · the repo the capsules branch from · one PR branch per number · a fake `eln self implement` child that leaves the
  *  repair uncommitted in its own self-impl checkout (the 12-15 shape) and prints the run's end JSON. */
-export function repairWorld(root: string, prs: readonly number[], brainEnv?: Record<string, string>): RepairWorld {
+export function repairWorld(root: string, prs: readonly number[], brainEnv?: Record<string, string>, gitEnv?: Record<string, string>): RepairWorld {
   const remote = join(root, 'remote.git'); const repo = join(root, 'repo'); const owner = join(root, 'owner');
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
   execFileSync('git', ['clone', '-q', remote, repo], { stdio: 'ignore' });
@@ -108,12 +108,13 @@ export function repairWorld(root: string, prs: readonly number[], brainEnv?: Rec
   let refused = '';
   const workers = new Map([['hand-source', repo]]);
   const host: ChildHarnessHost = {
-    git(cwd, args) {
+    git(cwd, args, timeoutMs) {
       if (mode === 'push-refused' && args.includes('push')) {
         refused = git(cwd, 'rev-parse', 'HEAD');
         throw new Error('simulated refusal');
       }
-      return realChildHarnessHost.git(cwd, args);
+      if (gitEnv) return execFileSync('git', ['-C', cwd, ...(args[0] === 'worktree' && args[1] === 'add' ? ['-c', 'checkout.workers=8'] : []), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, env: { ...process.env, ...gitEnv } });
+      return realChildHarnessHost.git(cwd, args, timeoutMs);
     },
     rssBytes: () => null,
     prExists: () => true,

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: WAKEUP-CANCEL-SURVIVES-A-CRASH, module: src/ux-sim/sim-world/supervisors/WAKEUP-CANCEL-SURVIVES-A-CRASH.ts }

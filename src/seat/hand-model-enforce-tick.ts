@@ -21,6 +21,7 @@ import {
   type HandModelVerdict,
 } from './hand-model-enforce.js';
 import type { pickHandModel } from './model-by-difficulty.js';
+import { startedHere } from '../version/node-script.js';
 
 export const HAND_MODEL_ENFORCE_INCIDENT_DOMAIN = 'hand-model-enforce';
 export const HAND_MODEL_ENFORCE_INCIDENT_PREFIX = 'hand-model-enforce:';
@@ -208,7 +209,7 @@ export async function runHandModelEnforceTick(
   };
 }
 
-if (import.meta.main) {
+if (startedHere(import.meta)) {
   runHandModelEnforceTick({ stage: stageOf() }).then(
     r => console.log(JSON.stringify({ outcome: r.outcome, stage: r.stage, outOfPolicy: r.outOfPolicy, switches: r.switches, cards: r.cards, raised: r.raised, resolved: r.resolved, line: r.line })),
     e => {

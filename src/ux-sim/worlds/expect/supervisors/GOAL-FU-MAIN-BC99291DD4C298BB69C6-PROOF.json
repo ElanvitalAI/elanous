@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-BC99291DD4C298BB69C6-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-BC99291DD4C298BB69C6",
+      "reason": "The timeout cleanup regression passes and the conductor retries the failed goal and harvests its open PR."
+    }
+  }
+}

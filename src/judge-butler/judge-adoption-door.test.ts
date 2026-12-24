@@ -53,7 +53,7 @@ test('scene: a conversion cell with LLM down and a green baseline is NOT signed 
 
 test('stages declared but the graph never ran (runs 0 · old cron still fires) → still not signed', async () => {
   const w = world({ evidence: '#42045\neffect-after: 스냅숏 신선도(분) 5\nhandoff: RAIL-HOSTS-MAP', contract: { contract: 'goal-contract@1', core: [], edges: [], adoption },
-    observed: { at: '2026-12-10T22:00:00Z', graphId: 'fed-observe', file: 'graphs/ops/fed-observe.yaml', owner: 'GUARDIAN', windowH: 24, runs: 0, okRuns: 0,
+    observed: { at: '2026-12-10T22:00:00Z', graphId: 'fed-observe', file: 'graphs/ops/fed-observe.yaml', owner: 'GUARDIAN', windowH: 24, runs: 0, okRuns: 0, ledgerRuns: 0, ledgerRows: 0,
       legacyCalls: 96, legacySources: ['trigger:cron-fed-chatlog-collect-1126-25b8×96'], registered: false, lastRunAt: null } });
   const r = await w.run();
   expect(r.signed).toEqual([]);
@@ -62,7 +62,7 @@ test('stages declared but the graph never ran (runs 0 · old cron still fires) �
 
 test('four stages ⊕ real runs ⊕ old path quiet ⊕ effect after ⊕ handoff → the adoption door opens (the contract settlement judges the rest)', async () => {
   const w = world({ evidence: '#42045\neffect-after: 스냅숏 신선도(분) 5\nhandoff: RAIL-HOSTS-MAP', contract: { contract: 'goal-contract@1', core: [], edges: [], adoption },
-    observed: { at: '2026-12-10T22:00:00Z', graphId: 'fed-observe', file: 'graphs/ops/fed-observe.yaml', owner: 'GUARDIAN', windowH: 24, runs: 48, okRuns: 48,
+    observed: { at: '2026-12-10T23:45:00Z', graphId: 'fed-observe', file: 'graphs/ops/fed-observe.yaml', owner: 'GUARDIAN', windowH: 24, runs: 48, okRuns: 48, ledgerRuns: 48, ledgerRows: 48,
       legacyCalls: 0, legacySources: [], registered: true, lastRunAt: '2026-12-10T23:30:00Z' } });
   const r = await w.run();
   // the adoption door is open: what remains is the goal contract's own settlement (core proof), never an adoption reason

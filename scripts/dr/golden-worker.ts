@@ -3,9 +3,10 @@ import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { serverBunPolicy } from '../../src/kit/server-bun/index.js';
-import { loadReadinessPolicy, probeScript, judgeReadiness, parseProbe } from '../../src/kit/host-readiness/index.js';
+import { loadReadinessPolicy, READINESS_CHECKS, probeScript, judgeReadiness, parseProbe } from '../../src/kit/host-readiness/index.js';
 import { laneBlocks, loadReadinessContract } from '../../src/kit/host-readiness/contract.js';
 import { loadCloudVmHandReadyPolicy, loadSourceTreePolicy } from '../../src/kit/remote-hand/cloud-vm-ready.js';
+import { loadReviewHostCapsPolicy, newServerCoresPerSlot } from '../../src/kit/review-host-caps/index.js';
 import { DEFAULT_HQ_REPO_SEGMENTS, DEFAULT_SEAT_STATE_SEGMENTS } from '../../src/kit/resource-facts/defaults.js';
 import { loadSpotPolicy } from '../../src/res-graphs/spot-workers.js';
 import { loadHandSpawnPolicy } from '../../src/kit/hand-spawn/policy.js';
@@ -62,6 +63,13 @@ export function workerCodexSetup() {
   ].join('\n');
 }
 
+/** SLOTS-FROM-SERVER-SIZE: how many heavy checks run at once here, from this machine's cores and not from HQ's own number. */
+export function reviewSlotSetup(p = loadReviewHostCapsPolicy(), cores = newServerCoresPerSlot()) {
+  const file = tools.find(f => f.endsWith('/heavy-slot-review-cap.txt'));
+  if (!file) throw Error('Incomplete worker policy');
+  return `n=$(( $(getconf _NPROCESSORS_ONLN) / ${cores} )); [ "$n" -ge ${p.minCap} ] || n=${p.minCap}; [ "$n" -le ${p.maxCap} ] || n=${p.maxCap}; printf %s "$n" > "$HOME/${file}"`;
+}
+
 /** Only in the image, never on a machine at work: the scene tools, the servers' Bun, and one installed version (12-23: the image carried 60). */
 export function builderSetup(p = parse(readFileSync(join(import.meta.dir, '../../graphs/policies/guardian-daily-golden.yaml'), 'utf8')) as { golden_roles: { role: string; scene_tools?: { playwright: string; pwsh: Pinned; typst: Pinned } }[] }) {
   const t = p.golden_roles.find(r => r.role === 'hq')?.scene_tools;
@@ -94,6 +102,7 @@ export function workerSetup(staged: string) {
   return [
     'set -eo pipefail', 'cd "$HOME"', 'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"',
     ...tools.map(f => `install -Dm755 <(printf %s ${readFileSync(join(staged, f)).toString('base64')} | base64 -d) "$HOME/${f}"`),
+    reviewSlotSetup(),
     'if ! command -v gh >/dev/null; then sudo -n apt-get update -qq; sudo -n apt-get install -y gh; fi',
     workerCodexSetup(),
     `[ -z "$GOLDEN_BUILDER" ] && [ -n "$(git config --global user.name)" ] || git config --global user.name ${quote(identity!.name)}`,
@@ -146,16 +155,23 @@ export function workerProbe() {
     'test -s "$HOME/.local/share/elanous/current/node_modules/elanous/apps/pwa/out/index.html" || exit 1',
     ...policy.gateRuntimeFiles.map(f => `test -x "$HOME/${f}" && test -s "$HOME/${f}" || exit 1`),
     'echo worker_layout=ok',
+    // The check every new worker gets, with its own list of names. An image that carries a login would hand it to each machine made from it.
+    `l=$(echo ${Buffer.from(readFileSync(join(import.meta.dir, '../res/spot-logins.sh'), 'utf8')).toString('base64')} | base64 -d | bash -s -- "$S") || l='LOGINS unread'; echo "logins=$(printf '%s' "$l" | tr '\\n' ';')"`,
   ].join('\n');
 }
 
-export function verifyWorker(output: string, tip: number, version: string, now = Date.now()) {
+/** What was asked of the image and what it answered. The image gets its family name, the only way to be bought, when nothing failed. */
+export interface ImageChecks { readonly at: string; readonly version: string; readonly failed: readonly string[]; readonly checks: readonly { id: string; ok: boolean; value: string }[] }
+
+export function checkImage(output: string, tip: number, version: string, now = Date.now()): ImageChecks {
   const p = parseProbe(output);
   const contract = loadReadinessContract();
   if (!(tip > 0) || !Number.isFinite(tip)) throw Error('Missing origin/main tip');
-  const row = judgeReadiness(p, policy, Math.abs(now / 1000 - Number(p.epoch)), tip,
-    { hqVersion: version, maxPatchLag: contract.maxPatchLag });
-  const failed = [...row.failed];
+  // An image is no server at work: what is asked of it counts from the first one on, not after two servers passed it.
+  const asked = { ...policy, required: new Set([...policy.required, ...READINESS_CHECKS.filter(id => policy.when?.[id]?.includes('bake'))]) };
+  const row = judgeReadiness(p, asked, Math.abs(now / 1000 - Number(p.epoch)), tip,
+    { hqVersion: version, maxPatchLag: contract.maxPatchLag }, 'bake');
+  const failed: string[] = [...row.failed];
   for (const action of ['gate-pregate', 'test-shard', 'fleet-goal', 'hand-tab']) {
     const lane = contract.placement?.actions[action]?.runtime;
     if (!lane || !contract.lanes.has(lane)) throw Error('Missing readiness lane for ' + action);
@@ -166,7 +182,16 @@ export function verifyWorker(output: string, tip: number, version: string, now =
   }
   if (p.git_name !== identity!.name || p.git_email !== identity!.email) failed.push('capsule identity');
   if (p.worker_layout !== 'ok') failed.push('worker layout');
-  if (failed.length) throw Error('Golden verification failed: ' + failed.join(', '));
+  if (p.logins !== 'LOGINS none') failed.push(`logins: ${p.logins || 'unread'}`);
+  const said = (id: string, ok: boolean, value: string) => ({ id, ok, value });
+  return { at: new Date(now).toISOString(), version, failed, checks: [...row.checks.filter(c => c.required).map(c => said(c.id, c.ok, c.value)),
+    said('worker_layout', p.worker_layout === 'ok', p.worker_layout || 'unread'), said('no_login', p.logins === 'LOGINS none', p.logins || 'unread')] };
+}
+
+export function verifyWorker(output: string, tip: number, version: string, now = Date.now()): ImageChecks {
+  const said = checkImage(output, tip, version, now);
+  if (said.failed.length) throw Error('Golden verification failed: ' + said.failed.join(', '));
+  return said;
 }
 
 if (import.meta.main) {
@@ -183,7 +208,12 @@ if (import.meta.main) {
     case 'probe': console.log(workerProbe()); break;
     case 'user': console.log(spot.providers.gcp.user); break;
     case 'join': console.log(spot.providers.joinKeySecret, spot.providers.tailnetTag); break;
-    case 'verify': verifyWorker(await Bun.stdin.text(), Number(arg), version!); break;
+    case 'verify': {
+      const said = checkImage(await Bun.stdin.text(), Number(arg), version!);
+      console.log(JSON.stringify(said));
+      if (said.failed.length) { console.error('Golden verification failed: ' + said.failed.join(', ')); process.exitCode = 1; }
+      break;
+    }
     default: throw Error('Unknown golden worker command');
   }
 }

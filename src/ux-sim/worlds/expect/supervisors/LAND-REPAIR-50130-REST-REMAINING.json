@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50130-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LAND-REPAIR-50130-REST-REMAINING",
+      "reason": "Synthetic landing admission rejects stale, red and conflicting receipts and lands once after a same-head green; this is not a live pregate receipt."
+    }
+  }
+}

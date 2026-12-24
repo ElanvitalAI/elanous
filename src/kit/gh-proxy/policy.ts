@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 
 export interface GhProxyPolicy {
-  readonly shim: { readonly readCacheSec: number; readonly readCacheWaitSec: number; readonly readCacheMaxBytes: number; readonly readCachePruneSec: number };
+  readonly shim: { readonly readCacheSec: number; readonly readCacheWaitSec: number; readonly readCacheMaxBytes: number; readonly readCachePruneSec: number; readonly readCacheTaggedPruneSec: number };
   readonly mirror: {
     readonly refreshMinIntervalSec: number; readonly refreshesPerTick: number; readonly staleFallbackMin: number;
     readonly fetchTimeoutSec: number; readonly refspecs: readonly string[];
@@ -30,6 +30,7 @@ export function parseGhProxyPolicy(text: string): GhProxyPolicy {
     shim: {
       readCacheSec: num('shim', 'read_cache_sec', 0), readCacheWaitSec: num('shim', 'read_cache_wait_sec', 0),
       readCacheMaxBytes: num('shim', 'read_cache_max_bytes'), readCachePruneSec: num('shim', 'read_cache_prune_sec'),
+      readCacheTaggedPruneSec: num('shim', 'read_cache_tagged_prune_sec'),
     },
     mirror: {
       refreshMinIntervalSec: num('mirror', 'refresh_min_interval_sec'), refreshesPerTick: num('mirror', 'refreshes_per_tick'),

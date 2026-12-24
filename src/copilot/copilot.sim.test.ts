@@ -8,10 +8,24 @@ import { simWorldScenarios as toDone } from '../ux-sim/sim-world/copilot/copilot
 import { simWorldScenarios as parity } from '../ux-sim/sim-world/copilot/copilot-mixed-parity.js';
 import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types.js';
 import { CopilotEventLog, copilotEventProblems, readCopilotEvents } from './events.js';
-import { assignParts, diffSnapshots, ignoredPath, loadCopilotPolicy, parityVerdict, parseClarified, parsePlan, planProblems } from './goal.js';
-import { asksOf } from './graph.js';
+import { assignParts, diffSnapshots, ignoredPath, loadCopilotPolicy, parityVerdict, parseClarified, parsePlan, planProblems, programHere } from './goal.js';
+import { asksOf, runCheck, type CopilotPorts } from './graph.js';
+import { folderReadText, folderSnapshot } from './folder.js';
+import { writeFileSync } from 'node:fs';
 
 const policy = loadCopilotPolicy();
+
+test('homepage file check rejects a frame and accepts a real page', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'homepage-check-'));
+  try {
+    const ports = { policy, snapshot: (dir: string) => folderSnapshot(dir, policy), readText: folderReadText } as CopilotPorts;
+    const check = { id: 'page', kind: 'file', path: 'index.html' } as const;
+    writeFileSync(join(root, 'index.html'), '<h1>Site</h1><textarea></textarea>');
+    expect((await runCheck(check, root, ports, 'Make me a homepage')).ok).toBe(false);
+    writeFileSync(join(root, 'index.html'), '<h1>Our bakery</h1><p>Fresh bread is baked every morning with locally grown ingredients for our neighborhood.</p><p>Visit us Monday through Saturday for bread, pastries, and coffee.</p>');
+    expect((await runCheck(check, root, ports, 'Make me a homepage')).ok).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 describe('copilot verbs', () => {
   test('clarify: checks parsed · ids deduped · a path leaving the folder is refused · no check and no question is refused', () => {
@@ -20,6 +34,21 @@ describe('copilot verbs', () => {
     expect(parseClarified('{"doneWhen":[{"id":"c1","kind":"file","path":"../x"}]}', policy)).toEqual({ error: 'a done-when path leaves the folder' });
     expect(parseClarified('{"doneWhen":[],"questions":[]}', policy)).toEqual({ error: 'done-when has 0 checks (< 1)' });
     expect(parseClarified('no json', policy)).toEqual({ error: 'clarify answer is not a JSON object' });
+  });
+
+  test('a command check whose program is not on this computer is left out while another check remains', () => {
+    const answer = JSON.stringify({ deliverable: 'page', doneWhen: [
+      { id: 'c1', kind: 'file', path: 'index.html', contains: '<html' },
+      { id: 'c2', kind: 'command', argv: ['python3', '-c', 'print(1)'], expectExit: 0 }] });
+    const kinds = (here: boolean, text = answer) => { const c = parseClarified(text, policy, () => here); return 'error' in c ? c.error : c.doneWhen.map((x) => x.kind); };
+    expect(kinds(false)).toEqual(['file']);
+    expect(kinds(true)).toEqual(['file', 'command']);
+    expect(kinds(false, '{"doneWhen":[{"id":"c1","kind":"command","argv":["python3","-V"]}]}')).toEqual(['command']);
+    // Windows: the Store placeholder answers for python and runs nothing
+    expect(programHere('python', () => 'C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe')).toBe(false);
+    expect(programHere('python', () => 'C:\\Python313\\python.exe')).toBe(true);
+    expect(programHere('python3', () => null)).toBe(false);
+    expect(programHere('./check.sh', () => null)).toBe(true);
   });
 
   test('plan: waves by depends_on · a cycle · an unowned check · a check with two parts are problems', () => {

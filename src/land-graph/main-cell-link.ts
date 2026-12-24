@@ -26,6 +26,8 @@ import { loadGeneratorCaps, type GeneratorCaps } from '../kit/generator-caps/ind
 import { planAutoCell, type AutoCellPolicy } from './auto-cell.js';
 import { matchMerged, type MergedLink } from './cell-link.js';
 import { acquireLock, landHome, type PrInfo } from './land-graph.js';
+import { ownAutoRows, WAITING_ROWS } from './auto-cell-rows.js';
+import type { GoalContract } from '../kit/goal-contract/index.js';
 
 export interface MergedPr extends PrInfo { mergedAt: string }
 export type DoneWhen = { kind: 'sign' } | { kind: 'security' } | { kind: 'missing'; missing: readonly string[] } | null;
@@ -45,6 +47,9 @@ export interface SweepDeps {
   register?(version: string, input: ChecklistAddInput): void;
   /** The auto-cell policy (graphs/loop-agents/land-steward/cell-auto.yaml). Throws → the sweep falls back to the OP line. */
   autoCellPolicy?(): AutoCellPolicy;
+  /** Outside brain and guarded board write; missing or refused answers leave the cell waiting. */
+  writeRows?(pr: MergedPr, id: string): Promise<unknown>;
+  saveRows?(version: string, cell: ChecklistItem, contract: GoalContract): void;
   /** NO-AUTO-PAPER-CELLS ② — the auto-cell caps (graphs/policies/generator-caps.yaml · absent = that file). */
   generatorCaps?(): GeneratorCaps['celllessAutoCell'];
   dry?: boolean;
@@ -99,10 +104,18 @@ async function sweepOnce(d: SweepDeps): Promise<SweepReport> {
   const startedMs = performance.now();
   const budgetMs = d.budgetMs ?? Number.POSITIVE_INFINITY;
   const st = readState(d.stateRoot);
-  const since = d.since ?? (st.cursor ? new Date(Date.parse(st.cursor) - OVERLAP_MS).toISOString() : new Date(now.getTime() - (d.lookbackMin ?? 60) * 60_000).toISOString());
+  let since = d.since ?? (st.cursor ? new Date(Date.parse(st.cursor) - OVERLAP_MS).toISOString() : new Date(now.getTime() - (d.lookbackMin ?? 60) * 60_000).toISOString());
   const empty = (error?: string): SweepReport => ({ version: null, since, scanned: 0, rows: [], counts: {}, posted: [], ...(error ? { error } : {}) });
   const cl = (() => { try { return d.checklist(); } catch { return null; } })();
   if (!cl) return empty('no release.graph.version checklist');
+  // A waiting cell can outlive the normal overlap and the done ledger's retention.
+  if (!d.since && cl.items.some(i => i.body?.includes(WAITING_ROWS))) {
+    const waitingSince = readSweepRows(d.stateRoot).filter(r => r.action === 'auto-cell' && r.cells.some(id => cl.items.some(i => i.id === id && i.body?.includes(WAITING_ROWS))))
+      .map(r => r.mergedAt).sort()[0];
+    const registeredSince = cl.items.filter(i => i.body?.includes(WAITING_ROWS) && Number.isFinite(Date.parse(i.updatedAt))).map(i => new Date(Date.parse(i.updatedAt) - 24 * 60 * 60_000).toISOString()).sort()[0];
+    const earliest = [waitingSince, registeredSince].filter((v): v is string => !!v).sort()[0];
+    if (earliest && earliest < since) since = earliest;
+  }
   let merged: MergedPr[];
   try { merged = await d.listMerged(since); } catch (e) { return { ...empty(`list merged failed: ${String(e).slice(0, 160)}`), version: cl.version }; }
   merged = merged.filter(p => Date.parse(p.mergedAt) >= Date.parse(since)).sort((a, b) => a.mergedAt.localeCompare(b.mergedAt));
@@ -122,11 +135,34 @@ async function sweepOnce(d: SweepDeps): Promise<SweepReport> {
     st.cursor = since;
     writeState(d.stateRoot, st);
   }
+  const tryRows = async (pr: MergedPr, cell: ChecklistItem): Promise<void> => {
+    if (!d.writeRows || !d.saveRows || d.dry || cell.status !== 'yellow' || !cell.body?.includes(WAITING_ROWS)) return;
+    try {
+      const fresh = d.checklist()?.items.find(i => i.id === cell.id);
+      if (!fresh || fresh.status !== 'yellow' || !fresh.body?.includes(WAITING_ROWS)) return;
+      cell = fresh;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const remaining = Math.max(0, budgetMs - (performance.now() - startedMs));
+      if (!remaining) return;
+      // Bound the brain call by the sweep budget so a stalled writer leaves the waiting row for retry.
+      const answer = await Promise.race([d.writeRows(pr, cell.id), new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), Math.min(30_000, remaining)); })]).finally(() => { if (timer) clearTimeout(timer); });
+      const contract = ownAutoRows(answer, pr, cell.id, items);
+      if (!contract) return;
+      d.saveRows(cl.version, cell, contract);
+      items = items.map(i => i.id === cell.id ? { ...i, contract, body: (i.body ?? '').replace(`\n${WAITING_ROWS}`, '') } : i);
+    } catch { /* keep the durable waiting marker and try on the next sweep */ }
+  };
   let deferred = 0;
   for (const [idx, pr] of merged.entries()) {
     if (performance.now() - startedMs >= budgetMs) { deferred = merged.length - idx; break; }
     const seen = !!st.done[String(pr.number)];
-    if (!d.since && seen) continue; // the cursor overlap re-lists: one row per PR, ever
+    if (!d.since && seen) {
+      const waiting = items.find(i => i.source === `PR #${pr.number}` && i.status === 'yellow' && i.body?.includes(WAITING_ROWS));
+      if (waiting) await tryRows(pr, waiting);
+      continue; // the cursor overlap re-lists: one link row per PR, ever
+    }
+    const alreadyAttached = items.find(i => i.source === `PR #${pr.number}` && i.body?.includes(WAITING_ROWS) && new RegExp(`(?<![0-9])#${pr.number}(?![0-9])`).test(i.evidence ?? ''));
+    if (!d.since && alreadyAttached) { await tryRows(pr, alreadyAttached); continue; }
     const m = matchMerged(pr, items);
     const row: SweepRow = { pr: pr.number, mergedAt: pr.mergedAt, action: m.action, cells: [...m.attach.map(a => a.id), ...m.cited, ...m.green] };
     if (m.attach.length) row.basis = [...new Set(m.attach.map(a => a.basis))].join(',');
@@ -157,7 +193,7 @@ async function sweepOnce(d: SweepDeps): Promise<SweepReport> {
           try { d.register(cl.version, plan.input); } catch (e1) {
             try { d.register(cl.version, { ...plan.input, id: plan.fallbackId }); id = plan.fallbackId; } catch (e2) { why.push(`register refused: ${String(e1).slice(0, 80)} · ${String(e2).slice(0, 80)}`); }
           }
-          if (!why.length) items = [...items, { ...plan.input, status: 'yellow', updatedAt: now.toISOString(), updatedBy: 'land-graph' } as ChecklistItem];
+          if (!why.length) items = [...items, { ...plan.input, id, status: 'yellow', updatedAt: now.toISOString(), updatedBy: 'land-graph' } as ChecklistItem];
         }
         if (!why.length && !d.dry) { try { d.attach(cl.version, id, pr.number); } catch (e) { why.push(`attach: ${String(e).slice(0, 80)}`); } }
         if (!why.length) {
@@ -173,6 +209,8 @@ async function sweepOnce(d: SweepDeps): Promise<SweepReport> {
         } else if (!d.dry) { row.action = 'attach-failed'; row.why = why.join(' · '); }
       } else if (plan?.kind === 'skip') row.why = `auto-cell skipped: ${plan.why}`;
     } else if ((m.action === 'unmatched' || m.action === 'unregistered') && policyError) row.why = `auto-cell policy: ${policyError}`;
+    const waiting = items.find(i => i.source === `PR #${pr.number}` && i.body?.includes(WAITING_ROWS));
+    if (waiting) await tryRows(pr, waiting);
     if ((row.action === 'unmatched' || row.action === 'unregistered') && !seen) unmatched.push(row); // a backfill never re-posts
     rows.push(row);
     if (!d.dry) {

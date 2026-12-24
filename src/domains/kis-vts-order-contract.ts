@@ -224,7 +224,10 @@ export async function executeKisVtsOrder(
   }
 
   // 4) Order input check
-  if (!request.symbol.trim() || !Number.isInteger(request.quantity) || request.quantity <= 0 || !Number.isFinite(request.price) || request.price <= 0) {
+  if (typeof request.clientOrderId !== 'string' || !request.clientOrderId.trim()
+    || (request.side !== 'buy' && request.side !== 'sell')
+    || typeof request.symbol !== 'string' || !request.symbol.trim()
+    || !Number.isInteger(request.quantity) || request.quantity <= 0 || !Number.isFinite(request.price) || request.price <= 0) {
     return {
       ok: false,
       code: 'invalid-order-input',

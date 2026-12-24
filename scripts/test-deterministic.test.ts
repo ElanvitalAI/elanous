@@ -43,6 +43,8 @@ const envSource = readFileSync('scripts/lib/deterministic-env.ts', 'utf8');
 const script = join(import.meta.dir, 'test-deterministic.ts');
 const repositoryImportOnlyAliases = [
   'src/boot/ws-bridge.test.ts',
+  'src/res-graphs/vm-lease-azure.test.ts',
+  'src/ux-sim/sim-world/supervisors/GOAL-PWA-HOME-LOADING-NOT-OFFLINE-PROOF.test.ts',
   'scripts/install.ps1.test.ts',
   'scripts/lib/nl-routing-measurement.test.ts',
   'test/pwa-sessions-service.test.ts',
@@ -793,7 +795,7 @@ describe('runDeterministicTests core.bare guard', () => {
     });
     expect(code).toBe(1);
     expect(messages).toEqual([
-      '[test-deterministic] import-only 별칭 4개는 전체 시험에서 제외한다 — 명시 경로 선택은 그대로 실행한다.',
+      '[test-deterministic] import-only 별칭 6개는 전체 시험에서 제외한다 — 명시 경로 선택은 그대로 실행한다.',
       '[test-deterministic] core.bare changed false -> false,true; restore failed: expected false, got false,true',
     ]);
   });
@@ -827,7 +829,7 @@ describe('runDeterministicTests core.bare guard', () => {
       spawn: () => ({ pid: process.pid, exited: Promise.resolve(0), kill: () => true }),
     });
     expect(code).toBe(0);
-    expect(messages).toEqual(['[test-deterministic] import-only 별칭 4개는 전체 시험에서 제외한다 — 명시 경로 선택은 그대로 실행한다.']);
+    expect(messages).toEqual(['[test-deterministic] import-only 별칭 6개는 전체 시험에서 제외한다 — 명시 경로 선택은 그대로 실행한다.']);
   });
 });
 
@@ -884,6 +886,8 @@ describe('mock.module process isolation', () => {
       { path: 'scripts/lib/nl-routing-measurement.test.ts', testName: 'fail-closed before corpus loading when observe-only is disabled' },
       { path: 'scripts/install.ps1.test.ts', testName: 'uses the Bash installer required-command data and it matches the catalog' },
       { path: 'src/boot/ws-bridge.test.ts', testName: 'Authorization: Bearer wins over subprotocol' },
+      { path: 'src/res-graphs/vm-lease-azure.test.ts', testName: 'Azure quota cause survives the CLI consumed-content traceback into failReason and transition' },
+      { path: 'src/ux-sim/sim-world/supervisors/GOAL-PWA-HOME-LOADING-NOT-OFFLINE-PROOF.test.ts', testName: 'pending home request remains loading after 15 seconds, not offline' },
       { path: 'test/pwa-sessions-service.test.ts', testName: 'maps store fields onto the picker summary shape' },
     ];
     const reportDir = trackRoot(mkdtempSync(join(tmpdir(), 'elanous-alias-junit-')));
@@ -1135,15 +1139,17 @@ describe('mock.module process isolation', () => {
     const root = makeRoot();
     const mock = join(root, 'mock.test.ts');
     const plain = join(root, 'plain.test.ts');
+    const cwd = makeRoot();
     expect(spawnSync('git', ['init', '-q'], { cwd: root }).status).toBe(0);
+    expect(spawnSync('git', ['init', '-q'], { cwd }).status).toBe(0);
     writeFileSync(join(root, '.gitignore'), 'mock.test.ts\n');
     writeFileSync(mock, "import { mock, test } from 'bun:test'; mock.module('virtual-test-module', () => ({}));\ntest('mock', () => {});\n");
     writeFileSync(plain, "import { test } from 'bun:test'; test('plain', () => {});\n");
-    expect(classifyExplicitTestFiles([mock, plain], process.cwd())).toEqual({
+    expect(classifyExplicitTestFiles([mock, plain], cwd)).toEqual({
       files: [mock, plain], mockFiles: [mock],
     });
     const child = spawnSync('bun', ['run', script, mock, plain], {
-      cwd: process.cwd(), encoding: 'utf8', timeout: 30_000,
+      cwd, encoding: 'utf8', timeout: 30_000,
     });
     expect(child.status).toBe(0);
     expect(`${child.stdout}\n${child.stderr}`).toContain('mock.module 시험 파일을 각자 단독 프로세스로 실행한다');
@@ -1599,7 +1605,15 @@ describe('mock.module process isolation', () => {
       return long ? [long, ...(line.match(/^\s*(-[A-Za-z]),/)?.slice(1) ?? [])] : [];
     });
     expect(options).toContain('--env-file');
-    for (const option of options) {
+    // Bun 1.5 requires this launcher option before the command, so it cannot
+    // occur among arguments passed to `bun test`.
+    if (options.includes('--aot-program-file')) {
+      const result = spawnSync('bun', ['test', '--aot-program-file', 'value.test.ts'], { encoding: 'utf8' });
+      expect(result.status).toBe(1);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('--aot-program-file has to be the first argument');
+    }
+    for (const option of options.filter((option) => option !== '--aot-program-file')) {
       expect(partitionBunTestArguments([option, 'value.test.ts']).selectors).toEqual([]);
     }
   });
@@ -1759,6 +1773,7 @@ describe('runDeterministicTests lifecycle', () => {
     const groupSignals: NodeJS.Signals[] = [];
     let killedSelf: ShutdownSignal | undefined;
     await runDeterministicTests({
+      argv: ['scripts/test-deterministic.test.ts'],
       mkdtempSync: () => testRoot,
       tmpdir: () => tmpdir(),
       spawn: () => ({

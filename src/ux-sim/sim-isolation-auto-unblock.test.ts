@@ -2,6 +2,8 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { APPARMOR_USERNS_SYSCTL, SIM_PROXY_BLOCK_ENV, sandboxedRunnerCommand, sandboxIsolationEvents } from './world.js';
 
 describe('SIM-ISOLATION-AUTO-UNBLOCK', () => {
@@ -28,6 +30,22 @@ describe('SIM-ISOLATION-AUTO-UNBLOCK', () => {
     expect(sandboxIsolationEvents({ command: 'unshare', args: [], isolation: 'os', lifted: 'L' })).toEqual([{ kind: 'isolation-auto-unblocked', detail: 'L' }]);
     expect(sandboxIsolationEvents({ command: 'bun', args: [], isolation: 'in-process', note: 'N', lifted: 'L' }))
       .toEqual([{ kind: 'isolation-auto-unblocked', detail: 'L' }, { kind: 'isolation-in-process', detail: 'N' }]);
+  });
+  test('the sandbox cannot bypass a sealed host file', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sim-sealed-'));
+    const file = join(root, 'sealed');
+    try {
+      writeFileSync(file, 'original'); chmodSync(file, 0o444);
+      const prior = process.env.ELANOUS_SIM_NO_AUTO_UNBLOCK;
+      process.env.ELANOUS_SIM_NO_AUTO_UNBLOCK = '1';
+      let c: ReturnType<typeof sandboxedRunnerCommand>;
+      try { c = sandboxedRunnerCommand(root, process.cwd()); }
+      finally { if (prior === undefined) delete process.env.ELANOUS_SIM_NO_AUTO_UNBLOCK; else process.env.ELANOUS_SIM_NO_AUTO_UNBLOCK = prior; }
+      const script = 'try { require("node:fs").writeFileSync(process.argv[1], "tampered"); process.exit(2); } catch (e) { if (e.code !== "EACCES") process.exit(3); }';
+      const out = spawnSync(c.command, [...c.args, '-e', script, file], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, ...(c.env ?? {}) } });
+      expect(out.status).toBe(0);
+      expect(readFileSync(file, 'utf8')).toBe('original');
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
   test('os sandbox keeps 127.0.0.1 loopback reachable for local bridge scenes', () => {
     if (process.platform !== 'darwin' && process.platform !== 'linux') return;

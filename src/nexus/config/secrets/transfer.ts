@@ -1,3 +1,4 @@
+import { withoutMyInfo } from '../../../browser-shared/my-info-policy.js';
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -51,7 +52,7 @@ export async function encryptSecretBundle(secrets: SecretsFile, passphrase: stri
   const key = await scrypt(passphrase, salt, 32, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p, maxmem: 64 * 1024 * 1024 }) as Buffer;
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   cipher.setAAD(Buffer.from(`${FORMAT}:${VERSION}`));
-  const plaintext = Buffer.from(JSON.stringify(validateSecrets(secrets)), 'utf8');
+  const plaintext = Buffer.from(JSON.stringify(validateSecrets({ ...secrets, secrets: withoutMyInfo(secrets.secrets) })), 'utf8');
   try {
     const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
     const bundle: EncryptedSecretBundle = {

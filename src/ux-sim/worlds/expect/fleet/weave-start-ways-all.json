@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-START-WAYS-ALL": {
+      "expect": "green",
+      "reason": "Same-size event declaration changes route and redelivery deduplicates",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

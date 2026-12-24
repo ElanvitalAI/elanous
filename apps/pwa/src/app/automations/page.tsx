@@ -1,39 +1,118 @@
 'use client';
 
 // Automations (user term · 대표 12-07 21:3x · internal = nexus triggers) — the desktop rail's ⏰ item (DESKTOP-RAIL-EMOJI-MENU)
-// and the chat ScheduleCard's «Automations» link land here: the schedules the daemon lists (GET /v1/schedules).
-import { useEffect, useState } from 'react';
+// and the chat ScheduleCard's link land here. The person's own Automations first, with their title, a readable time, Stop and Delete;
+// every other schedule the daemon lists stays folded below (GET /v1/schedules).
+import { useCallback, useEffect, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { useKorean, useWords } from '@/lib/screen-words';
+import { momentText, repeatText, zoneText } from '../../../../../src/domains/schedule-words';
 
-interface Automation { id: string; name: string; state: string; next: string[] }
+interface Schedule {
+  id: string; name: string; state: string; next: string[]; registryEnabled?: boolean;
+  automation?: { id: string; title: string; rule: string; timeZone: string; old?: boolean; conversationGone?: boolean } | null;
+  lastRun?: { at: string; status: string | null } | null;
+}
 
 export default function AutomationsPage() {
   const { client } = useDaemon();
-  const [rows, setRows] = useState<Automation[] | null>(null);
+  const korean = useKorean();
+  const words = useWords();
+  const [rows, setRows] = useState<Schedule[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const read = useCallback(() => client.fetchJson<{ schedules?: Schedule[] }>('/v1/schedules?includeOff=1'), [client]);
   useEffect(() => {
     let live = true;
-    client.fetchJson<{ schedules?: Automation[] }>('/v1/schedules')
+    read()
       .then((body) => { if (live) setRows(body.schedules ?? []); })
       .catch((cause: unknown) => { if (live) setError(cause instanceof Error ? cause.message : String(cause)); });
     return () => { live = false; };
-  }, [client]);
+  }, [read]);
+  const act = async (id: string, action: 'enable' | 'disable' | 'delete' | 'move'): Promise<void> => {
+    if (busy) return;
+    setBusy(true); setProblem(null);
+    try {
+      const done = await client.fetchJson<{ error?: string }>('/v1/schedules/action', { method: 'POST', body: JSON.stringify({ action, id, ...(action === 'delete' ? { confirm: true } : {}) }) });
+      if (done.error) setProblem(done.error);
+      setDeleting(null);
+      setRows((await read()).schedules ?? []);
+    } catch (cause) { setProblem(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  };
+  const mine = (rows ?? []).filter((row) => row.automation);
+  const others = (rows ?? []).filter((row) => !row.automation && row.state !== 'off');
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  /** `running` for longer than a run may take (30 minutes) = the service ended in the middle. */
+  const lastText = (row: Schedule, timeZone: string): string => {
+    if (!row.lastRun) return row.automation?.old ? '' : words('It has not run yet.');
+    if (row.lastRun.status === 'running' && Date.now() - Date.parse(row.lastRun.at) < 31 * 60_000) return words('Running now');
+    const at = words('Last run: {when}', { when: momentText(row.lastRun.at, korean, timeZone) });
+    return row.lastRun.status === 'ok' || row.lastRun.status === null ? at : `${at}. ${words('The last run did not finish.')}`;
+  };
+  /** Every state is said; one this page does not know is shown as the service wrote it, never as a missed run. */
+  const stateText = (state: string): string =>
+    state === 'live' || state === 'on' ? words('On') : state === 'firing' ? words('Running now') : state === 'off' || state === 'paused' ? words('Stopped')
+      : state === 'stale' ? words('It did not run when it should') : state;
+  const button = 'rounded-md border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50';
   return (
     <div className="mx-auto max-w-3xl space-y-4 px-6 py-6" data-el="automations.page">
-      <h1 className="text-lg font-semibold">Automations</h1>
-      {error && <p className="text-sm text-destructive" data-el="automations.error">Could not load automations: {error}</p>}
-      {!error && rows === null && <p className="text-sm text-muted-foreground">Loading…</p>}
-      {rows && rows.length === 0 && <p className="text-sm text-muted-foreground" data-el="automations.empty">No automations yet — ask in Chat to run something on a schedule.</p>}
-      {rows && rows.length > 0 && (
-        <ul className="divide-y divide-border rounded-md border border-border" data-el="automations.list">
-          {rows.map((row) => (
-            <li key={row.id} className="flex items-center gap-3 px-4 py-2 text-sm" data-el={`automations.row.${row.id}`}>
-              <span className="font-medium">{row.name}</span>
-              <span className="text-xs text-muted-foreground">{row.state}</span>
-              {row.next[0] && <span className="ml-auto text-xs tabular-nums text-muted-foreground">next {row.next[0]}</span>}
-            </li>
-          ))}
-        </ul>
+      <h1 className="text-lg font-semibold">{words('Automations')}</h1>
+      {error && <p className="text-sm text-destructive" data-el="automations.error">{words('Could not load automations: {why}', { why: error })}</p>}
+      {problem && <p className="text-sm text-destructive" role="alert" data-el="automations.problem">{words('It could not be changed: {why}', { why: words(problem) })}</p>}
+      {!error && rows === null && <p className="text-sm text-muted-foreground">{words('Loading…')}</p>}
+      {rows && mine.length === 0 && <p className="text-sm text-muted-foreground" data-el="automations.empty">{words('No automations yet. Ask in the chat, for example: «Every Monday at 9, summarize my open tasks.»')}</p>}
+      {mine.length > 0 && (
+        <>
+          <ul className="divide-y divide-border rounded-md border border-border" data-el="automations.list">
+            {mine.map((row) => {
+              const { title, rule, timeZone, old, conversationGone } = row.automation!;
+              const on = row.state !== 'off';
+              return (
+                <li key={row.id} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm" data-el={`automations.row.${row.id}`} data-on={on}>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium">{title}</div>
+                    <div className="text-xs text-muted-foreground">{repeatText(rule, korean) ?? words('When: {when}', { when: on && row.next[0] ? momentText(row.next[0], korean, timeZone) : '' })}</div>
+                    {timeZone !== here && <div className="text-xs text-muted-foreground">{words('Time zone: {zone}', { zone: zoneText(timeZone, korean) })}</div>}
+                    <div className="text-xs text-muted-foreground">{on ? (row.next[0] ? words('Next: {when}', { when: momentText(row.next[0], korean, timeZone) }) : '') : words(conversationGone ? 'Stopped: its conversation was deleted.' : 'Stopped')}</div>
+                    <div className="text-xs text-muted-foreground">{lastText(row, timeZone)}</div>
+                    {old && <div className="text-xs text-muted-foreground">{words('Set the old way: its answers do not come to a chat.')}</div>}
+                  </div>
+                  {deleting === row.id ? (
+                    <>
+                      <span className="text-xs">{words('Delete for good?')}</span>
+                      <button type="button" className={button} disabled={busy} onClick={() => void act(row.id, 'delete')}>{words('Delete')}</button>
+                      <button type="button" className={button} disabled={busy} onClick={() => setDeleting(null)}>{words('Keep')}</button>
+                    </>
+                  ) : (
+                    <>
+                      {old && <button type="button" className={button} disabled={busy} onClick={() => void act(row.id, 'move')}>{words('Move to the new way')}</button>}
+                      <button type="button" className={button} disabled={busy} onClick={() => void act(row.id, on ? 'disable' : 'enable')}>{words(on ? 'Stop' : conversationGone ? 'Start again in a new chat' : 'Start again')}</button>
+                      <button type="button" className={button} disabled={busy} onClick={() => setDeleting(row.id)}>{words('Delete')}</button>
+                    </>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <p className="text-xs text-muted-foreground">{words('They run while this computer is on, also with the window closed. One missed while it was off runs once, when it is on again.')}</p>
+        </>
+      )}
+      {others.length > 0 && (
+        <details className="text-sm" data-el="automations.others">
+          <summary className="cursor-pointer text-xs text-muted-foreground">{words('Other schedules on this computer ({count})', { count: others.length })}</summary>
+          <ul className="mt-2 divide-y divide-border rounded-md border border-border">
+            {others.map((row) => (
+              <li key={row.id} className="flex items-center gap-3 px-4 py-2 text-xs" data-el={`automations.row.${row.id}`}>
+                <span className="min-w-0 flex-1 truncate">{row.name}</span>
+                <span className="shrink-0 text-muted-foreground">{stateText(row.state)}</span>
+                {row.next[0] && <span className="shrink-0 text-muted-foreground">{words('Next: {when}', { when: momentText(row.next[0], korean) })}</span>}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </div>
   );

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-486562": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-486562 synthetic reproduction",
+      "reason": "A stale working-board tick is rejected and a synthetic conductor observation and situation write restore fresh timestamps; historical outage cause is not established."
+    }
+  }
+}

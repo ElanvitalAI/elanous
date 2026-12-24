@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47985": {
+      "expect": "green",
+      "reason": "A ledger lock refusal must not be mistaken for memory pressure.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

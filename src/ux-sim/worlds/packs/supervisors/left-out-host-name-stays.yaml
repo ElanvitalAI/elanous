@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LEFT-OUT-HOST-NAME-STAYS
+    module: src/ux-sim/sim-world/supervisors/LEFT-OUT-HOST-NAME-STAYS.ts

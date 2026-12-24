@@ -29,7 +29,7 @@ const fakeAct = (over: Act): OnboardDeps['actuate'] => (step, host, _lease) => {
 };
 
 describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
-  test('source preparation failure writes onboarding to registry and excludes shard selection', () => {
+  test('source preparation failure writes onboarding to registry and excludes shard selection', async () => {
     const root = mkdtempSync(join(tmpdir(), 'spot-source-'));
     const ledger = join(root, 'world.jsonl'); const policy = join(root, 'facts.json'); const now = new Date();
     const previousLedger = process.env.RESOURCE_FACTS_LEDGER; const previousPolicy = process.env.RESOURCE_FACTS_POLICY;
@@ -41,7 +41,7 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
       resourceFacts(); // Prime the regular cache before the registry changes.
       const selected = () => hostsByTag('role:test-shard', { facts: resolveFacts({ actors: readWorldActors(ledger, now).actors, ledger: null, policy: { hosts: { 'spot-test': { paid: true, paidApproved: true, health: 'healthy' } } }, now }) });
       expect(selected()).toEqual(['spot-test']);
-      const result = onboardHost(root, 'spot-test', { requester: 'guardian-spot', reason: 'source test' }, {
+      const result = await onboardHost(root, 'spot-test', { requester: 'guardian-spot', reason: 'source test' }, {
         actuate: fakeAct({}), now: () => now, registryLedgerPath: ledger,
         sourceTree: () => {
           expect(selected()).toEqual([]);
@@ -58,7 +58,7 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
       rmSync(root, { recursive: true, force: true }); resetResourceFactsCache();
     }
   });
-  test('tsc routing rejects a spot immediately after cached ready becomes onboarding', () => {
+  test('tsc routing rejects a spot immediately after cached ready becomes onboarding', async () => {
     const root = mkdtempSync(join(tmpdir(), 'spot-cache-'));
     const ledger = join(root, 'world.jsonl'); const policy = join(root, 'facts.json'); const now = new Date();
     const oldLedger = process.env.RESOURCE_FACTS_LEDGER; const oldPolicy = process.env.RESOURCE_FACTS_POLICY;
@@ -69,7 +69,7 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
       expect(writeHost({ op: 'add', host: 'spot-test', kind: 'vm', by: 'GUARDIAN', reason: 'fixture', health: 'ready', addTags: ['role:test-shard'] }, { ledgerPath: ledger, now }).result).toBe('applied');
       liveWriteRows([{ host: 'spot-test', row: { verdict: 'ready', at: new Date(now.getTime() + 1000).toISOString(), failed: [] } }], ledger, now); // HOST-READINESS-GATE: probe passed after the health write
       expect(hostsFor('tsc', { capacity: null })).toContain('spot-test');
-      const result = onboardHost(root, 'spot-test', { requester: 'guardian-spot', reason: 'source test' }, {
+      const result = await onboardHost(root, 'spot-test', { requester: 'guardian-spot', reason: 'source test' }, {
         now: () => now, registryLedgerPath: ledger, actuate: fakeAct({}),
         sourceTree: () => {
           expect(hostsFor('tsc', { capacity: null })).not.toContain('spot-test');
@@ -85,7 +85,7 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
     }
   });
 
-  test('spot registry becomes ready only after source remeasurement and smoke', () => {
+  test('spot registry becomes ready only after source remeasurement and smoke', async () => {
     const root = mkdtempSync(join(tmpdir(), 'spot-source-ready-'));
     const ledger = join(root, 'world.jsonl'); const now = new Date();
     const policy = join(root, 'facts.json');
@@ -97,7 +97,7 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
       writeFileSync(policy, JSON.stringify({ hosts: { 'spot-test': { paid: true, paidApproved: true, health: 'healthy' } } }));
       expect(writeHost({ op: 'add', host: 'spot-test', kind: 'vm', by: 'GUARDIAN', reason: 'fixture', health: 'ready', addTags: ['role:test-shard'] }, { ledgerPath: ledger, now }).result).toBe('applied');
       const selected = () => hostsByTag('role:test-shard', { facts: resolveFacts({ actors: readWorldActors(ledger, now).actors, ledger: null, policy: { hosts: { 'spot-test': { paid: true, paidApproved: true, health: 'healthy' } } }, now }) });
-      const result = onboardHost(root, 'spot-test', { requester: 'guardian-spot', reason: 'source test' }, {
+      const result = await onboardHost(root, 'spot-test', { requester: 'guardian-spot', reason: 'source test' }, {
         now: () => now, registryLedgerPath: ledger,
         sourceTree: () => { expect(selected()).toEqual([]); return { id: 'source_tree_fresh', ok: true, remediated: true, detail: 'remeasured' }; },
         actuate: (step, ...args) => { if (step === 'smoke') { smokeCalled = true; expect(selected()).toEqual([]); return { status: 0, stdout: '{"task":"SPOT_TASK sha=0123456789abcdef0123456789abcdef01234567 secs=2 rc=0"}\n', stderr: '' }; } return fakeAct({})!(step, ...args); },
@@ -112,13 +112,13 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
     }
   });
 
-  test('spot rejects a successful smoke without a real-task receipt', () => {
+  test('spot rejects a successful smoke without a real-task receipt', async () => {
     const root = mkdtempSync(join(tmpdir(), 'spot-missing-receipt-'));
     const ledger = join(root, 'world.jsonl'); const savedSmoke = process.env.ELANOUS_RES_SMOKE_PR;
     try {
       process.env.ELANOUS_RES_SMOKE_PR = 'spot-task';
       writeFileSync(ledger, '');
-      const result = onboardHost(root, 'spot-test', { requester: 'guardian-spot', reason: 'source test' }, {
+      const result = await onboardHost(root, 'spot-test', { requester: 'guardian-spot', reason: 'source test' }, {
         registryLedgerPath: ledger, actuate: fakeAct({}),
         sourceTree: () => ({ id: 'source_tree_fresh', ok: true, remediated: true, detail: 'remeasured' }),
       });
@@ -131,13 +131,13 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
     }
   });
 
-  test('spot without a real-work smoke target remains onboarding', () => {
+  test('spot without a real-work smoke target remains onboarding', async () => {
     const root = mkdtempSync(join(tmpdir(), 'spot-no-smoke-'));
     const ledger = join(root, 'world.jsonl'); const savedSmoke = process.env.ELANOUS_RES_SMOKE_PR;
     try {
       delete process.env.ELANOUS_RES_SMOKE_PR;
       writeFileSync(ledger, '');
-      const result = onboardHost(root, 'spot-test', { requester: 'guardian-spot', reason: 'source test' }, {
+      const result = await onboardHost(root, 'spot-test', { requester: 'guardian-spot', reason: 'source test' }, {
         registryLedgerPath: ledger, actuate: fakeAct({}),
         sourceTree: () => ({ id: 'source_tree_fresh', ok: true, remediated: true, detail: 'remeasured' }),
       });
@@ -149,11 +149,11 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
     }
   });
 
-  test('a healthy new host → registered: ready.json ready · BOARD · pregate pool · onboard ledger · all steps rc 0', () => {
+  test('a healthy new host → registered: ready.json ready · BOARD · pregate pool · onboard ledger · all steps rc 0', async () => {
     const root = mkdtempSync(join(tmpdir(), 'onboard-door-'));
     try {
       const now = new Date('2026-12-02T05:00:00.000Z');
-      const r = onboardHost(root, 'newhost-a', { requester: 'OP', reason: 'msg:1 OP: 새 머신 편입' }, { actuate: fakeAct({}), now: () => now });
+      const r = await onboardHost(root, 'newhost-a', { requester: 'OP', reason: 'msg:1 OP: 새 머신 편입' }, { actuate: fakeAct({}), now: () => now });
       expect(r.outcome).toBe('registered');
       if (r.outcome !== 'registered') return;
       expect(r.detection).toEqual({ os: 'linux-ubuntu', cpus: 8, ramGiB: 32, container: 'none', wsl: false, ramBytes: 34359738368 });
@@ -170,7 +170,7 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  test('fail-closed at each stage: ready.json failed · no pregate pool · no ledger row · receipts.jsonl incident line', () => {
+  test('fail-closed at each stage: ready.json failed · no pregate pool · no ledger row · receipts.jsonl incident line', async () => {
     const smokeSaved = process.env.ELANOUS_RES_SMOKE_PR;
     process.env.ELANOUS_RES_SMOKE_PR = '41433'; // force the real smoke branch — identical to production, environment-independent
     try {
@@ -185,7 +185,7 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
       const root = mkdtempSync(join(tmpdir(), 'onboard-door-'));
       try {
         const now = new Date('2026-12-02T05:00:00.000Z');
-        const r = onboardHost(root, 'newhost-b', { requester: 'TC', reason: 'fail probe' }, { actuate: fakeAct(over), now: () => now });
+        const r = await onboardHost(root, 'newhost-b', { requester: 'TC', reason: 'fail probe' }, { actuate: fakeAct(over), now: () => now });
         expect(r.outcome).toBe('incident');
         if (r.outcome !== 'incident') continue;
         expect(r.host).toBe('newhost-b');
@@ -204,12 +204,12 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
     }
   });
 
-  test('a bad host token is refused before any actuator call', () => {
+  test('a bad host token is refused before any actuator call', async () => {
     let calls = 0;
     const act: OnboardDeps['actuate'] = () => { calls += 1; return { status: 0, stdout: '{}', stderr: '' }; };
     const root = mkdtempSync(join(tmpdir(), 'onboard-door-'));
     try {
-      const r = onboardHost(root, 'bad host; rm -rf', { requester: 'OP', reason: 'x' }, { actuate: act, now: () => new Date('2026-12-02T05:00:00.000Z') });
+      const r = await onboardHost(root, 'bad host; rm -rf', { requester: 'OP', reason: 'x' }, { actuate: act, now: () => new Date('2026-12-02T05:00:00.000Z') });
       expect(r.outcome).toBe('incident');
       expect(calls).toBe(0);
     } finally { rmSync(root, { recursive: true, force: true }); }

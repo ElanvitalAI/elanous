@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-MAIN-RED-A31051B7E163-PROOF":{"expect":"green","greenSince":"2026-12-23","reason":"Simulates retry after a failed capsule and harvest of an open PR; does not prove a real repair PR exists."}}}

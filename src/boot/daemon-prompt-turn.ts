@@ -1,4 +1,6 @@
+import { rememberConversationAttachments } from '../browser-shared/browser-file-authority.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
+import { toolFailure } from '../acp/tool-outcome.js';
 import type { ResearchSourceAttribution, ResearchSourceUsage } from '../core-turn/types.js';
 import { classifyShortQuestion } from '../chat/short-question.js';
 import { RESEARCH_ROUTE_WEB_TOOLS } from '../core-turn/research-route.js';
@@ -358,6 +360,10 @@ export async function runDaemonPromptTurn(opts: {
   let researchSourceUsage: ResearchSourceUsage | undefined;
   let researchSourceAttribution: ResearchSourceAttribution | undefined;
   const turnOrigin = coreTurnOriginOfInputSource(request.source?.kind);
+  // Only a person's turn attaches a file: not a scheduled one, not one a tool or another agent (/a2a) started.
+  if (turnOrigin !== 'machine' && !(request.source?.kind === 'daemon-api' && request.source.route === '/a2a')) {
+    rememberConversationAttachments(request.sessionId, opts.promptBlocks ?? []);
+  }
   const result = await runCoreTurn({
     sessionId: request.sessionId,
     userText: request.userText,
@@ -427,7 +433,7 @@ export async function runDaemonPromptTurn(opts: {
                   opts.onToolResultMeta({
                     id: call.id,
                     name: call.name,
-                    ok: true,
+                    ok: toolFailure(call.result) === null,
                     ...(summary !== undefined ? { summary } : {}),
                     ...(call.result !== undefined ? { result: call.result } : {}),
                   });

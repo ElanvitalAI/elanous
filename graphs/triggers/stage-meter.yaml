@@ -6,7 +6,7 @@
 graph_id: stage-meter
 version: 1
 supervisors:
-  - { ref: 'loop:tc-super-agent@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:tc-super-agent@2', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: TC 단계 계기판 — 착지/h · 초록/h · 단계 대기 측정 한 줄
   managed_by: trigger-registry
@@ -25,11 +25,11 @@ loop:
 entry_node: measure
 terminal_nodes: [done, failed]
 nodes:
-  - { node_id: measure, kind: observe, recipe: 'cmd:stage-meter-node', input: { operation: measure }, max_visits: 1 }
+  - { node_id: measure, kind: observe, recipe: 'cmd:stage-meter-node', input: { operation: measure, refresh_min: &refresh_min 12 }, max_visits: 1 }
   # situation.json had no scheduled writer after op-pulse retired (12-18); BRD refuses it after 30 min. Own node = own time limit.
-  - { node_id: situation, kind: observe, recipe: 'cmd:stage-meter-node', input: { operation: situation, refresh_min: 12 }, max_visits: 1 }
+  - { node_id: situation, kind: observe, recipe: 'cmd:stage-meter-node', input: { operation: situation, refresh_min: *refresh_min }, max_visits: 1 }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:
-  - { from: measure, on: outcome, map: { ok: situation, fail: failed, error: failed } }
+  - { from: measure, on: outcome, map: { ok: done, due: situation, fail: failed, error: failed } }
   - { from: situation, on: outcome, map: { ok: done, fail: failed, error: failed } }

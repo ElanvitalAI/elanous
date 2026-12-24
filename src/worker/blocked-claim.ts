@@ -32,6 +32,10 @@ const KINDS: Readonly<Record<BlockedKind, { readonly means: string; readonly unp
 /** A body may also use the short form of a mission's result line: `blocked=access:<claim>`. */
 const LINE = /^[ \t>*-]*(?:CHILD_HARNESS_END blocked[ \t]+|.*\bblocked=)(?:([a-z-]+)[ \t]*:[ \t]*)?(.*)$/gm;
 
+/** The end that `src/agent/runner.ts` teaches every subagent: `BLOCKED: <reason> · <what you tried>`, alone or after its result line. On 12-24
+ *  nine bodies in two and a half hours ended with it and none of them asked RUN-DOCTOR, because only the fleet's own line was read. */
+export const blockedInOwnWords = (said: string): boolean => /^[ \t>*`-]*(?:CHILD_RESULT \S+ .*?)?\bBLOCKED:[ \t]*\S/m.test(said);
+
 /** Take a blocked end only with a kind and evidence that was checked; otherwise say what is missing and send the body on. */
 export function judgeBlockedClaim(input: BlockedClaimInput): BlockedVerdict {
   const line = [...input.said.matchAll(LINE)].at(-1), kind = line?.[1], claim = (line?.[2] ?? '').trim();

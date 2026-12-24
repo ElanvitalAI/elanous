@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GH-DOOR-ASKS-IF-CHANGED
+    module: src/ux-sim/sim-world/supervisors/GH-DOOR-ASKS-IF-CHANGED.ts

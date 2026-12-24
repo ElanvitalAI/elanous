@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494604": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-494604",
+      "reason": "The existing hand test passes, an isolated hand board finds its proof, and E4 resumes after a changed head or supplied scene. Live board registration is not measured."
+    }
+  }
+}

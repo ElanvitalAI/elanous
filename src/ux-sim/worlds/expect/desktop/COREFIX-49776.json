@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"desktop/COREFIX-49776":{"expect":"green","greenSince":"SC-1759","reason":"Failed recipes and deleted ledgers cannot present a stale screen run."}}}

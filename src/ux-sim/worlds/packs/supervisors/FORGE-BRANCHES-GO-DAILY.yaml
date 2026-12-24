@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FORGE-BRANCHES-GO-DAILY
+    module: src/ux-sim/sim-world/supervisors/FORGE-BRANCHES-GO-DAILY.ts

@@ -100,3 +100,44 @@ test('a completed recipe shows its measured revision and model-call badge', asyn
   await act(async () => root.render(createElement(BrowserWidget, { data: { ...data, chips: ['r2 · LLM 0'] }, streaming: false })));
   expect(host.querySelector('[data-elanous-recipe-badge]')?.textContent).toBe('r2 · LLM 0');
 });
+
+test('a minutes-long wait is one Korean line with reason, minutes, percentage, deadline and Stop; two Esc presses stop it', async () => {
+  Object.defineProperty(navigator, 'language', { value: 'ko-KR', configurable: true });
+  const running: BrowserWidgetData = { ...data, live: true, step: 'Wait for the model',
+    steps: [{ id: 'wait-call', text: 'Wait for the model', status: 'running', session, waiting: true }] };
+  let stopped = 0;
+  const onStop = () => { stopped++; };
+  window.addEventListener('elanous:chat-stop', onStop);
+  try {
+    await act(async () => root.render(createElement(BrowserWidget, { data: running, streaming: true })));
+    const frame: BrowserActorFeedFrame = { session, ended: false, events: [{ ...ev(1, 'page-wait'), pageWait: {
+      reason: 'the model to finish', startedAt: 0, elapsedMs: 240000, deadline: 900000, percent: 75,
+    } }] };
+    await act(async () => { window.dispatchEvent(new window.CustomEvent(BROWSER_ACTOR_FEED_EVENT, { detail: frame })); });
+    expect(host.querySelector('[data-elanous-browser-widget]')?.getAttribute('data-elanous-browser-widget')).toBe('line');
+    expect(host.textContent).toContain('기다리는 중, 4분');
+    expect(host.textContent).toContain('the model to finish');
+    expect(host.textContent).toContain('75%'); expect(host.textContent).toContain('까지');
+    const stop = host.querySelector<HTMLButtonElement>('[data-elanous-action="browser-widget-stop"]')!;
+    expect(stop.textContent).toBe('멈추기');
+    await act(async () => { stop.click(); }); expect(stopped).toBe(1);
+    const escape = () => window.dispatchEvent(Object.assign(new window.Event('keydown'), { key: 'Escape' }));
+    await act(async () => { escape(); }); expect(stopped).toBe(1);
+    await act(async () => { escape(); }); expect(stopped).toBe(2);
+    await act(async () => { window.dispatchEvent(new window.CustomEvent(BROWSER_ACTOR_FEED_EVENT, { detail: { session, events: [], ended: true } })); });
+    expect(host.textContent).toContain('이전 버튼을 다시 누르지 말고');
+  } finally { window.removeEventListener('elanous:chat-stop', onStop); }
+});
+
+test('a new message aborts a visible wait with its own reason before it is queued', async () => {
+  const { stopBrowserWaitForMessage } = await import('@/lib/browser-activity');
+  const controller = new AbortController();
+  expect(stopBrowserWaitForMessage(controller)).toBe(false);
+  const running: BrowserWidgetData = { ...data, live: true, steps: [{ id: 'wait-new-message', text: 'Wait', status: 'running', session, waiting: true }] };
+  await act(async () => root.render(createElement(BrowserWidget, { data: running, streaming: true })));
+  await act(async () => { window.dispatchEvent(new window.CustomEvent(BROWSER_ACTOR_FEED_EVENT, { detail: { session, ended: false,
+    events: [{ ...ev(1, 'page-wait'), pageWait: { reason: 'model', startedAt: 0, elapsedMs: 60000, deadline: 900000 } }] } })); });
+  expect(stopBrowserWaitForMessage(controller)).toBe(true);
+  expect(controller.signal.aborted).toBe(true);
+  expect(controller.signal.reason.message).toBe('new-message');
+});

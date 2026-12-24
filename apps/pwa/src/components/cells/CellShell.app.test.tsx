@@ -165,3 +165,18 @@ test('shell notifications leave Chat selected and both Mac split shortcuts switc
   await act(async () => { key('D', { metaKey: true, shiftKey: true }); });
   expect(mode()).toBe('terminal');
 });
+
+test('the web page (no desktop shell) goes from the first render through its loaded layout to a later render', async () => {
+  // Before the layout is read the shell returns early; a hook after that return changes the hook count and React throws.
+  const errors: unknown[] = [];
+  const error = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args[0]); };
+  try {
+    await mount(false);
+    expect(host.querySelector('[data-cells]')).not.toBeNull();
+    expect(host.textContent).toContain('chat');
+    await mount(false);
+    expect(host.textContent).toContain('chat');
+  } finally { console.error = error; }
+  expect(errors.map(String).filter((line) => /hook/i.test(line))).toEqual([]);
+});

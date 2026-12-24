@@ -124,14 +124,14 @@ export async function carryProof(root: string) {
       },
     }, policy);
     const jobs = store.list();
-    const parks = rows.filter(e => e.event === 'train.parked' && jobs.some(j => j.key === e.jobKey && j.params.pr === String(e.pr)) && !e.until);
+    const parks = rows.filter(e => e.event === 'train.parked' && jobs.some(j => j.key === e.jobKey && j.params.pr === String(e.pr)) && typeof e.until === 'string');
     const wakes = rows.filter(e => e.event === 'train.unpark' && e.tick === 4 && e.why === 'cheap-check ended');
     const carried = rows.filter(e => e.event === (mode === 'bundle' ? 'train.landed' : 'individual.landed') && e.carriedFrom === base && e.tick === 4);
     const audited = readReceiptRows(receiptLedgerPath(dir)).filter(r => r.kind === 'carry' && r.writer === 'receipt-carry' && r.status === 'carry' && r.ref === base).length;
     return { audited, lands, jobs: jobs.length, checks, repairs, parks: parks.length, wakes: wakes.length, carried: carried.length,
       fresh: jobs.some(j => j.params.main === tip() && j.status === 'queued'),
       newHead: jobs.some(j => j.params.head === moved.head && j.params.main === mains[2]),
-      backoff: rows.some(e => e.event === 'train.parked' && !!e.until),
+      backoff: rows.some(e => e.event === 'train.parked' && !!e.until && !e.jobKey),
       held: rows.some(e => e.event === 'train.car-left' && e.outcome === 'held') };
   }
   const green = await run('green'), bundle = await run('bundle'), pinned = await run('pinned');

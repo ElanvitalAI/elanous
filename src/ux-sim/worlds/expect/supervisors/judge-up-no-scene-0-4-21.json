@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-UP-NO-SCENE-0-4-21": {
+      "expect": "green",
+      "greenSince": "2026-12-24 JUDGE-UP-NO-SCENE-0-4-21",
+      "reason": "A missing RX scene refuses and the real producer's five two-engine receipts meet the judge check."
+    }
+  }
+}

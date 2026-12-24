@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-30E5696C03FBE55D7529-PROOF": {
+      "expect": "green",
+      "reason": "Runs the named candidate test and the original main test in an isolated copy; main after merge remains unmeasured.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

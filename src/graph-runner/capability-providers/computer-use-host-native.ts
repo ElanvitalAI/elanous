@@ -28,6 +28,7 @@ import { afterApply, afterAttempt, cancelled, mustStop, type ActionOutcome } fro
 import { consumeDelivery, loadSupervisorPolicy } from './computer-use-supervisor.js';
 import { errorDialogDismissal } from './computer-use-error-dialog.js';
 import { nativeFrameCommand } from './computer-use-coordinates.js';
+import { planModalAction, selectActiveModal, type WindowObservation } from '../../rtcu/modal-stack.js';
 
 type Fields = Record<string, unknown>;
 type HostSession = Awaited<ReturnType<ComputerUseHost['bind']>>;
@@ -90,6 +91,10 @@ export interface DomLayer {
 
 export interface NativeHostOptions {
   dom?: DomLayer;
+  /** Host-provided, fresh native window observation; never taken from the planned command. */
+  observeModals?: (signal: AbortSignal) => Promise<readonly WindowObservation[]>;
+  /** Optional additional observer can only restrict, never replace, the native observation. */
+  additionalObserveModals?: (signal: AbortSignal) => Promise<readonly WindowObservation[]>;
   gateway: ComputerUseHost['gateway'];
   policy: ComputerUseHost['policy'];
   brain: (request: Fields, signal: AbortSignal) => Promise<NativeBrainSession>;
@@ -331,6 +336,49 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
             return reply(cmdId, { ...outcome, retry: false });
           }
         }
+        // The same fresh observation fences ordinary input, vault injection and recovery clicks.
+        const windowRefusal = async (input: NativeInputCommand): Promise<string | undefined> => {
+          for (const observe of [options.observeModals, options.additionalObserveModals]) {
+            if (!observe) continue;
+            let windows: readonly WindowObservation[];
+            try { windows = await observe(run); }
+            catch { return 'The window list could not be read.'; }
+            run.throwIfAborted();
+            if (!Array.isArray(windows) || !windows.length || windows.some(window => !window)) return 'Screen observation is incomplete.';
+            const targets = windows.filter(window => window?.approvedTarget === true);
+            if (targets.length > 1 || windows.some(window => !window || window.approvedApp !== brain.targetApp)) return 'Unexpected screen.';
+            let relevant = windows;
+            if (targets.length === 1) {
+              const target = targets[0]!;
+              const validBounds = (w: WindowObservation) => Array.isArray(w.bounds) && w.bounds.length === 4 &&
+                w.bounds.every(Number.isFinite) && w.bounds[2] > 0 && w.bounds[3] > 0;
+              if (!validBounds(target) || !Number.isFinite(target.z)) return 'Screen observation is incomplete.';
+              const [x, y, width, height] = target.bounds;
+              relevant = windows.filter(w => {
+                if (w === target) return false;
+                if (!Number.isFinite(w.z)) return true;
+                if (w.app === brain.targetApp && w.modal === true) return true;
+                if (w.z < target.z) return false;
+                if (!validBounds(w)) return true;
+                const [a, b, c, d] = w.bounds;
+                return a < x + width && x < a + c && b < y + height && y < b + d;
+              });
+              if (!relevant.length) continue;
+              if (relevant.some(w => w.app !== brain.targetApp)) return 'Unexpected screen.';
+            }
+            const selection = selectActiveModal(relevant);
+            if (selection.kind === 'dry-run') return selection.reason;
+            const mapped = nativeFrameCommand(input, frame);
+            if (typeof mapped === 'string') return mapped;
+            const parts = mapped.line.trim().split(/\s+/);
+            const numbers = parts.slice(1).filter(part => /^-?\d+(?:\.\d+)?$/.test(part)).map(Number);
+            const point = mapped.target ?? (numbers.length >= 2 ? { x: numbers[0]!, y: numbers[1]! } : undefined);
+            if (!point || mapped.element || !['click', 'double_click', 'right_click'].includes(input.verb))
+              return 'Action target cannot be checked against the top modal.';
+            const plan = planModalAction(selection, point);
+            if (plan.mode === 'dry-run') return plan.reason;
+          }
+        };
         // Credential screens never reach the screen hand. Only an explicitly bound vault can sign in.
         const redacted = execution && frame ? screen!.ledger.redact(frame) : undefined;
         const credential = redacted?.masked.some(area =>
@@ -343,6 +391,8 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
             stopped = true;
             return refuse('Credential screen: use the bound vault sign-in path.');
           }
+          const windowReason = await windowRefusal({ cmdId, line: raw, verb, mode, targetApp: brain.targetApp });
+          if (windowReason) return refuse(windowReason);
           const vaultLine = 'vault sign-in';
           const begun = await afterApply(false, () => write('begin', cmdId, vaultLine));
           if (!begun.recorded) return reply(cmdId, begun);
@@ -370,6 +420,9 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
             stopped = true;
             if (dialog.kind === 'blocked' || !inputVerbs.has('click'))
               return refuse('Unrecognized dialog: human attention required.');
+            const windowReason = await windowRefusal({ cmdId, line: `click ${dialog.x} ${dialog.y}`, verb: 'click',
+              mode, targetApp: brain.targetApp, target: { x: dialog.x, y: dialog.y } });
+            if (windowReason) return refuse(windowReason);
             const recovery = 'Dismiss expected error dialog';
             const begun = await afterApply(false, () => write('begin', cmdId, recovery));
             if (!begun.recorded) return reply(cmdId, begun);
@@ -391,6 +444,8 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
         const input: NativeInputCommand = { cmdId, line: raw, verb, mode, targetApp: brain.targetApp,
           ...(record(cmd.target) && { target: cmd.target as NativeInputCommand['target'] }),
           ...(record(cmd.element) && { element: cmd.element as NativeInputCommand['element'] }) };
+        const windowReason = await windowRefusal(input);
+        if (windowReason) return refuse(windowReason);
         // Layer-up is decided after supervisor admission and scope checks, before either delivery.
         // Only a coordinate click is interchangeable here; typing and semantic actions retain their path.
         const dom = live && /^click\s+\d+\s+\d+$/u.test(raw.trim()) && options.dom

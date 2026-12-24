@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49873-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Real companion rotation with synthetic browser and vault, plus consent denial; checks password masking and receipts."
+    }
+  }
+}

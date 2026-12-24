@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: UNNAMED-CAUSE-NEEDS-NO-ANSWER
+    module: src/ux-sim/sim-world/fleet/unnamed-cause-needs-no-answer.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNDO-RECORD-KEEPS-THE-WHOLE-RED": {
+      "expect": "green",
+      "greenSince": "SC-920",
+      "reason": "Undo records preserve the differing values and old seals."
+    }
+  }
+}

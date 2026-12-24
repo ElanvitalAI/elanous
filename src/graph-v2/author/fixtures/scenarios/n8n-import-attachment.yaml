@@ -8,9 +8,13 @@ entry: feed
 nodes:
   - { id: feed, type: extract, requires: extract.item@1, with: { url: "https://example.test/feed" } }
   - { id: digest, type: judge }
+  - id: allow-send
+    type: hitl
+    hitl: { options: [{ key: y, exit: approved }, { key: N, exit: rejected, default: true }] }
   - { id: send, type: notify, requires: notify.channel@1, with: { text: "$feed.result.text", kind: notify } }
 edges:
   - { from: feed, on: outcome, map: { ok: digest, fail: failed } }
-  - { from: digest, on: outcome, map: { ok: send, fail: done } }
+  - { from: digest, on: outcome, map: { ok: allow-send, fail: done } }
+  - { from: allow-send, on: outcome, map: { approved: send, rejected: done } }
   - { from: send, to: done }
 terminal: [done, failed]

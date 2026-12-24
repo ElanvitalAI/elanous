@@ -256,6 +256,10 @@ export interface ElanousTermOutputPayload {
    *  (≤ 8 KB each). Subscribers may need to accumulate for line
    *  framing; see `addRawOutputTap` (T7c1). */
   data: string;
+  /** The shell's count of printed characters after this piece, and before it when nothing was left out: a page that lost
+   *  its line goes on from there. */
+  at?: number;
+  from?: number;
 }
 
 export interface ElanousTermExitPayload {
@@ -360,7 +364,8 @@ export function parseElanousTermEnvelope(
       if (typeof payload.data !== 'string') return null;
       return {
         method,
-        payload: { terminalId: payload.terminalId, data: payload.data },
+        payload: { terminalId: payload.terminalId, data: payload.data,
+          ...(typeof payload.at === 'number' ? { at: payload.at } : {}), ...(typeof payload.from === 'number' ? { from: payload.from } : {}) },
       };
     }
     if (method === 'terminalExit') {

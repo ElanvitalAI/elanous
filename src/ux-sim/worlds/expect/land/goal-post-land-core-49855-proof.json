@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-49855-PROOF": {
+      "expect": "green",
+      "reason": "Review repairs in #51915 are exercised through the ops scene and existing launcher proof; an unknown original identity remains unresolved.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

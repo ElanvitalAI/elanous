@@ -13,6 +13,10 @@ import type { ChatBlock } from './chat-runtime';
  *  ⛔ 그 글자는 «버그»가 아니라 **LLM 대화 재현용 표식**이다 ⇒ 데이터는 그대로 두고 «화면에만» 안 그린다. */
 
 describe('LLM 재현용 자리표시자를 가린다 — 데이터는 그대로 두고 화면에만', () => {
+  it('retains an interrupted answer and its ended tool identifiers', () => {
+    const halfAnswer = { turnId: 'turn-1', tools: [{ id: 'cmd-1', name: 'command', state: 'completed' }] };
+    expect(restorableChatMessages([{ role: 'assistant', content: 'half', halfAnswer }], 0)).toMatchObject([{ text: 'half', incomplete: true, halfAnswer }]);
+  });
   it('matches only a line that is entirely the placeholder', () => {
     expect(isLlmReplayPlaceholderLine('[tool_use]')).toBe(true);
     expect(isLlmReplayPlaceholderLine('[tool_result]')).toBe(true);
@@ -405,5 +409,15 @@ describe('복원 — 툴 결과의 이미지', () => {
     const trace = { role: 'tool', content: '⚙️', toolName: 'srv__gen', toolResult: imageResult };
     const out = restorableChatMessages([trace, trace, { role: 'assistant', content: '완료.' }], 0);
     expect(out.at(-1)!.blocks!.filter((b) => b.kind === 'image')).toHaveLength(1);
+  });
+
+  it('draws the schedule card again, once, when a chat is reopened', () => {
+    const proposal = { id: 'p1', title: 'Morning note', rule: '0 8 * * *', timezone: 'Asia/Seoul', humanRule: 'Every day at 08:00', nextRuns: ['2026-12-25T23:00:00.000Z'], action: { kind: 'prompt', text: 'Write the note.' } };
+    const trace = { role: 'tool', content: '⚙️ propose_schedule', toolName: 'propose_schedule', toolArgs: '{}', toolResult: JSON.stringify({ ok: true, proposal }) };
+    const blocks = restorableChatMessages([{ role: 'user', content: 'Every day at 8' }, trace, { role: 'assistant', content: 'Here is the card.' }], 0).at(-1)!.blocks!;
+    expect(blocks.filter((b) => b.kind === 'schedule').map((b) => b.kind === 'schedule' && b.proposal.id)).toEqual(['p1']);
+    // Another tool that happens to carry a proposal draws no schedule card.
+    const other = restorableChatMessages([{ ...trace, toolName: 'srv__other' }, { role: 'assistant', content: 'Done.' }], 0).at(-1)!.blocks!;
+    expect(other.some((b) => b.kind === 'schedule')).toBe(false);
   });
 });

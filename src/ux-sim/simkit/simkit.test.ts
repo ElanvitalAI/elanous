@@ -6,7 +6,8 @@ import { isSimKitRunTarget } from '../../cli/simkit-cli.js';
 import { touchedSimScenes } from './touched.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import { setOpsRootsForTesting } from '../../instance/test-write-guard.js';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
@@ -17,7 +18,7 @@ import { allocateSimIsolation, simkitHomeSlot, simkitPorts } from './isolation.j
 import { resolveSimKitPackRef } from './pack-ref.js';
 import { loadSimKitPolicy, parseSimKitPolicy, SIMKIT_POLICY_FILE } from './policy.js';
 import { buildSimKitReceipt, type SimKitReceipt, type SimKitRunRow } from './receipt.js';
-import { parseSeeds } from './run.js';
+import { parseSeeds, simKitDefaultParent } from './run.js';
 import { planSimKitScene, writeSimKitScene } from './scaffold.js';
 
 
@@ -54,6 +55,14 @@ describe('hint-free KPI evidence', () => {
 });
 
 describe('SIMKIT-PORT-FIXTURES isolation', () => {
+  test('protected temporary roots are not used for sim universes', () => {
+    const protectedRoot = tmp('protected');
+    setOpsRootsForTesting([protectedRoot]);
+    try {
+      expect(simKitDefaultParent(join(protectedRoot, 'body', 'tmp'), 'simkit')).toBe(join(homedir(), '.cache', 'simkit'));
+      expect(simKitDefaultParent('/var/tmp', 'simkit')).toBe('/var/tmp/simkit');
+    } finally { setOpsRootsForTesting(null); }
+  });
   test('two parallel runs get disjoint port blocks, own state and config dirs', async () => {
     const parent = tmp('iso'); const locks = tmp('locks');
     const [a, b] = await Promise.all([

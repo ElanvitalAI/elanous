@@ -66,9 +66,7 @@ function writeDeliveryLedger(path: string, record: WeeklyAdvisorDeliveryLedger):
  * Pro+ 인가 → 7일 멱등 원장 확인 → 원장+비용(#39502) 집계 → 조언 생성 → 전달 → 성공 시에만 원장 기록.
  */
 export async function deliverWeeklySubscriptionAdvice(deps: WeeklyAdvisorDeliveryDeps): Promise<WeeklyAdvisorDeliveryResult> {
-  const grant = authorizeRouterFeature('router.subscription_advisor_monthly', {
-    currentTier: deps.membership ?? envMembershipResolver().currentTier,
-  });
+  const grant = authorizeRouterFeature('router.subscription_advisor_monthly', deps.membership ? { currentTier: deps.membership } : envMembershipResolver());
   if (!grant.allowed) {
     return { delivered: false, reason: `denied:${grant.reason}` };
   }

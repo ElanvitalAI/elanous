@@ -19,7 +19,12 @@ export const COPILOT_GOAL_POLICY_PATH = resolve(import.meta.dir, '../../graphs/p
 export interface CopilotBodyPolicy { readonly via: CopilotVia; readonly supply: string | null; readonly bin: string | null; readonly fit: Readonly<Record<string, number>> }
 
 export interface CopilotPolicy {
-  readonly clarify: { readonly llmRole: string; readonly maxTokens: number; readonly timeoutMs: number; readonly maxQuestions: number; readonly worldMaxFiles: number; readonly worldHeadBytes: number; readonly minChecks: number; readonly lookupEndings?: readonly string[]; readonly lookupWorkVerbs?: readonly string[]; readonly lookupAdnominalExceptions?: readonly string[] };
+  readonly clarify: { readonly llmRole: string; readonly maxTokens: number; readonly timeoutMs: number; readonly maxQuestions: number; readonly worldMaxFiles: number; readonly worldHeadBytes: number; readonly minChecks: number; readonly lookupEndings?: readonly string[]; readonly lookupWorkVerbs?: readonly string[]; readonly lookupAdnominalExceptions?: readonly string[];
+    readonly workWords?: readonly string[]; readonly drawnNouns?: readonly string[]; readonly drawnWorkNouns?: readonly string[]; readonly toldVerbs?: readonly string[]; readonly toldWorkWords?: readonly string[];
+    readonly openEndings?: readonly string[]; readonly openStarts?: readonly string[];
+    readonly webWords?: readonly string[]; readonly webWorkWords?: readonly string[]; readonly webMadeNouns?: readonly string[];
+    readonly boothWords?: readonly string[]; readonly boothWorkWords?: readonly string[];
+    readonly oneReply?: OneReplyWords };
   readonly plan: { readonly maxParts: number; readonly maxReplans: number; readonly kinds: readonly string[] };
   readonly bodies: Readonly<Record<CopilotBodyId, CopilotBodyPolicy>>;
   readonly modes: Readonly<Record<string, readonly CopilotBodyId[]>>;
@@ -27,7 +32,7 @@ export interface CopilotPolicy {
   readonly drive: { readonly partTimeoutMs: number; readonly maxMessagesPerPart: number; readonly messageMaxChars: number; readonly triesPerBody: number; readonly previewMaxBytes: number; readonly snapshotMaxFiles: number; readonly ignore: readonly string[] };
   readonly verify: { readonly commandTimeoutMs: number; readonly judgeMaxBytes: number };
   readonly loop: { readonly maxRounds: number };
-  readonly human: { readonly waitMs: number; readonly category: string };
+  readonly human: { readonly waitMs: number; readonly answerMaxChars: number; readonly category: string };
   readonly parity: { readonly maxPassRateDrop: number; readonly maxTurnsRatio: number; readonly maxExtraHumanAsks: number };
 }
 
@@ -57,6 +62,9 @@ const strs = (v: unknown, where: string): string[] => {
 export const DEFAULT_LOOKUP_WORK_VERBS: readonly string[] = ['만들', '만든', '작성', '생성', '정리', '준비', '그려', '그린', '써', '쓴', '써서', '써 ', '분석', '요약', '번역', '편집', '수정', '고쳐', '고친', '구현', '짜', '짠', '짜서'];
 export const DEFAULT_LOOKUP_TIME_NOUNS: readonly string[] = ['후', '후에', '뒤', '뒤에', '다음', '다음에', '이후', '이후에', '직후', '뒤로'];
 
+/** FIRST-LINE-ONE-REPLY-NO-CARD — the words by which a line shows that one chat answer is all it asks for (entry-draft.ts isOneReplyLine). */
+export interface OneReplyWords { readonly greetings: readonly string[]; readonly lengths: readonly string[]; readonly say: readonly string[]; readonly translate: readonly string[]; readonly work: readonly string[]; readonly maxChars: number }
+
 export function parseCopilotPolicy(text: string): CopilotPolicy {
   const doc = parseYaml(text) as unknown;
   if (!isObj(doc) || doc.version !== 1) throw new Error('copilot-goal policy: version 1 required');
@@ -83,7 +91,21 @@ export function parseCopilotPolicy(text: string): CopilotPolicy {
     clarify: { llmRole: str(c, 'llm_role', 'clarify'), maxTokens: num(c, 'max_tokens', 'clarify'), timeoutMs: num(c, 'timeout_ms', 'clarify'), maxQuestions: num(c, 'max_questions', 'clarify'),
       worldMaxFiles: num(c, 'world_max_files', 'clarify'), worldHeadBytes: num(c, 'world_head_bytes', 'clarify'), minChecks: num(c, 'min_checks', 'clarify'), lookupEndings: c.lookup_endings === undefined ? [] : strs(c.lookup_endings, 'clarify.lookup_endings').filter(Boolean),
       lookupWorkVerbs: c.lookup_work_verbs === undefined ? DEFAULT_LOOKUP_WORK_VERBS : strs(c.lookup_work_verbs, 'clarify.lookup_work_verbs').filter(Boolean),
-      lookupAdnominalExceptions: c.lookup_adnominal_exceptions === undefined ? DEFAULT_LOOKUP_TIME_NOUNS : strs(c.lookup_adnominal_exceptions, 'clarify.lookup_adnominal_exceptions').filter(Boolean) },
+      lookupAdnominalExceptions: c.lookup_adnominal_exceptions === undefined ? DEFAULT_LOOKUP_TIME_NOUNS : strs(c.lookup_adnominal_exceptions, 'clarify.lookup_adnominal_exceptions').filter(Boolean),
+      workWords: c.work_words === undefined ? [] : strs(c.work_words, 'clarify.work_words').filter(Boolean),
+      drawnNouns: c.drawn_nouns === undefined ? [] : strs(c.drawn_nouns, 'clarify.drawn_nouns').filter(Boolean),
+      drawnWorkNouns: c.drawn_work_nouns === undefined ? [] : strs(c.drawn_work_nouns, 'clarify.drawn_work_nouns').filter(Boolean),
+      toldVerbs: c.told_verbs === undefined ? [] : strs(c.told_verbs, 'clarify.told_verbs').filter(Boolean),
+      toldWorkWords: c.told_work_words === undefined ? [] : strs(c.told_work_words, 'clarify.told_work_words').filter(Boolean),
+      openEndings: c.open_endings === undefined ? [] : strs(c.open_endings, 'clarify.open_endings').filter(Boolean),
+      openStarts: c.open_starts === undefined ? [] : strs(c.open_starts, 'clarify.open_starts').filter(Boolean),
+      webWords: c.web_words === undefined ? [] : strs(c.web_words, 'clarify.web_words').filter(Boolean),
+      boothWords: c.booth_words === undefined ? [] : strs(c.booth_words, 'clarify.booth_words').filter(Boolean),
+      boothWorkWords: c.booth_work_words === undefined ? [] : strs(c.booth_work_words, 'clarify.booth_work_words').filter(Boolean),
+      webWorkWords: c.web_work_words === undefined ? [] : strs(c.web_work_words, 'clarify.web_work_words').filter(Boolean),
+      webMadeNouns: c.web_made_nouns === undefined ? [] : strs(c.web_made_nouns, 'clarify.web_made_nouns').filter(Boolean),
+      ...(isObj(c.one_reply) ? { oneReply: { greetings: strs(c.one_reply.greetings, 'clarify.one_reply.greetings'), lengths: strs(c.one_reply.lengths, 'clarify.one_reply.lengths'), say: strs(c.one_reply.say, 'clarify.one_reply.say'),
+        translate: strs(c.one_reply.translate, 'clarify.one_reply.translate'), work: strs(c.one_reply.work, 'clarify.one_reply.work'), maxChars: num(c.one_reply, 'max_chars', 'clarify.one_reply') } } : {}) },
     plan: { maxParts: num(p, 'max_parts', 'plan'), maxReplans: num(p, 'max_replans', 'plan'), kinds: strs(p.kinds, 'plan.kinds') },
     bodies,
     modes,
@@ -93,7 +115,7 @@ export function parseCopilotPolicy(text: string): CopilotPolicy {
       previewMaxBytes: num(d, 'preview_max_bytes', 'drive'), snapshotMaxFiles: num(d, 'snapshot_max_files', 'drive'), ignore: strs(d.ignore, 'drive.ignore') },
     verify: { commandTimeoutMs: num(v, 'command_timeout_ms', 'verify'), judgeMaxBytes: num(v, 'judge_max_bytes', 'verify') },
     loop: { maxRounds: num(l, 'max_rounds', 'loop') },
-    human: { waitMs: num(h, 'wait_ms', 'human'), category: str(h, 'category', 'human') },
+    human: { waitMs: num(h, 'wait_ms', 'human'), answerMaxChars: num(h, 'answer_max_chars', 'human'), category: str(h, 'category', 'human') },
     parity: { maxPassRateDrop: num(par, 'max_pass_rate_drop', 'parity'), maxTurnsRatio: num(par, 'max_turns_ratio', 'parity'), maxExtraHumanAsks: num(par, 'max_extra_human_asks', 'parity') },
   };
 }
@@ -164,10 +186,22 @@ export function parseCheck(x: unknown, i: number): CopilotCheck | null {
   return null;
 }
 
-export function parseClarified(text: string, policy: CopilotPolicy): Clarified | { readonly error: string } {
+/** The program of a command check can be started on this computer. A bare name is looked up on PATH (PATHEXT on Windows); Windows
+ *  answers `python` with a Store placeholder in WindowsApps that runs nothing. A path is the run's own business (it may be made). */
+export function programHere(program: string, which: (name: string) => string | null = (name) => Bun.which(name)): boolean {
+  if (/[\\/]/.test(program)) return true;
+  const at = which(program);
+  return !!at && !(/^python/i.test(program) && /[\\/]WindowsApps[\\/]/i.test(at));
+}
+
+export function parseClarified(text: string, policy: CopilotPolicy, here: (program: string) => boolean = programHere): Clarified | { readonly error: string } {
   const j = firstJson(text);
   if (!isObj(j)) return { error: 'clarify answer is not a JSON object' };
-  const checks = (Array.isArray(j.doneWhen) ? j.doneWhen : []).map(parseCheck).filter((c): c is CopilotCheck => c !== null);
+  const parsed = (Array.isArray(j.doneWhen) ? j.doneWhen : []).map(parseCheck).filter((c): c is CopilotCheck => c !== null);
+  // a check that cannot run here can never pass: the finished work would be reported as not finished (a homepage checked with python3
+  // on a PC without Python). It is left out while another check remains; alone it stays, so the person sees what is missing.
+  const runs = parsed.filter((c) => c.kind !== 'command' || here(c.argv[0]!));
+  const checks = runs.length >= Math.max(1, policy.clarify.minChecks) ? runs : parsed;
   const ids = new Set<string>();
   const doneWhen = checks.map((c) => { let id = c.id; while (ids.has(id)) id = `${id}x`; ids.add(id); return { ...c, id }; });
   const questions = (Array.isArray(j.questions) ? j.questions : []).filter((q): q is string => typeof q === 'string' && q.trim().length > 0).slice(0, policy.clarify.maxQuestions);

@@ -1,0 +1,15 @@
+schema: elan-sim-scene@1
+id: DOCTOR-GRAPH-ONLY
+title: Retired graph-only doctor diagnoses a slow land stage
+agent: bottleneck-doctor
+assumptions: { seed: 1, clock: "2026-12-13T06:20:00Z", llm: stub }
+tick_min: 1
+ticks:
+  - { wake: false, measures: { lands_per_hour: 9, greens_per_hour: 0 } }
+  - { wake: true }
+  - { wake: true }
+expect:
+  - { tick: 1, kind: acted, none: true }
+  - { tick: 2, kind: acted, row: prescribe, count: 1 }
+  - { tick: 3, kind: acted, row: prescribe, none: true }
+  - { kind: tick-stop, none: true }

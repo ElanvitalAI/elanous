@@ -33,3 +33,15 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
   - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-IMAGE-UNPROVEN
     module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-PROVES-FIRST
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-BUSY-FROM-START
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-OTHER-WORK-STAYS
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-EVERY-WAIT-ENDS
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-UNSAVED-AND-FOREIGN
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts
+  - id: SPOT-WARM-POOL-LEND-CLEAN-RETURN-SPLIT-IS-NO-FAIL
+    module: src/ux-sim/sim-world/fleet/spot-warm-pool-lend-clean-return.ts

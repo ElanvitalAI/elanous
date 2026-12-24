@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WAIT-SAYS-THE-SERVERS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The servers that take nothing are the reason, with their number."
+    },
+    "fleet/WAIT-SAYS-THE-SERVERS-ALL-FULL": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "With no server free the reason is each server's own."
+    },
+    "fleet/WAIT-SAYS-THE-SERVERS-DRAIN-IS-THE-REASON": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "When most servers are being emptied, that stays the reason."
+    }
+  }
+}

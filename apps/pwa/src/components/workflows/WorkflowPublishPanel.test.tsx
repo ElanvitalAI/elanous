@@ -53,7 +53,7 @@ test('publish panel shows empty guidance, closes and copies URL and curl; failed
 test('selected workflow bottom 게시 opens publish exclusive with history, from the saved YAML only', () => {
   const source = readFileSync(new URL('./WorkflowsPanel.tsx', import.meta.url), 'utf8');
   const publishView = source.match(/showPublish && selectedName && !creatingNew \? \([\s\S]*?<WorkflowPublishPanel[\s\S]*?\/>/);
-  const bottomActions = source.match(/<footer className="flex items-center justify-end[\s\S]*?<\/footer>/);
+  const bottomActions = source.match(/<footer className="[^"]*justify-end[\s\S]*?<\/footer>/);
   // 데몬이 받는 주소는 «저장된» 판의 트리거다 — 초안(draftYaml)이 아니라 상세 조회 값.
   expect(publishView?.[0]).toMatch(/yaml=\{detail\.data\?\.name === selectedName \? detail\.data\.yaml : ''\}/);
   expect(publishView?.[0]).not.toContain('draftYaml');

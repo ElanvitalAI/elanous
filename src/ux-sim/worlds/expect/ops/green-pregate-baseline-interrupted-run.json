@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-PREGATE-BASELINE-INTERRUPTED-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "A partial focused run cannot be used as a main baseline or accepted as a head."
+    }
+  }
+}

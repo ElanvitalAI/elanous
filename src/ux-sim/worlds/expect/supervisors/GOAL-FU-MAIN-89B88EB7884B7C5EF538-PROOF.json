@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-89B88EB7884B7C5EF538-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-89B88EB7884B7C5EF538",
+      "reason": "Runs the policy constants ratchet and exercises a repeated recovery placement and synthetic open-PR harvest through conductor nodes."
+    }
+  }
+}

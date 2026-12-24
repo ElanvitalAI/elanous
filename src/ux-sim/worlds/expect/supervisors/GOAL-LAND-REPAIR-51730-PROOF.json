@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51730-PROOF": {
+      "expect": "green",
+      "reason": "The council fixture and decision run, and landing admits only a same-head green receipt.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

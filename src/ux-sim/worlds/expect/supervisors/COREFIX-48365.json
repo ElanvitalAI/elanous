@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48365": {
+      "expect": "green",
+      "greenSince": "COREFIX-48365",
+      "reason": "A failed tailnet measurement preserves the collision's first sight and handoff deadline."
+    }
+  }
+}

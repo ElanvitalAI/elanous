@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/QUALITY-TESTS-SPLIT-BY-TIME": {
+      "expect": "green",
+      "reason": "The release gate plans a balanced synthetic set with each file once and median for an unknown file.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

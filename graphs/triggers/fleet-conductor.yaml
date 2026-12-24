@@ -62,7 +62,7 @@ edges:
   - { from: route, on: outcome, map: { goals: write, cards: harvest, none: harvest, ok: harvest, error: harvest, fail: harvest } }   # ROUND-SURVIVES-ONE-ERROR: a node that fails never skips the placement of what is ready
   - { from: write, on: outcome, map: { ok: verify, none: harvest, error: verify, fail: verify } }
   - { from: verify, on: outcome, map: { pass: harvest, ok: harvest, fail: harvest, error: harvest } }
-  - { from: harvest, on: outcome, map: { failures: autopsy, ok: execution, none: execution, error: execution, fail: execution } }
+  - { from: harvest, on: outcome, map: { failures: autopsy, cause-due: autopsy, ok: execution, none: execution, error: execution, fail: execution } }
   - { from: autopsy, on: outcome, map: { ok: execution, error: execution, fail: execution } }
   - { from: execution, on: outcome, map: { ok: place, error: place, fail: place } }
   - { from: place, on: outcome, map: { placed: cards, none: cards, refused: cards, ok: cards, error: cards, fail: cards } }

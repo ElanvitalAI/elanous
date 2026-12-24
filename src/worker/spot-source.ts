@@ -16,7 +16,12 @@ export function spotForge(origin: string) {
   return url && origin.replace(/\.git$/, '') === url.slice(0, -4) ? url : null;
 }
 
-export function spotBase(repo: string, ref = 'refs/remotes/origin/main') {
+/** The commit a goal starts on. A branch name is the branch on GitHub: a server's own `main` moves only when someone
+ * moves it (12-24: a goal with base `main` began on a commit of 11-27 and answered that there was nothing to change). */
+export function spotBase(repo: string, ref = 'refs/remotes/origin/main'): string {
+  if (!/^[a-f0-9]{40}$|^refs\/|^origin\/|^HEAD$/.test(ref)) {
+    try { return spotBase(repo, `refs/remotes/origin/${ref}`); } catch { /* a name that only this repository has */ }
+  }
   return gitText(repo, ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}']);
 }
 

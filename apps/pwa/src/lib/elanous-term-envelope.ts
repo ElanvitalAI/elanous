@@ -13,6 +13,9 @@ export type ElanousTermMethod = 'terminalOutput' | 'terminalExit' | 'terminalInp
 export interface ElanousTermOutputPayload {
   terminalId: string;
   data: string;
+  /** The shell's count of printed characters after this piece, and before it when nothing was left out. */
+  at?: number;
+  from?: number;
 }
 
 export interface ElanousTermExitPayload {
@@ -72,7 +75,8 @@ export function parseElanousTermEnvelope(text: string): ElanousTermEnvelope | nu
       if (typeof payload.data !== 'string') return null;
       return {
         method,
-        payload: { terminalId: payload.terminalId, data: payload.data },
+        payload: { terminalId: payload.terminalId, data: payload.data,
+          ...(typeof payload.at === 'number' ? { at: payload.at } : {}), ...(typeof payload.from === 'number' ? { from: payload.from } : {}) },
       };
     }
     if (method === 'terminalExit') {

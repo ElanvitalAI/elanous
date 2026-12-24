@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-TURN-ENDS-WITH-ITS-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-23 RELAY-TURN-ENDS-WITH-ITS-BODY",
+      "reason": "A memory-stopped body aborts its relay turn and the restarted body acquires it."
+    }
+  }
+}

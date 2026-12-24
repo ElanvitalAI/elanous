@@ -800,3 +800,26 @@ describe('#47545 repairPushNeed · repairPushMarkOf', () => {
     }
   });
 });
+
+test('a closed-r1 cap refusal routes a protected unresolved FAIL to delegation', () => {
+  const policy = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
+  const failed = { head: H0, verdict: 'fail', reviewer: 'reviewer', at: '2026-12-23T00:00:00Z', security: 0, must: 1,
+    proof: { findings: [{ text: 'data is lost', class: 'core' as const }] } };
+  const facts = base({ files: ['src/land-graph/review-hold.ts'], reviews: [failed], postLand: false,
+    budgetStop: () => ({ pr: 42831, head: H1, rounds: 5, why: 'r1-core-closed', at: '2026-12-23T01:00:00Z' }) });
+  expect(reviewAdmission(facts, policy)).toMatchObject({ admit: false, cls: 'review-fail' });
+  expect(reviewAdmission({ ...facts, budgetStop: undefined }, policy)).toMatchObject({ admit: false, cls: 'review-required' });
+});
+
+test('closed cap carries only the latest measured PASS after a FAIL', () => {
+  const policy = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
+  const failed = { head: H0, verdict: 'fail', reviewer: 'reviewer', at: '2026-12-22T00:00:00Z', security: 0, must: 1 };
+  const pass = { head: 'a'.repeat(40), verdict: 'pass', reviewer: 'reviewer', at: '2026-12-23T00:00:00Z', security: 0, must: 0 };
+  const stop = () => ({ pr: 42831, head: H1, rounds: 5, why: 'r1-core-closed', at: '2026-12-23T01:00:00Z' });
+  const facts = base({ files: ['src/agent-mission/review-loop.ts'], reviews: [failed, pass], postLand: true, repairPush: () => false, budgetStop: stop });
+  expect(reviewAdmission(facts, policy)).toMatchObject({ admit: true, via: 'clear' });
+  expect(reviewAdmission({ ...facts, budgetStop: undefined }, policy)).toMatchObject({ admit: false, cls: 'review-required' });
+  expect(reviewAdmission({ ...facts, reviews: [failed, { ...pass, security: undefined }] }, policy)).toMatchObject({ admit: false, cls: 'review-required' });
+  expect(reviewAdmission({ ...facts, reviews: [failed, { ...pass, at: failed.at }] }, policy)).toMatchObject({ admit: false, cls: 'review-required' });
+  expect(reviewAdmission({ ...facts, repairPush: () => null }, policy)).toMatchObject({ admit: false, cls: 'review-required' });
+});

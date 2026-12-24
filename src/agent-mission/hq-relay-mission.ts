@@ -1,3 +1,4 @@
+import { PAID_FALLBACK_ENV } from '../kit/resource-facts/paid-fallback-env.js';
 import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { atLeast, logWorkLimits, workLimits, WORK_LIMITS_ENV, type WorkLimits } from '../worker/work-limits.js';
@@ -85,6 +86,7 @@ export function relayMissionWorkerEnv(base: MissionEnv): MissionEnv {
   return {
     ...relayMissionToolEnv(base),
     ...pickEnv(base, [loadHqRelayMissionPolicy().urlEnv, 'ELANOUS_BRAIN_RELAY_TOKEN', 'ELANOUS_LLM_MODEL', 'ELANOUS_MISSION_RELAY_HOST', WORK_LIMITS_ENV]),
+    [PAID_FALLBACK_ENV]: '0',   // it thinks with HQ's subscription through the relay: it never starts to pay by itself
   };
 }
 

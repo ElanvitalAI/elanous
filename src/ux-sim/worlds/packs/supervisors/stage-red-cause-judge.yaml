@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: STAGE-RED-CAUSE-JUDGE
+    module: src/ux-sim/sim-world/supervisors/stage-red-cause-judge.ts

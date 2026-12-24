@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/GREEN-AUTOPSY-KEEPS-THE-FIRST-FAILURE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The shipped autopsy scene and independently pinned fleet cases preserve the original result with or without a writable row."
+    }
+  }
+}

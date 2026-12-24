@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HAND-FOLDER-COMES-BACK
+    module: src/ux-sim/sim-world/supervisors/HAND-FOLDER-COMES-BACK.ts

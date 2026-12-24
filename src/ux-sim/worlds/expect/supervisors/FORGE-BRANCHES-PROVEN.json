@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FORGE-BRANCHES-PROVEN": {
+      "expect": "green",
+      "reason": "A branch without a pull request goes only when git proves that main has its work and a pack that brings it back was read again; an old version put back, a file main never had, a sensitive name and a branch in use again stay.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

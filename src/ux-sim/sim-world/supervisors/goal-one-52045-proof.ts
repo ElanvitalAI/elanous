@@ -32,7 +32,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const plan = nodeExecution(d);
     nodePlace(d);
     const shipping = Object.values(readLedger(d).batches).filter(b => b.shipping).length;
-    const first = { before, after, shipping, limited: (plan.limited as { local: boolean }).local, launched: launched.length };
+    const first = { before, after, shipping, limited: !!(plan.limited as Record<string, true>)[host], launched: launched.length };
     // An unanswered status is not a shipping confirmation: it must not free a slot or clear the inspector.
     const c2 = rig(join(ctx.universeRoot, 'unknown'), 'NEW-UNKNOWN', () => false, {
       hosts: () => [host], readMission: () => ({ unreachable: 'unanswered' }),
@@ -42,7 +42,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     l2.batches = l.batches;
     writeFileSync(p2, JSON.stringify(l2));
     nodeHarvest(d2);
-    const unknown = { placed: hostBatchRoom(d2, readLedger(d2), host).placed, limited: (nodeExecution(d2).limited as { local: boolean }).local };
+    const unknown = { placed: hostBatchRoom(d2, readLedger(d2), host).placed, limited: !!(nodeExecution(d2).limited as Record<string, true>)[host] };
     const count = d.policy.yield.maxSilentMissions;
     const ok = count > 0 && first.before === count && first.after === 0 && first.shipping === count && !first.limited && first.launched === 1 && unknown.placed === count && unknown.limited;
     ctx.recorder.event('shipping-and-unknown', { first, unknown, count });

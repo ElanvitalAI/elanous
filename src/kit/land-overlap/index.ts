@@ -132,6 +132,9 @@ export function landOverlap(a: Side, b: Side, git?: Git, relevant: readonly stri
   return { paths, types, ratchets, verdict, ownFiles: a.files, mainFiles: b.files } as const;
 }
 
+/** No file and no ratchet in common, and the imports could not be read: nothing says that the two overlap. */
+export const onlyUnread = (o: Pick<ReturnType<typeof landOverlap>, 'paths' | 'types' | 'ratchets'>): boolean => o.types === null && !o.paths.length && !o.ratchets.length;
+
 export function mainOverlap(git: Git, head: string, main: string, since?: string, relevant?: readonly string[], includeAllOwn = false) {
   try {
     if (!/^[a-f0-9]{40}$/.test(main)) main = read(git, ['rev-parse', '--verify', main + '^{commit}']).trim();

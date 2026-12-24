@@ -52,7 +52,7 @@ test('a dead batch.pid without batch.err reads as a run that died (no prelaunch 
 
 test('a dead batch.pid keeps the tail of batch.err', () => {
   expect(readIn(work => { writeFileSync(join(work, 'batch.pid'), '999999\n'); writeFileSync(join(work, 'batch.err'), 'boom'); }))
-    .toEqual({ value: { died: 'boom' }, rc: '0' });
+    .toEqual({ value: { died: expect.stringMatching(/^boom\nlast word \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/) }, rc: '0' });
 });
 
 test('a finished batch prints its exit line and output', () => {

@@ -1,3 +1,4 @@
+import { HOME_DISK_DF } from '../kit/host-disk.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { listSshHosts } from '../ssh/ssh-hosts.js';
@@ -21,7 +22,7 @@ const REMOTE_PROBE_SCRIPT = [
   "printf '__FREE__\n'; free -b 2>&1",
   "printf '__VM_STAT__\n'; vm_stat 2>&1",
   "printf '__MEMSIZE__\n'; sysctl -n hw.memsize 2>&1",
-  "printf '__DF_ROOT__\n'; df -P / 2>&1",
+  `printf '__DF_ROOT__\n'; ${HOME_DISK_DF} 2>&1`,
   "printf '__DF_TMP__\n'; df -P /tmp 2>&1",
   // RES patrol leak watch: bun process count and summed RSS (KiB) — `ps -A -o rss=,comm=` works on Linux procps and macOS.
   "printf '__BUN__\n'; ps -A -o rss=,comm= 2>/dev/null | awk '$2 ~ /(^|\\/)bun$/ {n++; r+=$1} END {print n+0, r+0}'",

@@ -6,7 +6,7 @@ import {
 } from '../../ux-sim/sim-world/simkit/atelier-gen3d-recover.js';
 import { createSeatGen3dRunner } from '../studio-mcp/runner-seat.js';
 import { recoverGen3dOnSeat, runGen3dOnSeat } from './client.js';
-import { holdMicros, usd } from './policy.js';
+import { holdMicros, parseGrantPolicy, usd } from './policy.js';
 import { meshyAdapter } from './providers.js';
 import { makeGrantRelay } from './relay.js';
 
@@ -229,4 +229,57 @@ test('client runGen3dOnSeat & recoverGen3dOnSeat and runner-seat preserve reques
   });
   expect(runViaClient).toMatchObject({ ok: false, refusal: 'no-credit' });
   expect(f.meshy.calls.creates).toBe(1);
+});
+
+test('a finished model over the download cap keeps its number: after the cap is raised the same model arrives, paid once', async () => {
+  const f = fixture = gen3dRecoveryFixture({ finish: 'SUCCEEDED' });
+  const cap = f.policy.files.maxBytes;
+  f.policy.files.maxBytes = 10;
+  const lost = await f.run();
+  expect(lost).toMatchObject({ status: 200, body: { ok: true, request_id: '0193a1b2-task-0001', output: { fileStatus: 'unavailable' } } });
+  const before = f.ledger();
+  expect((await f.recover()).status).toBe(503); // still too large: the row stays open, nothing is charged
+  f.policy.files.maxBytes = cap;
+  const got = await f.recover();
+  expect(got.status).toBe(200);
+  expect(got.body.cost).toBe(usd(0));
+  expect(got.body.output?.modelUrl).toContain('/v1/grant/files/');
+  expect(f.meshy.calls.creates).toBe(1);
+  expect(f.ledger()).toEqual(before);
+  expect(f.cost()).toBe(f.price);
+  expect((await f.recover(f.other)).status).toBe(404);
+});
+
+test('the device is told the number of a paid model it did not get, and no number when the file arrived', async () => {
+  const f = fixture = gen3dRecoveryFixture({ finish: 'SUCCEEDED' });
+  const seatsPath = join(f.root, 'seats.json');
+  const imagePath = join(f.root, 'photo.jpg');
+  writeFileSync(seatsPath, JSON.stringify({ seats: [f.owner] }));
+  writeFileSync(imagePath, FAKE_MESHY_JPEG);
+  const cap = f.policy.files.maxBytes;
+  f.policy.files.maxBytes = 10;
+  const lost = await runGen3dOnSeat({ seatsPath, imagePath, job: f.job, outDir: f.root, fetch: f.fetch, now: f.now });
+  expect(lost).toMatchObject({ ok: false, refusal: 'engine-unavailable', requestId: '0193a1b2-task-0001' });
+  f.policy.files.maxBytes = cap;
+  const got = await recoverGen3dOnSeat({ seatsPath, requestId: '0193a1b2-task-0001', outDir: f.root, fetch: f.fetch });
+  expect(got.ok).toBeTrue();
+  expect(f.meshy.calls.creates).toBe(1);
+});
+
+test('a model that arrived does not say it was lost', async () => {
+  const f = fixture = gen3dRecoveryFixture({ finish: 'SUCCEEDED' });
+  const r = await f.run();
+  expect(r.body.output?.fileStatus).toBe('kept');
+  expect(r.body.request_id).toBeUndefined();
+});
+
+test('the shipped photo job asks Meshy for a fine model of a bounded size, with its bump and shine pictures', () => {
+  const f = fixture = gen3dRecoveryFixture();
+  expect(f.policy.jobs['image-to-3d-meshy']).toMatchObject({ meshyMaxFaces: 300_000, meshyPbr: true, meshyTextureResolution: '4k' });
+});
+
+test('a wrong quality value in the policy is refused at load, not at the paid call', () => {
+  const job = { provider: 'meshy', meshy_task: 'image-to-3d', image: 'meshy-7.5', max_seconds: 60, usd_per_run: 0.6, output_fields: ['taskId'] };
+  expect(() => parseGrantPolicy({ jobs: { photo: { ...job, meshy_texture_resolution: '16k' } } })).toThrow('meshy_texture_resolution');
+  expect(() => parseGrantPolicy({ jobs: { photo: { ...job, meshy_pbr: 'yes' } } })).toThrow('meshy_pbr');
 });

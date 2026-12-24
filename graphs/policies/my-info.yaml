@@ -1,0 +1,31 @@
+version: 1
+limits:
+  profiles: 8
+  profile_name: 60
+  profile_id: 40
+  value: 300
+  payload_bytes: 16384
+  cli_timeout_ms: 12000
+profiles:
+  - { id: personal, ko: 개인, en: Personal }
+  - { id: work, ko: 업무, en: Work }
+groups:
+  contact: { ko: 연락처, en: Contact, status: active }
+  company: { ko: 회사, en: Company, status: active }
+  travel: { ko: 여행 — 나중에, en: Travel — later, status: later }
+  card: { ko: 카드 — 나중에, en: Card — later, status: later }
+fields:
+  contact.full_name_ko: { ko: 한글 이름, en: Korean full name, max: 80 }
+  contact.family_name_ko: { ko: 한글 성, en: Korean family name, max: 40 }
+  contact.given_name_ko: { ko: 한글 이름(성 제외), en: Korean given name, max: 60 }
+  contact.family_name_en: { ko: 영문 성, en: English family name, max: 80 }
+  contact.given_name_en: { ko: 영문 이름, en: English given name, max: 80 }
+  contact.email: { ko: 이메일, en: Email, max: 254 }
+  contact.phone: { ko: 전화번호, en: Phone, max: 40 }
+  contact.postal_code: { ko: 우편번호, en: Postal code, max: 20 }
+  contact.address: { ko: 주소, en: Address, max: 300 }
+  contact.address_detail: { ko: 상세주소, en: Address detail, max: 200 }
+  company.name: { ko: 회사명, en: Company name, max: 120 }
+  company.department: { ko: 부서, en: Department, max: 100 }
+  company.business_number: { ko: 사업자등록번호, en: Business number, max: 30 }
+  company.tax_email: { ko: 세금계산서 이메일, en: Tax invoice email, max: 254 }

@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ATELIER-NAME-PACK
+    module: src/ux-sim/sim-world/desktop/atelier-name-pack.ts
+  - id: ATELIER-NAME-PACK-EDGES
+    module: src/ux-sim/sim-world/desktop/atelier-name-pack.ts

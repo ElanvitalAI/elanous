@@ -18,7 +18,7 @@ test('a run that never got to work, or was turned away by our own check, is not 
   const [row] = bodyTable(bodyRuns([b('one', 1, { brain: agy, brainRan: 'agy', produced: { A: 'pr:1' },
     outcomes: [o('A', 'pr'), o('B', 'worktree'), o('C', 'preflight'), o('D', 'environment'), o('E', 'agent-fail', { failureClass: 'child-needs-decompose' }), o('F', 'lost')] })], SINCE, facts));
   expect(row).toMatchObject({ body: 'mission', payer: 'agy', model: 'gemini-m', prs: 1, landed: 1, unproven: 0, causes: { 'child-needs-decompose': 1 } });
-  expect(row!.results).toEqual({ done: 1, failed: 1, nothing: 0, empty: 0, environment: 3, returned: 0, lost: 1 });
+  expect(row!.results).toEqual({ done: 1, continue: 0, failed: 1, nothing: 0, empty: 0, environment: 3, returned: 0, lost: 1 });
 });
 
 test('the brain is the one the receipt names · else the asked one, marked unproven · else not recorded', () => {

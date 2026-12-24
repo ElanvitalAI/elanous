@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7214BB4AC964CB2529D9-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-7214BB4AC964CB2529D9",
+      "reason": "The recorded main test fails in HQ ship mode and the repaired focused test passes in the same mode."
+    }
+  }
+}

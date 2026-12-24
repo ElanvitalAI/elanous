@@ -1,0 +1,6 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-MIRROR-SMALL-COPY-GOES-ON
+    module: src/ux-sim/sim-world/ops/small-copy-goes-on.ts
+    tools: [bash, rsync, python3]

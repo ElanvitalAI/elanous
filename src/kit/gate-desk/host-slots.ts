@@ -26,10 +26,14 @@ export function deskHostSlots(settings: GateRemoteSettings, now: number, store?:
     const total = capacity?.memGb ?? f?.spotProfile?.ramGiB;
     const age = now - Date.parse(f?.loadAt ?? '');
     const mem = total ?? (maxAge != null && age >= 0 && age <= maxAge ? f?.memAvailGb : null);
-    const ceiling = gateRemoteHostCap(limits, host, () => f);
+    const caps = settings.hostCaps;
+    const bareHost = host.split('@').at(-1)!;
+    const explicitHostCap = !!caps && (Object.hasOwn(caps, host) || Object.hasOwn(caps, bareHost));
+    const hostLimit = gateRemoteHostCap(limits, host, () => f);
+    const ceiling = explicitHostCap ? hostLimit : Math.min(settings.hostCapConfigured === false ? MAX_HOST_CAP : settings.hostCap, hostLimit);
     if (!slots || !f || typeof ncpu !== 'number' || !Number.isSafeInteger(ncpu) || ncpu <= 0 ||
         typeof mem !== 'number' || !Number.isFinite(mem) || mem < 0 || (mem === 0 && total != null)) {
-      const slotCap = Math.min(ceiling, knobOf(f, KNOB.slots) ?? settings.hostCap);
+      const slotCap = explicitHostCap ? ceiling : Math.min(ceiling, knobOf(f, KNOB.slots) ?? settings.hostCap);
       store?.event({ ev: 'host-slots-defaulted', host, slotCap, ncpu: ncpu ?? null, memGb: mem ?? null,
         why: !slots ? 'missing slot policy' : 'missing or invalid capacity' });
       return slotCap;

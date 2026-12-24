@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-52001": {
+      "expect": "green",
+      "reason": "A hand can register a third machine draft while ordinary copied rows are refused.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

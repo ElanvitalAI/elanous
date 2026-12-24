@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-GATE-CAPACITY-LOW-2612231107-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A capacity-stalled train remains unmeasured until a refreshed gate snapshot allows a spare host to complete the shard."
+    }
+  }
+}

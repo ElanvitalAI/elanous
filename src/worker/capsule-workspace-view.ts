@@ -196,7 +196,8 @@ export function materializeWorkspace(view: CapsuleView, target: string, recordMo
         recordMount(target, false);
       }
       try { command('chmod', ['-R', 'u+w', target]); } catch { /* absent copy */ }
-      rmSync(target, { recursive: true, force: true }); debug.log('capsule-view', 'adapter-unavailable', { kind });
+      rmSync(target, { recursive: true, force: true });
+      debug.log('capsule-view', 'adapter-unavailable', { kind, reason: error instanceof Error ? error.message.split('\n')[0] : String(error) });
     }
   }
   throw Error('No safe workspace materialization capability');

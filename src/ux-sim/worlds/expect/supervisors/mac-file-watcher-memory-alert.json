@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAC-FILE-WATCHER-MEMORY-ALERT": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The periodic guardian duty alerts exactly once per Mac memory excursion, preserves unreadable, and skips Linux."
+    }
+  }
+}

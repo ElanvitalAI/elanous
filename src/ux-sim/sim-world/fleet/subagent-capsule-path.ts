@@ -16,11 +16,12 @@ import type { ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import type { SimWorldScenario } from '../types.js';
 import { loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 
-export async function capsuleScene(root: string, overlap: boolean, scale?: { count: number; serial?: boolean }, overlay = false, fresh?: { failFetch?: boolean; explicitBase?: boolean }) {
+export async function capsuleScene(root: string, overlap: boolean, scale?: { count: number; serial?: boolean }, overlay = false, fresh?: { failFetch?: boolean; explicitBase?: boolean }, prOrigin = 'https://example.invalid/repo', isolationLevel?: 'L2a' | 'L2b') {
   const env: Record<string, string | undefined> = {
     ELANOUS_LLM_MODE: 'fake', ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'Update', name: 'Write', args: {} }),
     ELANOUS_TEST_FAKE_LLM_RESPONSE: 'The requested change is complete and ready for handoff.',
     ELANOUS_TEST_FAKE_LLM_RESPONSE_RULES: undefined, ELANOUS_TEST_FAKE_LLM_SCRIPT: undefined,
+    ELANOUS_UNIVERSE_HEAD_SHA: undefined,
   };
   const saved = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
   for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -50,6 +51,7 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
   const store = new WorkerRegistryStore(':memory:');
   const registry = new AgentRegistry();
   const worktrees: string[] = []; const artifacts: string[] = []; const timeline: string[] = []; const drafts: string[] = [];
+  const requests: Array<{ head: string; branch: string; base: string; title: string; body: string; isDraft: boolean }> = [];
   let childStarts = 0;
   let active = 0; let peak = 0;
   let release!: () => void;
@@ -68,7 +70,7 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
     openDraftPr(cwd, pr) {
       const head = overlay ? pr.head : 'HEAD';
       const file = scale ? git(cwd, ['diff-tree', '--no-commit-id', '--name-only', '-r', head]).trim() : 'shared.txt';
-      drafts.push(git(cwd, ['show', `${head}:${file}`]).trim()); timeline.push(`draft:${drafts.at(-1)}`); return `https://example.invalid/repo/pull/${drafts.length}`; },
+      drafts.push(git(cwd, ['show', `${head}:${file}`]).trim()); requests.push({ head: git(cwd, ['rev-parse', head]).trim(), branch: pr.head, base: pr.base, title: pr.title, body: pr.body, isDraft: pr.draft === true }); timeline.push(`draft:${drafts.at(-1)}`); return `${prOrigin}/pull/${drafts.length}`; },
     prExists: () => true,
   };
   try {
@@ -97,11 +99,11 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
       goals: scale ? Array.from({ length: scale.count }, (_, i) => ({ id: `task-${i}`, goal: `Update result ${i}`, files: [scale.serial ? 'shared.txt' : `result-${i}.txt`] })) : [{ id: 'first', goal: 'Update shared.txt', files: ['shared.txt'] },
         ...(overlap ? [{ id: 'second', goal: 'Update shared.txt again', files: ['shared.txt'] },
           { id: 'independent', goal: 'Update a separate checkout', files: ['other.txt'] }] : [])],
-      kind: 'subagent', params: { repo, workdir, isolationTags: ['verb:make'], ...(fresh?.explicitBase ? { base: originalBase } : {}) }, owner: 'sim', fleet,
+      kind: 'subagent', params: { repo, workdir, isolationTags: ['verb:make'], ...(isolationLevel ? { isolationLevel } : {}), ...(fresh?.explicitBase ? { base: originalBase } : {}) }, owner: 'sim', fleet,
       host: { hostname: 'synthetic', totalRamMb: scale ? 65536 : 16384, freeRamMb: scale ? 65536 : 16384, cpus: 8 },
       policy: { ...loadFleetBatchPolicy(), refuseLocalOnHq: false }, sleep: () => Bun.sleep(1),
     });
-    return { peak, result, timeline, worktrees, artifacts, drafts, childStarts, newest, originalBase, bases, mainReads, head: git(repo, ['rev-parse', 'HEAD']).trim(),
+    return { peak, result, timeline, worktrees, artifacts, drafts, requests, childStarts, newest, originalBase, bases, mainReads, head: git(repo, ['rev-parse', 'HEAD']).trim(),
       left: worktrees.filter(existsSync), original: readFileSync(join(repo, 'shared.txt'), 'utf8'),
       agents: registry.list().map(t => ({ cwd: t.cwd, state: t.state })) };
   } finally {

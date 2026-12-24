@@ -35,6 +35,8 @@ type BashRun = WorkflowDeps['runBash'];
 export interface GraphLoopBudgetScope { readonly graphId: string; readonly runId: string; readonly llmCalls: number }
 
 export interface GraphRunState extends GraphRunAdaptiveState, GraphRunReleaseState {
+  /** Warnings emitted while lowering the graph source for this run. */
+  graphWarnings?: readonly { readonly path: string; readonly message: string }[];
   graphId: string;
   runId: string;
   /** Frozen effective capability ceiling; resume may only lower it. */
@@ -122,6 +124,8 @@ export interface GraphRunState extends GraphRunAdaptiveState, GraphRunReleaseSta
   graphPath?: string;
   variant?: { overlayId: string; goal: string; plan: GraphVariantPlan };
   parentRunId?: string;
+  /** Called from a graph that is not ours: the actions behind handler:ta-execute stay closed, also when this run is resumed alone. */
+  foreignCaller?: true;
   /** The entry chosen by a parent call; absent for existing single-entry runs. */
   entryNodeId?: string;
   /** Monotonic graph event sequence; carried across resume for subscriber dedupe. */

@@ -56,6 +56,8 @@ gitBash:
 
 mingit-sh:
   root: ELANOUS_BUNDLED_GIT_DIR
+  # The app's copy for this user (win-user-git.ts). A nexus or `eln` that the app did not start has no root above.
+  user_copy: { root: LOCALAPPDATA, path: 'Elanous\git' }
 
 webterm:
   login_shells: [zsh, bash, fish, sh, dash, ksh]

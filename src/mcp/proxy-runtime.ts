@@ -46,6 +46,8 @@ import {
 import { mcpMediaJobs, mcpResultImages } from '../feedback/media.js';
 import { getHarnessRunId } from '../harness/harness-space.js';
 import { McpServerError } from './client.js';
+import { atelierServerId, studioCommandPaid } from '../kit/studio-mcp/paid-policy.js';
+import { consumeMcpCallApproval } from './call-approval.js';
 import type { McpClient, McpTool, McpToolCallResult } from './client.js';
 
 export interface McpToolGrant {
@@ -148,6 +150,8 @@ export interface McpProxyRuntimeOpts {
   serverId: string;
   /** Remote tool spec from the server's `tools/list` response. */
   mcpTool: McpTool;
+  /** Commands enabled by the person pressing Connect, still requiring one approval per call. */
+  askTools?: readonly string[];
   /** The client that owns the child process. The runtime forwards
    *  `tools/call` through this instance. */
   client: Pick<McpClient, 'callTool'>;
@@ -278,11 +282,18 @@ export function createMcpProxyRuntime(
       req: Record<string, unknown>,
       ctx: ToolRuntimeContext,
     ): Promise<McpProxyResult> {
+      const paid = opts.serverId === atelierServerId && studioCommandPaid(opts.mcpTool.name);
+      if (paid && !opts.askTools?.includes(opts.mcpTool.name)) {
+        return { ok: false, classification: 'mcp-authorization-denied', output: 'Press Connect in the studio settings to enable this command.' };
+      }
+      if (paid && !consumeMcpCallApproval(id)) {
+        return { ok: false, classification: 'mcp-authorization-denied', output: 'Run this command in chat and approve its cost there.' };
+      }
       const decision = opts.authorizer.checkGrant?.(opts.serverId, opts.mcpTool.name)
         ?? (opts.authorizer.isGranted(opts.serverId, opts.mcpTool.name)
           ? { granted: true as const }
           : { granted: false as const, reason: 'absent' as const });
-      if (!decision.granted) {
+      if (!paid && !decision.granted) {
         return {
           ok: false,
           classification: 'mcp-authorization-denied',

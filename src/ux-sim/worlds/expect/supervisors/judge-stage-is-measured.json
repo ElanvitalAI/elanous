@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-STAGE-IS-MEASURED": {
+      "expect": "green",
+      "greenSince": "2026-12-23 JUDGE-STAGE-IS-MEASURED",
+      "reason": "The installed judge table counts two signed decisions and measures one waiting cell at 30 minutes."
+    }
+  }
+}

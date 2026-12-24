@@ -1,9 +1,8 @@
 // FU-RECOVERY-B4C024D60EC355ABECFB-224 · landed as #49402 (APP-TRY-CHANGE).
-// Proves:
-//   C1 — real AppTryChangeManager entry point (src/nexus/apps/app-try-change.ts) via APP-TRY-CHANGE proof:
-//        clean apply, drift refusal (0 commits, explicit choices), rebase-onto-latest, apply-as-new-version, discard.
+// Measures:
+//   C1 — APP-TRY-CHANGE behavior only; the incident investigation and repair remain unverified.
 //   E1 — FU-RECOVERY-B4C024D60EC355ABECFB-224 is placed again on a second host after its first capsule failed, staying pinned.
-//   U1 — the fleet conductor harvests FU-RECOVERY-B4C024D60EC355ABECFB-224 with its PR open.
+//   U1 — capsule batch read and harvest; actual PR state verification is a product gap.
 import { strict as assert } from 'node:assert';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,6 +17,19 @@ import { appTryChangeProof } from './APP-TRY-CHANGE.js';
 
 const ID = 'FU-RECOVERY-B4C024D60EC355ABECFB-224';
 const INCIDENT = 'B4C024D60EC355ABECFB-224';
+
+function firstDifference(expected: unknown, observed: unknown, path = 'APP-TRY-CHANGE'): string {
+  if (expected !== null && observed !== null && typeof expected === 'object' && typeof observed === 'object') {
+    const expectedRecord = expected as Record<string, unknown>;
+    const observedRecord = observed as Record<string, unknown>;
+    for (const key of new Set([...Object.keys(expectedRecord), ...Object.keys(observedRecord)])) {
+      if (JSON.stringify(expectedRecord[key]) !== JSON.stringify(observedRecord[key])) {
+        return firstDifference(expectedRecord[key], observedRecord[key], `${path}.${key}`);
+      }
+    }
+  }
+  return `${path} is wrong: expected ${JSON.stringify(expected) ?? 'undefined'}, observed ${JSON.stringify(observed) ?? 'undefined'}.`;
+}
 
 async function verifyRecoveryPlacementAndHarvest(root: string) {
   const dir = join(root, 'conductor/loop-agents/fleet-conductor');
@@ -62,6 +74,7 @@ async function verifyRecoveryPlacementAndHarvest(root: string) {
   writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'capsule' }, spot: {} }, limited: {} }));
 
   const sent: BatchGoalRow[] = [];
+  const batchReads: { host: string; batch: string }[] = [];
   const unexpected = () => { throw Error('Unexpected external call'); };
   const ports: ConductorPorts = {
     boards: unexpected,
@@ -77,16 +90,19 @@ async function verifyRecoveryPlacementAndHarvest(root: string) {
     preemptible: () => false,
     accountPin: () => ({ account: null, why: 'sim' }),
     launch: (_host, _batch, goals) => { sent.push(...goals); return { ok: true, detail: 'started' }; },
-    readBatch: (host) => JSON.stringify({
-      plan: { slots: { slots: 1 } },
-      envelopes: [host === 'first'
-        ? {
-            id: ID,
-            state: 'failed',
-            summary: 'mission startup failed before receipt',
-          }
-        : { id: ID, state: 'done', summary: `CHILD_RESULT ${ID} pr=49402 head=${head}` }],
-    }),
+    readBatch: (host, batch) => {
+      batchReads.push({ host, batch });
+      return JSON.stringify({
+        plan: { slots: { slots: 1 } },
+        envelopes: [host === 'first'
+          ? {
+              id: ID,
+              state: 'failed',
+              summary: 'mission startup failed before receipt',
+            }
+          : { id: ID, state: 'done', summary: `CHILD_RESULT ${ID} pr=49402 head=${head}` }],
+      });
+    },
     prView: (pr) => pr === 49402 ? { state: 'OPEN', isDraft: false, head } : null,
   };
 
@@ -103,7 +119,10 @@ async function verifyRecoveryPlacementAndHarvest(root: string) {
   assert.equal(placedAgain?.why, 'failure-inbox ' + INCIDENT);
   assert.equal(sent[0]?.id, ID);
 
+  batchReads.length = 0;
   const harvested = nodeHarvest(d);
+  assert.ok(batchReads.some((read) => read.host === 'second' && read.batch === placedAgain?.batch),
+    `U1 capsule harvest expected a read of second/${placedAgain?.batch}, observed ${JSON.stringify(batchReads)}`);
   assert.deepEqual(harvested.queued, [49402]);
   assert.equal(readLedger(d).goals[ID]?.status, 'done');
   assert.equal(readLedger(d).goals[ID]?.pr, 49402);
@@ -121,8 +140,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const { seen, expected } = await appTryChangeProof(root, process.env.SIM_APP_TRY_CHANGE_MUTATE === '1');
         if (JSON.stringify(seen) !== JSON.stringify(expected)) {
           return simWorldFailure(
-            JSON.stringify(expected),
-            `c1-app-try-change: ${JSON.stringify({ seen, expected })}`,
+            `${firstDifference(expected, seen)}\n${JSON.stringify({ seen, expected })}`,
+            'APP-TRY-CHANGE behavior differs from the expected result',
           );
         }
 

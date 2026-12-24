@@ -4,7 +4,7 @@ name: Market Playbook Pack Screen
 version: 1.0.0
 description: Declarative pure-YAML market playbook screen pack bundling playbook graph, market-war-room@1 and @2 side-by-side layouts, and 6 composites for els and PWA.
 graphs: [./graphs/playbook-screen-flow.yaml]
-capabilities: [graph:read, ui:layout]
+capabilities: [graph:read, ui:layout, market]
 trust: builtin
 packs:
   - id: composites-6

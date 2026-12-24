@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-493049": {
+      "expect": "green",
+      "reason": "C1 runs the real Play A/B test; E1 and U1 route the exact synthetic review mail once.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

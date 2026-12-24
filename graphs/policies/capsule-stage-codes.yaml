@@ -25,7 +25,7 @@ codes:
     launch/env-dropped: 'env dropped'
     launch/universe-not-derived: 'universe not derived'
   S4:
-    brain/relay-unreachable: 'relay.*(unreachable|URL missing)'
+    brain/relay-unreachable: 'relay.*(unreachable|draining|relay-down|URL missing)|brain-relay-away'
     brain/fake-pinned: '^fake-llm$'
     brain/account-gate: 'account .* paced|auth_rejected'
     brain/tier-unavailable: 'tier unavailable|brain-call-failed'

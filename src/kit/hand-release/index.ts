@@ -136,7 +136,7 @@ export function clearWriterWithLease(
 
 // ── the ritual ──────────────────────────────────────────────────────────────────────────────────────
 
-export interface HandClaim { readonly cell: string; readonly status: string; readonly owner: string | null; readonly writer: string | null }
+export interface HandClaim { readonly cell: string; readonly status: string; readonly owner: string | null; readonly writer: string | null; readonly previousOwner?: string | null }
 /** HAND-RELEASE-BLOCK-RESUME ② — the cell's open block row (steward/space/cell-block.ts CellBlockRow, trimmed): a park
  *  (`park: true` — the hand's own wait, not the board's) is never resumed. */
 export interface HandBlockRow {
@@ -155,8 +155,8 @@ export interface HandReleaseDeps {
   readonly claim: (cell: string) => HandClaim | null;
   /** ① clear the writer when it is the hand (compare-and-swap) — 'lost' = someone else holds it now. */
   readonly clearWriter: (claim: HandClaim, actor: string) => 'swapped' | 'lost' | 'missing';
-  /** ① clear owner when the hand owns the cell (compare-and-swap). */
-  readonly returnOwner: (claim: HandClaim, to: null, actor: string) => 'swapped' | 'lost' | 'missing';
+  /** ① return owner when the hand owns the cell (compare-and-swap). */
+  readonly returnOwner: (claim: HandClaim, to: string | null, actor: string) => 'swapped' | 'lost' | 'missing';
   /** ② the other yellow cells the hand still holds (owner or writer) — while any is held, only this cell's trees are cleared.
    *  HAND-RELEASE-MULTI-BOARD ① — the hand's WIP may sit on ANOTHER board than the one this ritual was called for (a 0.4.3
    *  fallthrough cell with the working board at 0.4.2): the LIVE deps walk every active board ({@link releaseHeldBoards}),
@@ -208,7 +208,7 @@ export interface HandReleaseReport {
   readonly status: 'done' | 'skipped' | 'partial';
   readonly reason?: string;
   readonly coordinator?: string;
-  readonly claim?: { readonly writer: string; readonly owner: string };
+  readonly claim?: { readonly writer: string; readonly owner: string; readonly returnedOwner?: string | null };
   readonly tagsDropped?: readonly string[];
   readonly othersHeld?: readonly string[];
   readonly worktrees?: ReadonlyArray<{ readonly path: string; readonly branch: string | null; readonly archived?: string; readonly sha?: string; readonly removed: boolean; readonly kept?: 'ignored-files' | 'remote'; readonly error?: string }>;
@@ -225,7 +225,7 @@ export interface HandReleaseReport {
 
 /** Human-readable claim outcome for work release. Keep the raw CAS results in JSON. */
 export function formatReleaseClaim(report: HandReleaseReport): string {
-  const owner = report.claim?.owner === 'swapped' ? 'cleared' : report.claim?.owner;
+  const owner = report.claim?.owner === 'swapped' ? (report.claim.returnedOwner ?? 'cleared') : report.claim?.owner;
   return `  ① claim writer=${report.claim?.writer} owner=${owner} · tags dropped ${report.tagsDropped?.length ?? 0}`;
 }
 
@@ -252,12 +252,12 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
   if (!isReleasableHand(seat, policy)) return { ...base, status: 'skipped', reason: `${seat} is not a shared pool hand`, errors: [] };
   const errors: string[] = [];
 
-  // ① claim release → unowned ⊕ borrowed tags.
+  // ① restore the previous owner and drop borrowed tags.
   let claim: HandClaim | null = null;
   try { claim = deps.claim(cell); } catch (e) { errors.push(`claim: ${err(e)}`); }
   let coordinator = '';
   try { coordinator = deps.coordinatorOf(seat, claim).toUpperCase(); } catch (e) { errors.push(`coordinator: ${err(e)}`); }
-  let writer = 'not-held'; let owner = 'not-held';
+  let writer = 'not-held'; let owner = 'not-held'; let returnedOwner: string | null = null;
   const same = (v: string | null): boolean => {
     const raw = firstSeat(v);
     if (!raw || raw === seat) return raw === seat;
@@ -267,7 +267,13 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
     if (same(claim.writer)) { try { writer = deps.clearWriter(claim, seat); } catch (e) { writer = 'error'; errors.push(`writer: ${err(e)}`); } }
     const now = writer === 'swapped' ? { ...claim, writer: null } : claim;
     if (same(now.owner)) {
-      try { owner = deps.returnOwner(now, null, seat); } catch (e) { owner = 'error'; errors.push(`owner: ${err(e)}`); }
+      try {
+        const previous = now.previousOwner?.trim() || null;
+        const previousSeat = firstSeat(previous);
+        const isCoordinator = previousSeat && (previousSeat === firstSeat(coordinator) || (deps.canonSeat && deps.canonSeat(previousSeat) === deps.canonSeat(firstSeat(coordinator))));
+        returnedOwner = previous && !same(previous) && !isCoordinator && !isReleasableHand(previousSeat, policy) ? previous : null;
+        owner = deps.returnOwner(now, returnedOwner, seat);
+      } catch (e) { owner = 'error'; errors.push(`owner: ${err(e)}`); }
     }
   }
   let tagsDropped: readonly string[] = [];
@@ -358,7 +364,7 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
     try { secretFiles = deps.listDir(dir).filter((f) => policy.secretGlobs.some((g) => globMatch(g.toUpperCase(), f.toUpperCase()))).sort(); } catch (e) { errors.push(`secrets: ${err(e)}`); }
   }
 
-  const report: HandReleaseReport = { ...base, status: errors.length || keptIgnored.length ? 'partial' : 'done', ...(coordinator ? { coordinator } : {}), claim: { writer, owner },
+  const report: HandReleaseReport = { ...base, status: errors.length || keptIgnored.length ? 'partial' : 'done', ...(coordinator ? { coordinator } : {}), claim: { writer, owner, ...(owner === 'swapped' && returnedOwner ? { returnedOwner } : {}) },
     tagsDropped, othersHeld, worktrees, stopped, stopFailed, mailForwarded, ...(blocksResumed.length ? { blocksResumed } : {}), ...(reset ? { reset } : {}), secretFiles, errors };
   try { deps.record(report); } catch { /* the ledger never blocks the return */ }
   return report;

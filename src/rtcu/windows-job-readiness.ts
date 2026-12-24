@@ -4,7 +4,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { policiesDir } from '../kit/ops-values/reader.js';
+// Not ops-values/reader: it brings bun:sqlite, and the desktop app loads this file in Electron.
+import { runtimeRoot } from '../instance/cli-bin.js';
 
 export type WindowsPowerState = 'ready' | 'sleeping' | 'locked' | 'secure-desktop';
 export type ReadinessReason = 'wake' | 'wake-unsupported' | 'wake-limit' | 'unlock' | 'secure-desktop' | 'resumed' | 'state-changed';
@@ -19,7 +20,7 @@ export interface SubCaptainPowerPort {
 }
 
 export function windowsJobReadiness(port: SubCaptainPowerPort, parent: AbortSignal) {
-  const policy = parse(readFileSync(join(policiesDir(), 'rtcu-win-lock-wake.yaml'), 'utf8'));
+  const policy = parse(readFileSync(join(runtimeRoot(), 'graphs', 'policies', 'rtcu-win-lock-wake.yaml'), 'utf8'));
   const bounded = (v: unknown, fallback: number, max: number) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(max, Math.floor(v))) : fallback;
   const rewakes = bounded(policy?.rewakes, 0, 1);

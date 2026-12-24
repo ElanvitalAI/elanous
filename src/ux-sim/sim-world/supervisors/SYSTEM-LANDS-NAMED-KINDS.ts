@@ -13,6 +13,7 @@ import type { SimWorldScenario } from '../types.js';
 
 const YAML = readFileSync(resolve(import.meta.dir, '../../../../graphs/policies/land-train.yaml'), 'utf8');
 const KEPT = "import { expect, test } from 'bun:test';\ntest('a', () => { expect(1).toBe(1); });\ntest('b', () => { expect(2).toBe(2); });\n";
+const SCENE = 'assert.equal(a, 1);\nassert.equal(b, 2);\n';
 /** PR → what it changes. 306 is a head this repository does not have. */
 const ODD_TEST = 'src/odd\tna\nme.test.ts';
 const CHANGES: Record<number, Record<string, string>> = {
@@ -23,6 +24,12 @@ const CHANGES: Record<number, Record<string, string>> = {
   305: { 'bunfig.toml': '[test]\n' },
   307: { [ODD_TEST]: KEPT.split('\n').slice(0, 2).join('\n') + '\n' },   // git quotes this path unless it is asked for NUL
   308: { 'src/odd\nname.ts': 'export const odd = 1;\n' },
+  // LESS-TESTS-MEANS-FEWER-CHECKS: a line written anew, and a check moved to another file, are not a lost check. A scene of the simulator is a test too.
+  309: { 'src/part.test.ts': KEPT.replace('toBe(2)', 'toEqual(2)') },
+  310: { 'src/part.test.ts': KEPT.split('\n').slice(0, 2).join('\n') + '\n', 'src/moved.test.ts': KEPT.split('\n').slice(0, 1).concat(KEPT.split('\n').slice(2)).join('\n') },
+  311: { 'src/ux-sim/scene.ts': SCENE.replace('assert.equal(b, 2);', ''), 'src/part.ts': 'export const part = 3;\n' },
+  312: { 'src/part.test.ts': KEPT.replace("test('b'", "test.skip('b'") },
+  313: { 'src/part.test.ts': KEPT.replace('toBe(2)', 'toBeTruthy()') },
 };
 
 async function ride(scratch: string, useIndividual: boolean, listed = true) {
@@ -34,7 +41,7 @@ async function ride(scratch: string, useIndividual: boolean, listed = true) {
     return git('rev-parse', 'HEAD');
   };
   git('init', '-q');
-  const main = commit({ 'src/part.ts': 'export const part = 1;\n', 'src/part.test.ts': KEPT, [ODD_TEST]: KEPT });
+  const main = commit({ 'src/part.ts': 'export const part = 1;\n', 'src/part.test.ts': KEPT, [ODD_TEST]: KEPT, 'src/ux-sim/scene.ts': SCENE });
   git('update-ref', 'refs/remotes/origin/main', main);
   const heads = new Map<number, string>([[306, 'e'.repeat(40)]]);
   for (const [pr, files] of Object.entries(CHANGES)) { git('checkout', '-q', '--detach', main); heads.set(Number(pr), commit(files)); }
@@ -89,8 +96,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const root = mkdtempSync(join(ctx.universeRoot ?? tmpdir(), 'named-kinds-'));
     try {
       const want = {
-        landedClosed: [], landed: [301, 302, 305, 308],
-        waits: ['301 docs', '302 source tests', '303 less-tests source tests', '304 policy (new head)', '304 policy (old head)', '305 other', '307 less-tests tests', '308 source'],
+        landedClosed: [], landed: [301, 302, 305, 308, 309, 310],
+        waits: ['301 docs', '302 source tests', '303 less-tests source tests', '304 policy (new head)', '304 policy (old head)', '305 other', '307 less-tests tests', '308 source', '309 tests', '310 tests', '311 less-tests source tests', '312 less-tests tests', '313 less-tests tests'],
         rowsPerHead: 1, newHeadChecked: true,
       };
       for (const individual of [false, true]) {

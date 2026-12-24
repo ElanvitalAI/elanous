@@ -9,6 +9,15 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
+import { contractDocumentBlock } from '../../../kit/goal-contract/index.js';
+
+const contract = contractDocumentBlock({
+  contract: 'goal-contract@1',
+  core: [{ id: 'C1', claim: 'Report on the parser', security4: 'none', proof: { kind: 'sim', ref: 'supervisors/MISSION-DELIVERABLE-KIND', status: 'exists' } }],
+  sim: { device: 'supervisors', status: 'exists' },
+  edges: [{ id: 'E1', case: 'A mission leaves no commit', expect: 'pinned', proof: { kind: 'sim', ref: 'supervisors/MISSION-DELIVERABLE-KIND', status: 'exists' } }],
+  universe: [{ id: 'U1', universe: 'test', event: 'Launch a mission', proof: { kind: 'sim', ref: 'supervisors/MISSION-DELIVERABLE-KIND', status: 'exists' } }],
+});
 import { createMissionOutStore, registerMissionOutCommand, runMissionOutWorker } from '../../../agent-mission/mission-out.js';
 import { readMissionWorkerEvents } from '../../../agent-mission/mission-worker-events.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -32,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const here = process.cwd(), code = process.exitCode;
       process.chdir(work);   // `mission run` records its folder from the cwd
       try {
-        await program.parseAsync(['mission', 'run', '--agent', 'codex', '--prompt', 'Look at the parser and report.', '--out', join(root, 'out.md'),
+        await program.parseAsync(['mission', 'run', '--agent', 'codex', '--prompt', `Look at the parser and report.\n\n${contract}`, '--out', join(root, 'out.md'),
           ...(kind ? ['--deliverable', kind] : []), '--json'], { from: 'user' });
       } finally { process.chdir(here); process.exitCode = code ?? 0; }
       const reply = JSON.parse(printed.join('')) as { missionId?: string; refused?: boolean; reason?: string };

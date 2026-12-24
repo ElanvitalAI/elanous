@@ -11,3 +11,10 @@ scenarios:
   - { id: ELN-COMPILED-NO-ANSWER, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
   - { id: ELN-COMPILED-AS-INSTALLED, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
   - { id: ELN-COMPILED-NEXT-IS-BUILT, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-AHEAD, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-AHEAD-BUSY, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-AHEAD-LATE, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-AHEAD-LITTLE-MEMORY, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-AHEAD-ON-TIME, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-AHEAD-NO-CHILD-LEFT, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }
+  - { id: ELN-COMPILED-BEFORE-SWITCH, module: src/ux-sim/sim-world/supervisors/ELN-COMPILED-AT-INSTALL.ts }

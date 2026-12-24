@@ -1,0 +1,2 @@
+keys:
+  grid-green-measure.yaml#check_grace_min: { type: int, min: 0, max: 120, owner: OP }

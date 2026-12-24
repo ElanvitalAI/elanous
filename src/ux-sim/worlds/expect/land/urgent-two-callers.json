@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"land/URGENT-TWO-CALLERS-KEEP-BOTH":{"expect":"green","greenSince":"2026-12-25","reason":"Two processes use the real lock and atomic store with synthetic heads."}}}

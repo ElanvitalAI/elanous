@@ -73,7 +73,8 @@ test('panes built from an ancestor of the desired SHA show the older badge and `
   // this side of the socket — the same-uid credential-less caller (client.ts paneAuth → no auth frame, authorizeRequest).
   const open = async (title: string, sha: string | undefined): Promise<string> => {
     const tokenFile = join(cwd, `${title}.token`);
-    const created = await side(['new', '--ws', 'HQ', '--cwd', cwd, '--title', title, '--', 'sh', '-c', `printf %s "$ELANOUS_ELS_PANE_TOKEN" > '${tokenFile}'; exec sh`]);
+    const agent = title === 'p-older' || title === 'p-current';
+    const created = await side(['new', '--ws', 'HQ', '--cwd', cwd, '--title', title, '--', 'bash', '-c', `printf %s "$ELANOUS_ELS_PANE_TOKEN" > '${tokenFile}'; ${agent ? 'exec -a eln sleep 120' : 'exec sh'}`]);
     expect(created.exitCode, created.stderr).toBe(0);
     const pane = (JSON.parse(created.stdout) as { pane: string }).pane;
     if (!sha) return pane;
@@ -90,12 +91,12 @@ test('panes built from an ancestor of the desired SHA show the older badge and `
   await open('p-stray', stray);
   await open('p-silent', undefined);
 
-  type Row = { pane: string; title: string; build: { sha: string | null; age: string; desired: string | null; trusted: boolean } };
+  type Row = { pane: string; title: string; kind?: string; build: { sha: string | null; age: string; desired: string | null; trusted: boolean } };
   // build-badge 의 createGitAncestor 는 비동기 캐시다(ELS-SERVER-MAINLOOP-STARVATION): 첫 ls 가 git
   // 자식의 답보다 빠르면 age 는 아직 'unknown' 이고 이후 macrotask 에 영구 memoize 된다. 확정될 때까지
   // 재요청한다 — deadline 폴(시험만, 제품 0행)이지 성능 단언이 아니다. --list 라인과 --older 필터는 이 확정 뒤에.
   const expectedAges: Record<string, string> = { 'p-older': 'older', 'p-current': 'current', 'p-stray': 'different', 'p-silent': 'unknown' };
-  const settled = (rows: Row[]): boolean => (Object.keys(expectedAges) as string[]).every((title) => rows.find((row) => row.title === title)?.build.age === expectedAges[title]);
+  const settled = (rows: Row[]): boolean => (Object.keys(expectedAges) as string[]).every((title) => rows.find((row) => row.title === title)?.build.age === expectedAges[title]) && ['p-older', 'p-current'].every(title => rows.find(row => row.title === title)?.kind === 'eln');
   let all = JSON.parse((await side(['ls'])).stdout) as { panes: Row[] };
   for (const deadline = Date.now() + 10_000; !settled(all.panes) && Date.now() < deadline;) {
     await Bun.sleep(50);
@@ -103,6 +104,11 @@ test('panes built from an ancestor of the desired SHA show the older badge and `
   }
   expect(Object.fromEntries(all.panes.map((row) => [row.title, row.build.age]))).toEqual(expectedAges);
   expect(all.panes.find((row) => row.pane === paneOlder)!.build).toMatchObject({ sha: older, desired, trusted: false });
+  const counts = (all as unknown as { hosts: { name: string }[]; buildCounts: { desired: string | null; hosts: Record<string, { new: number; old: number; unknown: number }> } });
+  expect(counts.buildCounts.desired).toBe(desired);
+  expect(counts.hosts.length).toBeGreaterThan(0);
+  expect(Object.values(counts.buildCounts.hosts).reduce((total, host) => total + host.new, 0)).toBe(1);
+  expect(Object.values(counts.buildCounts.hosts).reduce((total, host) => total + host.old, 0)).toBe(1);
 
   // The badge `els --list` prints: self-reported and unauthenticated, sha7 + age.
   const listed = await side(['--list']);

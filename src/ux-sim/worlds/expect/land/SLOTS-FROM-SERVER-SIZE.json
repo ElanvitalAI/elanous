@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/INSTALL-TAKES-NO-HEAVY-SLOT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 SLOTS-FROM-SERVER-SIZE",
+      "reason": "An install of seconds does not wait behind a type check of minutes."
+    },
+    "land/SLOTS-FROM-SERVER-SIZE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 SLOTS-FROM-SERVER-SIZE",
+      "reason": "A new spot counts its heavy places from its own cores and does not keep HQ's number."
+    }
+  }
+}

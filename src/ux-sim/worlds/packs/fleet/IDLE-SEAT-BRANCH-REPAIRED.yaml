@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: IDLE-SEAT-BRANCH-REPAIRED
+    module: src/ux-sim/sim-world/fleet/IDLE-SEAT-BRANCH-REPAIRED.ts

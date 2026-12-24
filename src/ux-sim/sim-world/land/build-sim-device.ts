@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { dispatchOnce, fileDeskStore, finish, parseJobKinds, submit } from '../../../kit/gate-desk/index.js';
 import type { SimWorldScenario } from '../types.js';
+import { judgeCellInput, type ChecklistItem } from '../../../release-loop/checklist.js';
 
 const kinds = parseJobKinds(readFileSync(resolve(import.meta.dir, '../../../../graphs/policies/job-kinds.yaml'), 'utf8'));
 const host = 'shared-gate';
@@ -39,7 +40,21 @@ const sharedHostFixture: SimWorldScenario['run'] = async (ctx) => {
     return ok ? { ok: true } : { ok: false, diff: JSON.stringify(actual) };
 };
 
+const incompleteRows: SimWorldScenario['run'] = async () => {
+  const proof = { kind: 'sim', ref: 'land/AUTO-CELL-WRITES-ITS-ROWS', status: 'new' } as const;
+  const cell = { id: 'EXAMPLE', title: 'Example', status: 'yellow', updatedAt: '', updatedBy: 'sim', contract: {
+    contract: 'goal-contract@1', core: [{ id: 'C1', claim: 'Example works', security4: 'none', proof }], edges: [],
+  } } as ChecklistItem;
+  const missingEdge = judgeCellInput(cell).noRows;
+  const edge = { id: 'E1', case: 'Example fails safely', expect: 'pinned', proof } as const;
+  const missingEvent = judgeCellInput({ ...cell, contract: { ...cell.contract!, edges: [edge] } }).noRows;
+  const complete = judgeCellInput({ ...cell, contract: { ...cell.contract!, edges: [edge], universe: [{ id: 'U1', universe: 'test', event: 'Example runs', proof }] } }).noRows;
+  return missingEdge === true && missingEvent === true && complete === undefined
+    ? { ok: true } : { ok: false, diff: `incomplete rows: ${JSON.stringify({ missingEdge, missingEvent, complete })}` };
+};
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'BUILD-SIM-DEVICE', title: 'One physical gate host shared by pregate and PR facts', run: sharedHostFixture },
+  { id: 'AUTO-CELL-INCOMPLETE-ROWS', title: 'Incomplete completion rows wait at the judge', run: incompleteRows },
   { id: 'GATE-DESK-DISPATCH-ZERO', title: 'E1: both lanes share the two physical slots and refill after completion', run: sharedHostFixture },
 ];

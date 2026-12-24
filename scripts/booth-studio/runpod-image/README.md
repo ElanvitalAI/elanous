@@ -9,18 +9,21 @@ the preview path.
 TRELLIS.2 uses CuMesh for geometry and UV charts, then PyTorch for sampling the
 UV atlas and sparse attribute volume. BiRefNet supplies the cutout.
 
-The legacy v3 worker stages weights from the `booth-weights` global volume
-using the `/runpod-volume/booth-weights-v2` snapshot layout. The v4 candidate
-loads the models from the offline Hugging Face cache baked into the image.
+The previous v4 candidate baked gated DINOv3 weights into the image. The
+current Dockerfile does not: the worker stages the pinned official DINOv3
+snapshot at startup with the endpoint owner's `HF_TOKEN_DINOV3`. The owner must
+first accept the model's terms and receive access on Hugging Face. The token is
+not a RunPod API key; configure it as a secret in the user's RunPod account.
+A missing token, denied access, or incomplete download stops the worker. A
+writable `HF_HOME` is required; a persistent account-owned volume avoids
+re-downloading the snapshot after replacement of a worker. The other models
+remain in the image. Never put the token in an image, build argument or log.
 
 Build with the repository-relative Docker context after authenticating to the
-private registry. After Meta grants access, HQ injects `HF_TOKEN_DINOV3` from
-`eln secret` into the build process environment without printing the value.
-Set `DINOV3_REVISION` to the reviewed full commit SHA.
+private registry. No publication is authorized by this build.
 
 ```sh
-docker buildx build --secret id=HF_TOKEN_DINOV3,env=HF_TOKEN_DINOV3 --platform linux/amd64 \
-  --build-arg DINOV3_REVISION="$DINOV3_REVISION" \
+docker buildx build --platform linux/amd64 \
   -f scripts/booth-studio/runpod-image/Dockerfile \
   -t elanvital80/booth-worker:v4-candidate --load .
 ```
@@ -29,4 +32,4 @@ The build inventories the worker in `/app/parts-receipt.json` and
 refuses an image if a distribution or path matches the shared release policy.
 The TypeScript judge consumes that same receipt schema.
 
-See [BUILD-PROOF.md](BUILD-PROOF.md) for the tested image and runtime results.
+The measurements in [BUILD-PROOF.md](BUILD-PROOF.md) refer to the older image, not this revised build.

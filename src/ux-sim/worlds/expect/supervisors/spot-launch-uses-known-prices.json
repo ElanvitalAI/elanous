@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-LAUNCH-USES-KNOWN-PRICES": {
+      "expect": "green",
+      "reason": "The real spot launch event records seconds before the create call.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-C47FE8C75AD0596E663A-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-C47FE8C75AD0596E663A",
+      "reason": "Run the named R7-3 check in the checkout; restoring the pre-repair 21 GB allowance in an isolated copy makes that same check fail. The original 2 pass / 16 fail reproduction was on main 863b5cf478b47424a29bace018e36c8072a17980; this scene measures the current checkout, not the remote main branch."
+    }
+  }
+}

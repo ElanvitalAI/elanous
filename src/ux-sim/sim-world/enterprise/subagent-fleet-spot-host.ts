@@ -1,55 +1,41 @@
-// SUBAGENT-FLEET-SPOT-HOST — Spot hosts accept and execute subagent fleet goals with preemption requeue
+// SUBAGENT-FLEET-SPOT-HOST — heartbeat, queue, and synthetic preemption.
 import { proveSpotSubagent } from '../elan-organ/GOAL-SUBAGENT-FLEET-SPOT-HOST-PROOF.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [
-  {
-    id: 'SUBAGENT-FLEET-SPOT-HOST',
-    title: 'Spot hosts accept and execute subagent fleet goals with preemption requeue',
-    async run(ctx) {
-      const liveRun = await proveSpotSubagent('run');
-      const preempt = await proveSpotSubagent('preempt');
-      const missingDeps = await proveSpotSubagent('missing-deps');
-
-      ctx.recorder.event('spot-subagent.live-run', liveRun);
-      ctx.recorder.event('spot-subagent.preempt', preempt);
-      ctx.recorder.event('spot-subagent.missing-deps', missingDeps);
-
-      const checks = [
-        // C1: live subagent run on Spot
-        liveRun.statuses.length > 0 && liveRun.statuses.every(s => s === 200),
-        liveRun.leased === 1,
-        liveRun.beats[0]?.slots === 1,
-        liveRun.runs.length === 1 && liveRun.runs[0] === 'fixture-spot',
-        liveRun.completed === true,
-        // E1: preemption notice -> drain, park without burning attempts, reassign, reject stale
-        preempt.statuses.length > 0 && preempt.statuses.every(s => s === 200),
-        preempt.aborted === true,
-        preempt.parked === true,
-        preempt.moved === true,
-        preempt.staleRejected === true,
-        preempt.completed === true,
-        preempt.runs.length === 2 && preempt.runs[0] === 'fixture-spot' && preempt.runs[1] === 'fixture-replacement',
-        preempt.beats[1]?.reason === 'draining' && preempt.beats[1]?.slots === 0 && preempt.beats[1]?.lease === false,
-        // E2: spot without deps -> not eligible row
-        missingDeps.statuses.length > 0 && missingDeps.statuses.every(s => s === 200),
-        missingDeps.leased === 0,
-        missingDeps.completed === false,
-        missingDeps.runs.length === 0,
-        missingDeps.eligibility.slots === 0 && missingDeps.eligibility.reason === 'missing-deps',
-      ];
-
-      ctx.recorder.event('simkit.metric', {
-        tasks: 3,
-        completed: checks.every(Boolean) ? 3 : 0,
-        hints: 0,
-        calls: liveRun.statuses.length + preempt.statuses.length + missingDeps.statuses.length,
-      });
-
-      if (!checks.every(Boolean)) {
-        return simWorldFailure('spot-subagent-fleet-host', JSON.stringify({ checks, liveRun, preempt, missingDeps }));
-      }
-      return { ok: true };
-    },
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'SUBAGENT-FLEET-SPOT-HOST',
+  title: 'Spot hosts accept and execute subagent fleet goals with preemption requeue',
+  async run(ctx) {
+    const liveRun = await proveSpotSubagent('run', true);
+    const preempt = await proveSpotSubagent('preempt', true);
+    const missingDeps = await proveSpotSubagent('missing-deps', true);
+    ctx.recorder.event('spot-subagent.live-run', liveRun);
+    ctx.recorder.event('spot-subagent.preempt', preempt);
+    ctx.recorder.event('spot-subagent.missing-deps', missingDeps);
+    const cases = [
+      { part: 'C1.1 heartbeat capacity', event: liveRun.beats[0]?.slots, expect: 1 },
+      { part: 'C1.2 lease', event: liveRun.leased, expect: 1 },
+      { part: 'C1.3 execution host', event: liveRun.runs, expect: ['fixture-spot'] },
+      { part: 'C1.4 completed', event: liveRun.completed, expect: true },
+      { part: 'C1.5 status', event: liveRun.statuses.length > 0 && liveRun.statuses.every(s => s === 200), expect: true },
+      { part: 'E1.1 aborted', event: preempt.aborted, expect: true },
+      { part: 'E1.2 parked', event: preempt.parked, expect: true },
+      { part: 'E1.3 moved', event: preempt.moved, expect: true },
+      { part: 'E1.4 stale rejected', event: preempt.staleRejected, expect: true },
+      { part: 'E1.5 completed', event: preempt.completed, expect: true },
+      { part: 'E1.6 execution hosts', event: preempt.runs, expect: ['fixture-spot', 'fixture-replacement'] },
+      { part: 'E1.7 draining', event: { reason: preempt.beats[1]?.reason, slots: preempt.beats[1]?.slots, lease: preempt.beats[1]?.lease }, expect: { reason: 'draining', slots: 0, lease: false } },
+      { part: 'E1.8 status', event: preempt.statuses.length > 0 && preempt.statuses.every(s => s === 200), expect: true },
+      { part: 'E2.1 leased', event: missingDeps.leased, expect: 0 },
+      { part: 'E2.2 completed', event: missingDeps.completed, expect: false },
+      { part: 'E2.3 runs', event: missingDeps.runs, expect: [] },
+      { part: 'E2.4 eligibility', event: { slots: missingDeps.eligibility.slots, reason: missingDeps.eligibility.reason }, expect: { slots: 0, reason: 'missing-deps' } },
+      { part: 'E2.5 status', event: missingDeps.statuses.length > 0 && missingDeps.statuses.every(s => s === 200), expect: true },
+    ];
+    const failures = cases.filter(c => JSON.stringify(c.event) !== JSON.stringify(c.expect));
+    ctx.recorder.event('simkit.metric', { tasks: 3, completed: failures.length ? 0 : 3, hints: 0,
+      calls: liveRun.statuses.length + preempt.statuses.length + missingDeps.statuses.length });
+    if (failures.length) return simWorldFailure(failures.map(c => `${c.part}: expected ${JSON.stringify(c.expect)}, observed ${JSON.stringify(c.event)}`).join('\u2028'));
+    return { ok: true };
   },
-];
+}];

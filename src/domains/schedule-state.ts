@@ -30,7 +30,8 @@ export function computeScheduleState({ row, crontabLines, triggerRegistered, lau
       (unwrapCronCommand(parsed.command).trim() === unwrapCronCommand(row.command ?? '').trim() ||
         (!!row.raw && line.trim() === row.raw.trim()));
   });
-  const owned = inCrontab || triggerRegistered || launchdLoaded;
+  // `chat-clock` rows are run by the service that answers this very question.
+  const owned = inCrontab || triggerRegistered || launchdLoaded || (row.run_via === 'chat-clock' && !!row.enabled);
   if (!owned) return 'off';
   const last = row.last_run ? Date.parse(row.last_run) : NaN;
   const interval = row.interval_ms && row.interval_ms > 0 ? row.interval_ms : null;

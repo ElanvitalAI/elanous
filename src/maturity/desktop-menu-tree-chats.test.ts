@@ -18,7 +18,9 @@ test('hand, seat and pinned-worker sessions are operational; a person\'s convers
     '너는 손 자리 HAND-34 이다(mbp · 12-02 새 손).',
     '[우편 깨움] DSP → HAND-10 #284773',
     '[retro] HAND-T1 — scheduled self-retro (every 120 minutes).',
+    'Goal: 동네 빵집 홈페이지 만들어 줘 Your part (p1 · code): 동네 빵집 홈페이지 제작', // a class PC, 12-24
   ]) expect(isOperationalSession(tree, { id: 'a1b2', title })).toBe(true);
+  expect(isOperationalSession(tree, { id: 'a1b2', title: 'Goal: run 10 km in May' })).toBe(false);
   expect(isOperationalSession(tree, { id: 'a1b2', title: 'Plan the Busan trip', preview: 'seat-numbers for the train?' })).toBe(false);
   expect(isOperationalSession(tree, { id: 'a1b2', title: '안녕하세요. 너는 누구인가요?' })).toBe(false);
   expect(isOperationalSession(tree, { id: 'a1b2', title: 'notice board ideas [notice · draft]' })).toBe(false);

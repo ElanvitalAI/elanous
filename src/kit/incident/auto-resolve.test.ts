@@ -39,7 +39,7 @@ const state = (w: IncidentIo) => Object.fromEntries(readIncidents(w).map(i => [i
 describe('INCIDENT-CASE-RESOLVE-VERB auto-resolve', () => {
   test('the shipped policy declares the rules · a bad rule is an error, never a silent default', () => {
     const { policy } = loadIncidentPolicy();
-    expect([policy!.autoResolve!.maxPerSweep, policy!.autoResolve!.rules.map(r => `${r.id}:${r.fact}`), policy!.lockStaleEmptyMs]).toEqual([50, ['host-gone:host-gone', 'kpi-recovered:kpi-ok', 'readback-met:readback-met', 'pr-closed:pr-closed', 'loop-ticks-again:loop-ticked', 'not-seen-again:quiet'], 10000]);
+    expect([policy!.autoResolve!.maxPerSweep, policy!.autoResolve!.rules.map(r => `${r.id}:${r.fact}`), policy!.lockStaleEmptyMs]).toEqual([50, ['host-gone:host-gone', 'kpi-recovered:kpi-ok', 'readback-met:readback-met', 'pr-closed:pr-closed', 'pr-merge-conflict-closed:pr-closed', 'loop-ticks-again:loop-ticked', 'not-seen-again:quiet'], 10000]);
     const text = readFileSync(POLICY_PATH, 'utf8');
     expect(parseIncidentPolicy(text.replace('fact: kpi-ok', 'fact: guess')).error).toContain('auto_resolve.rules');
     expect(parseIncidentPolicy(text.replace('max_per_sweep: 50', 'max_per_sweep: 0')).error).toContain('max_per_sweep');
@@ -127,6 +127,24 @@ describe('INCIDENT-CASE-RESOLVE-VERB auto-resolve', () => {
     expect(dry.exitCode).toBe(0);
     expect(dry.output.split('\n')[0]).toBe('would resolve 2 · kept open 5 (host-gone 1 · kpi-recovered 1)');
     expect(runCaseAutoResolve({ stateRoot: w.stateRoot, now: () => at(5), facts: facts() }).output.split('\n')[0]).toBe('resolved 2 · kept open 5 (host-gone 1 · kpi-recovered 1)');
+  });
+
+  // FAIL-STRUCT-278E69F342E0BB6EB7E0-3757: `pr-<n>-merge-conflict` (land-graph · TRAIN-MANAGER lane) had no closing rule —
+  // the PR merged/closed and the incident stayed open, so every COS owner-sla tick re-minted «does not close pr-merge-conflict
+  // in time» (x3). The pr-closed reader ends it the moment the PR leaves a fresh open-PR list.
+  test('pr-merge-conflict-closed: a merged/closed PR resolves the land-graph conflict incident · an open PR or unknown stays open', () => {
+    const { policy } = loadIncidentPolicy();
+    const prFacts = facts({ prClosed: (pr) => (pr === 600 ? true : pr === 601 ? false : null) });
+    const plan = autoResolvePlan(['pr-600-merge-conflict', 'pr-601-merge-conflict', 'pr-602-merge-conflict', 'pr-603-stale-base-revert'].map(open), policy!.autoResolve!, prFacts);
+    expect(plan).toEqual([{ key: 'pr-600-merge-conflict', seenAt: 0, rule: 'pr-merge-conflict-closed', why: 'auto-resolve pr-merge-conflict-closed: PR #600 is closed' }]);
+    // the sweep resolves the incident and the next tick never re-mints the SLA card (cause gone → row resolved)
+    const w = world(prFacts);
+    expect(raise(w, { key: 'pr-600-merge-conflict', owner: 'TRAIN-MANAGER', severity: 'P1', detail: 'land refusal: merge-conflict', by: 'LAND-GRAPH' }, at(0)).outcome).toBe('opened');
+    const swept = autoResolveSweep(w, at(5));
+    expect(swept.resolved.map(s => `${s.rule}:${s.key}`)).toEqual(['pr-merge-conflict-closed:pr-600-merge-conflict']);
+    expect(state(w)['pr-600-merge-conflict']).toBe('resolved');
+    // unrelated refusal classes keep their own keys (no accidental broad match)
+    expect(autoResolvePlan([open('pr-603-stale-base-revert')], policy!.autoResolve!, prFacts)).toEqual([]);
   });
 });
 

@@ -14,12 +14,14 @@
 // 세 얼굴: 관측 = the goal row in <state>/loop-agents/fleet-conductor/ledger.json (id `elan-<elan>-<unit>`) ⊕ the conductor's events /
 //          판단 근거 = the conductor's placement (host-claim · load · preemptible relay brain) — never decided here / 수복과 인계 = a
 //          conductor lock held by a live run = the spawn answers busy (the Elan retries at its next tick) · stop marks the row failed.
+import type { AskCommit, AskStop, AskTerms } from './ask-terms.js';
+import { measuredElsewhere } from './measures.js';
 import type { Park } from '../pr-aging/lead-verdict.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { contractDocumentBlock, contractFromDocument, parseGoalContract, type GoalContract } from '../goal-contract/index.js';
 import { dropConductorLock, takeConductorLock } from './conductor-lock.js';
-import { dropGoalQueue, queueGoalWrite, waitingGoals } from './goal-queue.js';
+import { dropGoalQueue, queuedGoalWrites, queueGoalWrite, waitingGoals } from './goal-queue.js';
 import { turnHolder } from './turn.js';
 import { landRepairUnitOf } from '../elan-organ/form-source.js';
 import type { LaunchWait } from './launch-wait.js';
@@ -41,12 +43,15 @@ export interface Row {
   /** why nobody has launched it yet (launch-wait.ts) */
   wait?: LaunchWait;
   triage?: Park[]; batch?: string; progressAt?: string;
+  unnamedRetry?: { batch: string; host: string }; triageAnsweredBatch?: string;
   /** RUN-DOCTOR's ways on for this goal, oldest first (doctor-triage.ts) */
   doctored?: { readonly at: string; readonly cause: string; readonly way: string }[];
   external?: true;
   id: string; version: string; kind: string; world: string; priority: string; title: string; done: string; route: 'goal'; why: string;
   status: string; attempts: number; at: string; goal?: string; brain?: 'llm'; repairHead?: string; triedHosts: string[]; pr?: number | null; cls?: string;
-  summary?: string; host?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; askHost?: string;
+  summary?: string; host?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; askHost?: string; requestId?: string;
+  repairCheck?: { pr: number; head: string };
+  /** ASKED-GOAL-TERMS */ terms?: AskTerms; stopAsked?: AskStop; commit?: AskCommit;
   contract?: GoalContract;
   /** ELAN-REPAIR-GOAL-CONTRACT-MISSING: the Elans that joined this goal (another consumer's stop must not cancel it under them) */
   joiners?: string[];
@@ -109,6 +114,48 @@ export function repairGoalForHead(
   };
   if (live) return matches(live) ? live : undefined;
   return legacyRepairRows(goals, pr).find(g => g.status === 'placed' && matches(g));
+}
+
+/** A repair goal as its asker wrote it: into the ledger at once, or into the conductor's line while a round holds the ledger (goal-queue.ts). */
+export interface RepairWrite {
+  readonly op: 'repair'; readonly at: string; readonly id: string; /** who asks */ readonly by: string; readonly pr: number; readonly head: string;
+  readonly prefix: string; readonly progressMin?: number; readonly row: Row;
+}
+/** One repair per pull request and head: join the one that runs · wait for another live owner · else write it. The same rule on both ways. */
+export function takeRepair(goals: Record<string, Row>, w: RepairWrite): { at: 'joined' | 'written'; id: string; attempt?: number } | { at: 'busy'; why: string } {
+  const progress = { now: new Date(w.at), windowMin: w.progressMin };
+  // An unplaced goal has no body to fence. Retarget it, even when its old head has stalled;
+  // a written/verified goal must go through writing again rather than place stale text.
+  const waiting = liveRepairRowFor(goals, w.pr, w.prefix);
+  if (waiting && ['routed', 'written', 'verified'].includes(waiting.status)
+      && !repairGoalForHead(goals, w.pr, w.head, w.prefix)) {
+    const row = goals[waiting.id]!;
+    Object.assign(row, { title: w.row.title, done: w.row.done, why: w.row.why, contract: w.row.contract,
+      repairHead: w.head, at: w.at, status: 'routed', goal: undefined, progressAt: undefined });
+    row.joiners = [...new Set([...(row.joiners ?? []), w.by])];
+    return { at: 'joined', id: row.id, attempt: row.previousRepairs?.length };
+  }
+  const twin = repairGoalForHead(goals, w.pr, w.head, w.prefix, progress);
+  if (twin) {
+    const row = goals[twin.id]!;
+    row.joiners = [...new Set([...(row.joiners ?? []), w.by])];
+    return { at: 'joined', id: twin.id, attempt: row.previousRepairs?.length };
+  }
+  // Keep the current owner intact. The desk retries after it settles or stalls.
+  const owner = liveRepairRowFor(goals, w.pr, w.prefix, progress);
+  if (owner) return { at: 'busy', why: `busy: ${owner.id} does not cover head ${w.head}` };
+  const superseded = `superseded by a new attempt for ${w.id} — no conductor progress within the repair window`;
+  for (const row of legacyRepairRows(goals, w.pr)) {
+    if (stalledRepair(row, progress)) { row.status = 'failed'; row.why = superseded; }
+  }
+  retireContractlessRepairRows(goals, w.pr, w.id);
+  const prior = goals[w.id], wasStalled = prior && stalledRepair(prior, progress);
+  const previousRepairs = prior ? [...(prior.previousRepairs ?? []), {
+    at: prior.at, status: wasStalled ? 'failed' : prior.status, why: wasStalled ? superseded : prior.why,
+    pr: prior.pr, summary: prior.summary, cls: prior.cls, host: prior.host,
+  }] : [];
+  goals[w.id] = { ...w.row, attempts: prior?.attempts ?? 0, previousRepairs };
+  return { at: 'written', id: w.id, attempt: previousRepairs.length };
 }
 
 /** Board claim and progress facts from the current checklist snapshot. */
@@ -179,6 +226,14 @@ export function elanGoalContract(id: string, done: string, own: OwnRows): GoalCo
     edges: [{ id: 'E1', case: oneLine(own.edge), expect: 'pinned', proof: scene }],
     universe: [{ id: 'U1', universe: 'test', event: oneLine(own.event), proof: scene }],
   };
+}
+
+/** The failing case is measured by the same check on main and on the repair head. */
+export function mainRedGoalContract(id: string, done: string, own: OwnRows, test: string, file: string): GoalContract {
+  const contract = elanGoalContract(id, done, own);
+  const proof = { kind: 'synthetic' as const, ref: `bun test ${file}`, status: 'exists' as const };
+  return { ...contract, red_test: test, core: contract.core.map(row => ({ ...row, proof })),
+    edges: contract.edges.map(row => ({ ...row, proof })), universe: contract.universe?.map(row => ({ ...row, proof })) };
 }
 
 const readJson = <T>(p: string, fb: T): T => { if (!existsSync(p)) return fb; try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return fb; } };
@@ -257,12 +312,21 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
             goal: contract ? `${goal.goal.trimEnd()}\n\n${contractDocumentBlock(contract)}\n` : goal.goal, brain: 'llm', triedHosts: [],
             ...(contract ? { contract } : {}), ...(triage ? { triage } : {}),
             ...(askRunId ? { askRunId } : {}),
+            ...(askRunId && typeof params?.requestId === 'string' ? { requestId: params.requestId } : {}),
             ...(askRunId && typeof params?.askHost === 'string' ? { askHost: params.askHost } : {}),
+            ...(askRunId && params?.terms ? { terms: params.terms as AskTerms } : {}),
             ...(typeof params?.base === 'string' ? { base: params.base } : {}),
             ...(typeof params?.seat === 'string' ? { seat: params.seat } : {}),
             ...(typeof params?.correlation === 'string' ? { correlation: params.correlation } : {}) },
         };
       };
+      const repairWrite = (unit: NonNullable<typeof repairUnit>): RepairWrite => ({ op: 'repair', at: current.toISOString(), id, by: elan, pr: unit.pr, head: unit.head, prefix: o.repair!.prefix,
+        ...(o.repair!.progressMin === undefined ? {} : { progressMin: o.repair!.progressMin }),
+        row: { id, version: goal.version, kind: o.repair!.kind, external: true, world: goal.world, priority: goal.priority, title: goal.title, done, route: 'goal',
+          why: `${why} · repair of #${unit.pr} (${unit.cls})`, status: 'routed', attempts: 0, at: current.toISOString(), triedHosts: [],
+          ...(typeof params?.deskHost === 'string' ? { deskHost: params.deskHost } : {}),
+          ...(typeof params?.missionAgent === 'string' && /^[a-z][a-z0-9-]*$/u.test(params.missionAgent) ? { missionAgent: params.missionAgent } : {}),
+          repairHead: unit.head, contract: o.repair!.contract(id, unit.pr, unit.cls) } });
       const w = withConductorLock(o.dir, runId, current, o.staleMin, (l): { state: string; id: string; joined: boolean; attempt?: number; refused?: string } => {
         const prior = l.goals[id];
         const join = (g: Row): void => { g.joiners = [...new Set([...(g.joiners ?? []), elan])]; };
@@ -271,36 +335,13 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
         // Keep the failure row pinned so a retry cannot erase the PR reference or launch a duplicate capsule.
         if (!repairUnit && prior?.status === 'failed' && typeof prior.pr === 'number') return { state: 'kept-failed-pr', id, joined: false };
         if (repairUnit) {
-          const repair = o.repair!;
-          const progress = { now: current, windowMin: repair.progressMin };
-          const twin = repairGoalForHead(l.goals, repairUnit.pr, repairUnit.head, repair.prefix, progress);
-          if (twin) {
-            const row = l.goals[twin.id]!;
-            join(row);
-            return { state: `kept (${twin.id} repairs #${repairUnit.pr})`, id: twin.id, joined: true, attempt: row.previousRepairs?.length };
-          }
-          // Keep the current owner intact. The desk retries after it settles or stalls.
-          const owner = liveRepairRowFor(l.goals, repairUnit.pr, repair.prefix, progress);
-          if (owner) return { state: 'busy', id, joined: false, refused: `busy: ${owner.id} does not cover head ${repairUnit.head}` };
-          const contract = repair.contract(id, repairUnit.pr, repairUnit.cls);
-          const superseded = `superseded by a new attempt for ${id} — no conductor progress within the repair window`;
-          for (const row of legacyRepairRows(l.goals, repairUnit.pr)) {
-            if (stalledRepair(row, progress)) { row.status = 'failed'; row.why = superseded; }
-          }
-          retireContractlessRepairRows(l.goals, repairUnit.pr, id);
-          const wasStalled = prior && stalledRepair(prior, progress);
-          const previousRepairs = prior ? [...(prior.previousRepairs ?? []), {
-            at: prior.at, status: wasStalled ? 'failed' : prior.status,
-            why: wasStalled ? superseded : prior.why,
-            pr: prior.pr, summary: prior.summary, cls: prior.cls, host: prior.host,
-          }] : [];
-          l.goals[id] = { id, version: goal.version, kind: repair.kind, external: true, world: goal.world, priority: goal.priority, title: goal.title, done, route: 'goal',
-            why: `${why} · repair of #${repairUnit.pr} (${repairUnit.cls})`, status: 'routed', attempts: prior?.attempts ?? 0, at: current.toISOString(), triedHosts: [],
-            ...(typeof params?.deskHost === 'string' ? { deskHost: params.deskHost } : {}),
-            ...(typeof params?.missionAgent === 'string' && /^[a-z][a-z0-9-]*$/u.test(params.missionAgent) ? { missionAgent: params.missionAgent } : {}),
-            repairHead: repairUnit.head, contract, previousRepairs };
-          return { state: 'queued', id, joined: false, attempt: previousRepairs.length };
+          const took = takeRepair(l.goals, repairWrite(repairUnit));
+          return took.at === 'busy' ? { state: 'busy', id, joined: false, refused: took.why }
+            : took.at === 'joined' ? { state: `kept (${took.id} repairs #${repairUnit.pr})`, id: took.id, joined: true, attempt: took.attempt }
+              : { state: 'queued', id, joined: false, attempt: took.attempt };
         }
+        const twice = measuredElsewhere(l, (params?.terms as AskTerms | undefined)?.measures);
+        if (twice) return { state: 'measured', id, joined: false, refused: twice };
         const built = buildPlainRow(prior?.attempts ?? 0);
         if (built.refused) return { state: 'needs-subject', id, joined: false, refused: built.refused };
         l.goals[id] = built.row!;
@@ -308,7 +349,11 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
       });
       if (!w.ok) {
         if (!repairUnit && !triage?.length) {
-          const prior = readJson<{ goals?: Record<string, Row> }>(join(o.dir, 'ledger.json'), {}).goals?.[id];
+          const l = readJson<{ goals?: Record<string, Row> } & Record<string, unknown>>(join(o.dir, 'ledger.json'), {}), prior = l.goals?.[id];
+          // Who measures a cell: the ledger as it is now and the goals that wait in the line. The conductor asks once more when it takes this one in.
+          const waiting = Object.fromEntries(queuedGoalWrites(o.dir).flatMap(x => x.op === 'launch' && x.id !== id ? [[x.id, x.row]] : []));
+          const twice = measuredElsewhere({ ...l, goals: { ...l.goals, ...waiting } }, (params?.terms as AskTerms | undefined)?.measures);
+          if (twice) return { ok: false, refused: twice, selection: null };
           // an ended row is started again only by the ledger's own rule, so that asker waits for the lock as before
           if (prior && SETTLED.includes(prior.status)) return { ok: false, refused: `busy: ${w.busy}`, selection: null };
           const built = buildPlainRow(0);
@@ -319,6 +364,17 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
           const workerId = `conductor:${id}`;
           mine.add(workerId);
           return { ok: true, workerId, driver: 'conductor', selection: { target: 'conductor', reason: `${delegated ? `recipe ${delegated}` : 'the world host has no slot'} — the fleet conductor places ${id} (queued)` } };
+        }
+        if (repairUnit) {
+          // A repair waits in the same line (12-24: from 04:10 on, 16 of them came back every two minutes, because a round holds the ledger most of
+          // the time). The rules are read again when the conductor takes it. What they say now on a copy is told at once, so nobody waits for a «busy».
+          const goals = readJson<{ goals?: Record<string, Row> }>(join(o.dir, 'ledger.json'), {}).goals ?? {}, write = repairWrite(repairUnit), copy = takeRepair(goals, write);
+          if (copy.at === 'busy') return { ok: false, refused: copy.why, selection: null };
+          const waits = queuedGoalWrites(o.dir).some(x => x.op === 'repair' && x.id === id && x.head === repairUnit.head);   // asked for already: one goal
+          if (!waits) queueGoalWrite(o.dir, write);
+          const workerId = `conductor:${copy.id}${copy.attempt ? `@${copy.attempt}` : ''}${waits || copy.at === 'joined' ? `#${elan}` : ''}`;
+          mine.add(workerId);
+          return { ok: true, workerId, driver: 'conductor', selection: { target: 'conductor', reason: `the fleet conductor takes the repair of #${repairUnit.pr} in its next round (queued)` } };
         }
         return { ok: false, refused: `busy: ${w.busy}`, selection: null };
       }
@@ -336,7 +392,7 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
       const { id, attempt } = workerRef(workerId);
       const active = readJson<{ goals?: Record<string, Row> }>(join(o.dir, 'ledger.json'), {}).goals?.[id];
       const row = attempt === (active?.previousRepairs?.length ?? 0) ? active : active?.previousRepairs?.[attempt];
-      if (!row && attempt === 0 && waitingGoals(o.dir).has(id)) {
+      if (!row && waitingGoals(o.dir).has(id)) {
         return { workerId, state: 'working', final: false, result: null, tail: 'conductor queued (waiting for conductor lock)', cleanup: null };
       }
       const out = goalOutcome(row);
@@ -345,10 +401,11 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
     },
     async stop(workerId, reason): Promise<FleetOpResult> {
       const { id, attempt, joiner } = workerRef(workerId);
-      const dropped = !joiner && attempt === 0 ? dropGoalQueue(o.dir, id) : 0;
+      const known = readJson<{ goals?: Record<string, Row> }>(join(o.dir, 'ledger.json'), {}).goals?.[id];
+      const dropped = !joiner && (attempt === 0 || attempt > (known?.previousRepairs?.length ?? 0)) ? dropGoalQueue(o.dir, id) : 0;
       const w = withConductorLock(o.dir, runId, now(), o.staleMin, (l) => {
         const g = l.goals[id];
-        if (attempt !== (g?.previousRepairs?.length ?? 0)) return 'repair attempt already ended';
+        if (attempt !== (g?.previousRepairs?.length ?? 0)) return dropped > 0 ? 'stopped (removed from goal queue)' : 'repair attempt already ended';
         // a joiner leaves (its name off the row) · the owner never cancels a goal others still wait on · the LAST one to leave
         // (owner gone, no joiner left) cancels it like the owner would
         if (joiner) {

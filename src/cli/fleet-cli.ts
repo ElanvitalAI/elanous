@@ -1,4 +1,4 @@
-import { greenAlready, redTestFile } from '../worker/already-green.js';
+import { askRedTest, redTestFile } from '../worker/already-green.js';
 import { registerFleetUnion } from './fleet-union-cli.js';
 import { parseRepairRecovery } from '../worker/repair-recovery.js';
 import { readFileSync, realpathSync } from 'node:fs';
@@ -229,12 +229,14 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         if (no) refused.push({ id: goal.id, goal: goal.goal, lane: 'launch', workerId: null, state: 'refused', summary: no.why, refusal: no.code, left: [] });
         return !no;
       }));
-      // MAIN-RED-ALREADY-GREEN: a goal that repairs one failing test asks the test first. Green = done, and neither a brain nor a body is asked.
+      // MAIN-RED-ALREADY-GREEN: a goal that repairs one failing test asks the test first. Green three times = done, and neither a brain nor a body is asked.
+      // A commit this server cannot fetch is not known to be red: the goal goes to another server.
       if (here && !opts.dryRun) for (const goal of goals.filter(g => g.redTest && !g.pr)) {
-        const green = await greenAlready({ repo, file: goal.redTest!, goal: goal.id, ...(goal.base ? { base: goal.base } : {}), most: doorPolicy.goalTimeoutMin * 60 });
-        if (!green) continue;
+        const test = await askRedTest({ repo, file: goal.redTest!, goal: goal.id, ...(goal.base ? { base: goal.base } : {}), most: doorPolicy.goalTimeoutMin * 60 });
+        if (test.word === 'unsteady') goals.splice(goals.indexOf(goal), 1, { ...goal, goal: goal.goal + test.said });
+        if (test.word !== 'green' && test.word !== 'no-commit') continue;
         goals.splice(goals.indexOf(goal), 1);
-        refused.push({ id: goal.id, goal: goal.goal, lane: 'launch', workerId: null, state: 'done', summary: green, left: [] });
+        refused.push({ id: goal.id, goal: goal.goal, lane: 'launch', workerId: null, summary: test.said, left: [], ...(test.word === 'green' ? { state: 'done' as const } : { state: 'refused' as const, refusal: 'main-unavailable' as const }) });
       }
       // LAUNCH-ON-LIVE-SUPPLY (CAPSULE-CHILD-BRAIN-LEASE · 대표 12-09): no capsule starts without a live brain receipt — one per
       // (shape · preferred brain) group: seed ⊕ one-tool ping, the next brain of the shape's ladder on a failed ping (same launch).
@@ -590,12 +592,20 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
 
   fleetCmd.command('goals').description('Read fleet goals and recovery goals whose source failure is closed')
     .option('--orphans', 'Only unfinished recovery goals linked to closed failures')
+    .option('--run <number>', 'One asked goal: its state, server, folder, last progress and commit')
     .option('--json', 'Print JSON')
-    .action(async (opts: { orphans?: boolean }) => {
+    .action(async (opts: { orphans?: boolean; run?: string }) => {
       const { fleetGoals, orphanRecoveryGoals } = await import('../kit/failure-inbox/recovery-goals.js');
       const { failures } = await import('../kit/failure-inbox/index.js');
       const { elanousStateRoot } = await import('../autopilot/state-paths.js');
       const root = elanousStateRoot();
+      if (opts.run) {
+        const { askedState } = await import('../kit/fleet-conductor/ask-terms.js');
+        const one = askedState(join(root, 'loop-agents', 'fleet-conductor'), opts.run, (await import('../kit/fleet-conductor/graph-nodes.js')).loadFleetConductorPolicy().placement.remoteWork);
+        await writeStdoutJson(JSON.stringify(one ?? { runId: opts.run, status: 'unknown' }, null, 2) + '\n');
+        if (!one) process.exitCode = 1;
+        return;
+      }
       const rows = opts.orphans ? orphanRecoveryGoals(root, failures(root)) : fleetGoals(root);
       await writeStdoutJson(JSON.stringify(rows, null, 2) + '\n');
     });

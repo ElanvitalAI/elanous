@@ -510,6 +510,13 @@ const BASE_CAPABILITIES: readonly Capability[] = [
       { id: 'yt-dlp', tier: 'free', probe: cmd('yt-dlp') },
     ],
   },
+  {
+    id: 'provenance', what: '산출물 provenance ⊕ git 가드',
+    impls: [
+      { id: 'ad-provenance-sidecar', tier: 'free', probe: cmd('git'),
+        note: 'src/ad-pipeline/provenance.ts — 산출물 옆 provenance ⊕ 생성 영상 git add 거부' },
+    ],
+  },
 ];
 
 

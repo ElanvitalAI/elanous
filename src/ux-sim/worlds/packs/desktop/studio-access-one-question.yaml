@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: STUDIO-ACCESS-ONE-QUESTION
+    module: src/ux-sim/sim-world/desktop/studio-access-one-question.ts

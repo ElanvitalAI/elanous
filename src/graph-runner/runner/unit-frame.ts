@@ -6,7 +6,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { stringify as stringifyYaml } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { parseGraphTemplateYaml } from '../../self-implement/graph-yaml.js';
 import type { ResolvedGraphUnit } from '../../self-implement/graph-unit-resolver.js';
 
@@ -26,7 +27,7 @@ const FRAME_KEYS = ['version', 'entry_node', 'terminal_nodes', 'unit', 'nodes', 
 export function loadUnitFrame(path: string): UnitFrame {
   const hit = cache.get(path);
   if (hit) return hit;
-  const raw = parseYaml(readFileSync(path, 'utf8')) as Record<string, unknown>;
+  const raw = readGraphFile(path) as Record<string, unknown>;
   const { boundary_major: major, graph_id_prefix: prefix } = raw;
   if (typeof major !== 'number' || !Number.isSafeInteger(major) || typeof prefix !== 'string' || !prefix)
     throw new Error(`unit frame invalid: ${path} (boundary_major · graph_id_prefix)`);

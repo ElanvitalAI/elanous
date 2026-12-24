@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-PR-LINK-AT-ASSIGN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Assignment uses the shared open PR snapshot and fleet ledger, failing open on unreadable sources."
+    }
+  }
+}

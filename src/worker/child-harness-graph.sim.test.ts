@@ -52,7 +52,7 @@ function fakeHost(byGoal: Record<string, ChildScript>, prExists?: (ref: string) 
   const host: ChildHarnessHost = {
     git: (_cwd, args) => {
       // the worktree exists on disk between add and remove (cleanup keeps or removes it — G5 reads which)
-      if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args[4]!, { recursive: true });
+      if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args.at(-2)!, { recursive: true });
       if (args[0] === 'worktree' && args[1] === 'remove') rmSync(args.at(-1)!, { recursive: true, force: true });
       return args[0] === 'rev-parse' ? 'base0\n' : '';
     },

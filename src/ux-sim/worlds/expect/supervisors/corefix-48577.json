@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48577": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A drought cause is announced once until the waiting incident recovers."
+    }
+  }
+}

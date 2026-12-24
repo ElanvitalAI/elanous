@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TRIAGE-STOPS-SAME-FAILURE, module: src/ux-sim/sim-world/supervisors/triage-stops-same-failure.ts }

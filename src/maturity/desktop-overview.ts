@@ -282,6 +282,8 @@ export interface OverviewPane {
   /** `eln` when the pane reported Elanous events; else null (the runtime is not claimed from a screen). */
   readonly runtime: 'eln' | null;
   readonly children: readonly OverviewChild[];
+  /** A command holds the shell's terminal now, also when the screen is quiet. Absent = not known. */
+  readonly commandRunning?: boolean;
 }
 
 export interface OverviewProject { readonly id: string; readonly name: string; readonly primaryFolder?: string | null }

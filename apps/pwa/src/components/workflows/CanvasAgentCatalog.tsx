@@ -1,6 +1,6 @@
 'use client';
 
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useState, type ReactNode } from 'react';
 import { parse } from 'yaml';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import type { NexusClient } from '@/nexus/client';
@@ -51,10 +51,11 @@ function Agent({ card, client }: { card: Card; client: NexusClient }) {
   return <CanvasAgentCard input={{ yaml, graphs, units }} />;
 }
 
-export function CanvasAgentCatalog({ client, agentId }: { client: NexusClient; agentId?: string }) {
+export function CanvasAgentCatalog({ client, agentId, empty = null }: { client: NexusClient; agentId?: string; empty?: ReactNode }) {
   const daemon = useContext(DaemonContext);
   const [cards, setCards] = useState<Card[]>([]);
   const [error, setError] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const { advanced } = useDesktopShell();
   useEffect(() => {
     if (!daemon?.config.baseUrl) return;
@@ -62,10 +63,11 @@ export function CanvasAgentCatalog({ client, agentId }: { client: NexusClient; a
     setError(false);
     void daemon.client.fetchJson<{ cards: Card[] }>(DESKTOP_ELAN_CARDS_PATH).then(result => {
       if (active) setCards(result.cards.filter(card => typeof card.canvas === 'string'));
-    }, () => { if (active) { setCards([]); setError(true); } });
+    }, () => { if (active) { setCards([]); setError(true); } }).finally(() => { if (active) setLoaded(true); });
     return () => { active = false; };
   }, [daemon?.client, daemon?.config.baseUrl, daemon?.config.token]);
   const shown = visibleCanvasCards(cards, { advanced, ...(agentId ? { agentId } : {}) });
+  if (!shown.length && loaded && empty) return empty;
   if (!shown.length && !error) return null;
   return <aside aria-label="Elans" className="flex flex-col gap-2 overflow-auto p-2">
     {error && <p role="status">Elans unavailable</p>}
@@ -73,10 +75,11 @@ export function CanvasAgentCatalog({ client, agentId }: { client: NexusClient; a
   </aside>;
 }
 
-/** The Workbench canvas cell (desktop cell kind `canvas`): every Elan card through the same adapter as the chat widget. */
-export function CanvasCell() {
+/** The Workbench canvas cell (desktop cell kind `canvas`): every Elan card through the same adapter as the chat widget.
+ *  `empty` = what a person without Elan cards sees there (the Weave editor), so the cell is never a blank page. */
+export function CanvasCell({ empty }: { empty?: ReactNode }) {
   const client = useOptionalNexusClient();
-  return client ? <CanvasAgentCatalog client={client} /> : <p role="status">Elans unavailable</p>;
+  return client ? <CanvasAgentCatalog client={client} empty={empty} /> : <p role="status">Elans unavailable</p>;
 }
 
 export function CanvasAgentWidget({ agentId }: { agentId: string }) {

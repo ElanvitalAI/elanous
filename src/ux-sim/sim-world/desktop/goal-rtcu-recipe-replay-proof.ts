@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { runReactionBench } from '../../../bench/bench.js';
 import { createComputerUseProvider } from '../../../graph-runner/capability-providers/computer-use.js';
 import {
   createRecipeStore, hitTest, plannerFromProvider, recipeId, recipeKey, runWithRecipe,
@@ -115,20 +116,34 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const firstPlan = ['click 20 10', 'click 40 60', 'click 300 200'];
 
     // C1 · run 1: the model plans, the run pins each click to its element and stores the recipe.
-    const first = await run();
+    const trials: RecipeRunResult[] = [];
+    const receipts = await runReactionBench([{ provider: 'FixtureApp', os: 'sim', speedTier: 'synthetic' }], 3, async (_arm, round) => {
+      notes.reset();
+      const before = clock;
+      const plans = modelPlans();
+      const result = await run();
+      trials.push(result);
+      const latencyMs = clock - before;
+      const calls = modelPlans() - plans;
+
+      check('each trial exports the note with the expected planner count', notes.app.state === 'exported'
+        && calls === (round === 1 ? 1 : 0) && result.modelCalls === calls, { round, calls, latencyMs, state: notes.app.state, clock: 'synthetic' });
+      return { stages: [{ stage: 'export', latencyMs }], completed: notes.app.state === 'exported', misjudgments: notes.app.wrongClicks };
+    });
+    check('reaction bench completed all three exports', receipts.every(r => r.measurement?.completed), { receipts });
+    if (trials.length !== 3) return { ok: false, diff: 'Expected three recipe trials' };
+    const first = trials[0]!;
     check('run 1 plans once with the model and stores a recipe', first.outcome === 'done' && first.path === 'model'
-      && first.modelCalls === modelPlans() && first.recipeSaved && first.recipe?.revision === first.modelCalls, { first });
+      && first.modelCalls === 1 && first.recipeSaved && first.recipe?.revision === first.modelCalls, { first });
     check('a click on a layered spot pins the accessibility element, not the pixel', first.recipe?.steps[0]?.target.layer === 'ax'
       && first.recipe.steps[0].target.name === 'File');
     check('the stored recipe carries step, target and check per step', (first.recipe?.steps ?? []).every(s => s.target.name && s.expect.title)
       && first.recipe?.done.title === 'Notes — exported');
 
     // U1 · runs 2 and 3: the recipe replays with zero model calls, the same clicks.
-    const plansAfterFirst = modelPlans();
-    const again: RecipeRunResult[] = [];
-    for (const _ of [0, 1]) { notes.reset(); again.push(await run()); }
+    const again = trials.slice(1);
     check('runs 2 and 3 replay the recipe with zero model calls', again.every(r => r.outcome === 'done' && r.path === 'recipe' && r.modelCalls === 0)
-      && modelPlans() === plansAfterFirst, { again: again.map(r => ({ path: r.path, modelCalls: r.modelCalls })) });
+      && modelPlans() === 1, { again: again.map(r => ({ path: r.path, modelCalls: r.modelCalls })) });
     const perRun = (n: number) => notes.app.clicks.slice(n * firstPlan.length, (n + 1) * firstPlan.length);
     check('the replay clicks the same elements the model chose, at their centres', [1, 2].every(n => JSON.stringify(perRun(n)) === JSON.stringify(perRun(0)))
       && again.every(r => JSON.stringify(r.lines) === JSON.stringify(again[0]!.lines)), { clicks: notes.app.clicks, lines: again[0]?.lines });

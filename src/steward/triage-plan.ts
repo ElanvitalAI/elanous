@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { parse } from 'yaml';
+import { isWeave } from '../graph-v2/graph-document.js';
 import { resolveRoleModel } from '../user-config.js';
 import type { HitlReason, Rung, TriageIssue } from './triage.js';
 
@@ -16,7 +18,15 @@ export function installedCapabilities(root: string = resolve(import.meta.dir, '.
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
   };
   const graphs = files(join(root, 'graphs')).flatMap(file => {
-    const match = /^graph_id:\s*['"]?([^\s'"#]+)/m.exec(readFileSync(file, 'utf8'));
+    const source = readFileSync(file, 'utf8');
+    // Only the name is wanted, so a Weave needs no lowering.
+    if (source.includes('elanous.dev/graph/v2')) {
+      let raw: unknown;
+      try { raw = parse(source); } catch { return []; }
+      const id = isWeave(raw) ? (raw.graph as { id?: unknown } | undefined)?.id : undefined;
+      if (typeof id === 'string') return [id];
+    }
+    const match = /^graph_id:\s*['"]?([^\s'"#]+)/m.exec(source);
     return match ? [match[1]!] : [];
   });
   let plugins: string[];

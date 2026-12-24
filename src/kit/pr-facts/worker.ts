@@ -3,6 +3,7 @@ import { loadJudgeStandards, receiptValidity } from '../judge-standards/index.js
 import { diffScenesOf, scenesInOwnDiff, simSceneIndex } from '../requirement-judge/sim-evidence.js';
 import { ownChangeLines, prDelta, receiptDeltaFacts } from '../smart-merge/delta.js';
 import { makeInputFp, prFactsJobInput, prFactsPolicyHash, type ImmutablePrFacts, type PrFactsInput } from './envelope.js';
+import { currentRuleReads, guardServerRules, policyDocuments, readsMatch, serverRuleSections, type RuleReads } from './rule-reads.js';
 
 export const PR_FACTS_BEGIN = '--- PR-FACTS BEGIN ---';
 export const PR_FACTS_END = '--- PR-FACTS END ---';
@@ -47,13 +48,20 @@ if (import.meta.main) void (async () => {
     }
     const identity = process.env.ELANOUS_GATE_REPOSITORY_IDENTITY;
     const upstream = identity && !identity.includes('://') ? `https://${identity}` : identity;
-    const result = computePrFacts(git, input, upstream);
-    if (input.factsToken) {
-      const { collectFleetFacts } = await import('./fleet.js');
-      result.signing = await collectFleetFacts(input.pr, input.head, JSON.parse(JSON.parse(process.argv[2]!).sources), root);
-    }
-    const reasons = ['Measured PR-own diff against the requested main commit', ...(result.receiptDelta ? [result.receiptDelta.line] : [])];
-    console.log([PR_FACTS_BEGIN, JSON.stringify({ inputFp: makeInputFp(input), result, reasons }), PR_FACTS_END].join('\n'));
+    const output = await guardServerRules(root, async () => {
+      const result = computePrFacts(git, input, upstream);
+      if (input.factsToken) {
+        const { collectFleetFacts } = await import('./fleet.js');
+        const source = JSON.parse(JSON.parse(process.argv[2]!).sources) as Parameters<typeof collectFleetFacts>[2] & { ruleReads?: RuleReads };
+        if (!readsMatch(source.ruleReads, policyDocuments(root)) || Object.keys(source.ruleReads!).some(k => !serverRuleSections.has(k))) throw new Error('Invalid source policy reads');
+        result.signing = await collectFleetFacts(input.pr, input.head, source, root);
+        result.signing.rules = { ...source.ruleReads, ...currentRuleReads() };
+      }
+      result.rules = currentRuleReads() ?? undefined;
+      const reasons = ['Measured PR-own diff against the requested main commit', ...(result.receiptDelta ? [result.receiptDelta.line] : [])];
+      return [PR_FACTS_BEGIN, JSON.stringify({ inputFp: makeInputFp(input), result, reasons }), PR_FACTS_END].join('\n');
+    });
+    console.log(output);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

@@ -331,7 +331,7 @@ test('places two implementation goals on idle spots and three repairs locally in
     });
     expect(launched1).toEqual([
       { host: 'spot-1', goals: ['OP-IMPL-1'] },
-      { host: 'local-1', goals: ['LAND-REPAIR-101', 'LAND-REPAIR-102', 'LAND-REPAIR-103'] },
+      { host: 'local-1', goals: ['LAND-REPAIR-103', 'LAND-REPAIR-102', 'LAND-REPAIR-101'] },   // the newest red first
       { host: 'spot-2', goals: ['OP-IMPL-2'] },
     ]);
 

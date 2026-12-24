@@ -58,7 +58,7 @@ function idleSnapshot(root: string, idleHands: number) {
 }
 
 export interface PickableResult {
-  readonly e1: string; readonly why: string; readonly c1: string; readonly c2: string; readonly m2: string;
+  readonly e1: string; readonly why: string; readonly proofEdge: string; readonly c1: string; readonly c2: string; readonly m2: string;
   readonly e2Busy: string; readonly e2Unread: string; readonly e2Stale: string; readonly e2Torn: string; readonly e2Lost: string; readonly e2NoGoals: string; readonly e2First: string; readonly u1: boolean; readonly u1Stale: boolean;
 }
 
@@ -80,7 +80,9 @@ async function brdTick(root: string, pickable: number, idle: number, at: Date[],
   const dir = join(root, 'loop-agents', 'fleet-conductor');
   mkdirSync(dir, { recursive: true });
   for (const t of at) {
-    writeFileSync(join(dir, 'candidates.json'), JSON.stringify({ at: t.toISOString(), eligible: { '0.4.18': pickable }, capacity: { freeHosts: idle }, 'needs-contract': [] }));
+    mkdirSync(join(root, 'idle-hands'), { recursive: true });
+    writeFileSync(join(root, 'idle-hands', 'last.json'), JSON.stringify({ at: t.toISOString(), measures: { idleHands: idle } }));
+    writeFileSync(join(dir, 'candidates.json'), JSON.stringify({ at: t.toISOString(), eligible: { '0.4.18': pickable }, capacity: { freeHosts: idle, room: 0 }, 'needs-contract': [] }));
     reports.push(await tickAgent(card, body, ports, t));
   }
   return { reports, posts, calls, card, bodies };
@@ -94,12 +96,23 @@ export async function runPickableScene(ctx: SimWorldScenarioContext): Promise<Pi
   const goals = Object.fromEntries(taken.map((id, i) => [id, { status: i < 600 ? 'done' : 'carded' }]));
   const items = [
     ...taken.map(id => yellow(id, { contract: simCellContract(id) })),
-    ...Array.from({ length: 40 }, (_, i) => yellow(`EVID-${i}`, { contract: simCellContract(`EVID-${i}`), doneCriterion: `eln sim run ops/EVID-${i}` })),
+    ...Array.from({ length: 40 }, (_, i) => yellow(`EVID-${i}`, { contract: simCellContract(`EVID-${i}`), doneCriterion: `완료: eln sim run ops/EVID-${i} (sim 장면 PR #123)` })),
     ...Array.from({ length: 4 }, (_, i) => yellow(`NOCON-${i}`)),
     yellow('CLAIMED', { contract: simCellContract('CLAIMED'), writer: { seat: 'HAND-07', at: new Date(NOW.getTime() - 600_000).toISOString() } }),
     yellow('PICK-ME', { contract: simCellContract('PICK-ME') }),
   ];
   await conductorRead(r1, items, goals); idleSnapshot(r1, 5);
+  // E1 — the closest wrong input: a planned command is not a passed proof.
+  // Drive both groups through the shipped conductor read and its saved supply, not a shadow classifier.
+  const plannedRoot = join(ctx.universeRoot, 'planned-proof');
+  const passedRoot = join(ctx.universeRoot, 'passed-proof');
+  const planned = Array.from({ length: 40 }, (_, i) => yellow(`PLAN-${i}`, { contract: simCellContract(`PLAN-${i}`), doneCriterion: `eln sim run ops/PLAN-${i}` }));
+  const passed = Array.from({ length: 40 }, (_, i) => yellow(`PASS-${i}`, { contract: simCellContract(`PASS-${i}`), doneCriterion: `완료: eln sim run ops/PASS-${i} (sim 장면 PR #123)` }));
+  await conductorRead(plannedRoot, planned, {}); idleSnapshot(plannedRoot, 5);
+  await conductorRead(passedRoot, passed, {}); idleSnapshot(passedRoot, 5);
+  const plannedSupply = liveSupplyPickable(plannedRoot, NOW.getTime(), pol);
+  const passedSupply = liveSupplyPickable(passedRoot, NOW.getTime(), pol);
+  const proofEdge = `planned 40 → pickable ${plannedSupply.pickableGoals} · passed 40 → pickable ${passedSupply.pickableGoals} · evidence ${passedSupply.pickableWhy?.evidence ?? 'missing'}`;
   const snap = join(r1, 'snapshots');
   const sit = writeSituation(r1, { now: NOW.toISOString(), targets: { landsPerH: 30, greensPerH: 10 }, landsLastHour: 13, greensLastHour: 2, land: null, hands: null, frozen: [], readyCells: 1046, awaitingPregate: [] } as never, snap, { reviewCap: () => 0 }) as unknown as Record<string, any> | null;
   const e1 = `${sit?.pickableGoals} ÷ ${sit?.pickableIdle?.idle} = ${sit?.pickablePerIdle} · floor ${sit?.pickableFloor} · ${typeof sit?.pickablePerIdle === 'number' && sit.pickablePerIdle < sit.pickableFloor ? 'red' : 'ok'}`;
@@ -152,7 +165,7 @@ export async function runPickableScene(ctx: SimWorldScenarioContext): Promise<Pi
   const staleLine = savedSupplyPickable(snap, NOW.getTime() + 3 * 3_600_000).line;
   ctx.recorder.event('supply-pickable', { e1, why, c1, c2, m2, line, staleLine, candidatesSupply: JSON.parse(readFileSync(join(r1, 'loop-agents', 'fleet-conductor', 'candidates.json'), 'utf8')).supply?.pickable });
   return {
-    e1, why, c1, c2, m2,
+    e1, why, proofEdge, c1, c2, m2,
     e2Busy: `${busy.pickableGoals} ÷ ${busy.idleBodies?.idle} = ${busy.pickablePerIdle}`,
     e2Unread: `${unread.pickablePerIdle ?? 'UNMEASURED'} · ${unread.why ?? '-'}`,
     e2Stale: `${stale.pickablePerIdle ?? 'UNMEASURED'} · ${stale.why ?? '-'}`,
@@ -160,7 +173,7 @@ export async function runPickableScene(ctx: SimWorldScenarioContext): Promise<Pi
     e2Lost: `${lost.pickablePerIdle ?? 'UNMEASURED'} · ${lost.why ?? '-'}`,
     e2NoGoals: `${noGoals.pickablePerIdle ?? 'UNMEASURED'} · ${noGoals.why ?? '-'}`,
     e2First: `${firstTick.pickablePerIdle ?? 'UNMEASURED'} · ${firstTick.why ?? '-'} → ${nextTick.pickablePerIdle ?? 'UNMEASURED'} · placement same ${placementSame}`,
-    u1: line.startsWith('supply pickable/idle: 0.20 (집을 수 있는 골 1 ÷ 노는 손 5 = 손 5 ⊕ 함대 자리 0) · 하한 1 · BRD 빨강 · 못 집는 이유 taken:done 600 · taken:carded 400 · evidence 40 · contract 4'),
+    u1: JSON.parse(readFileSync(join(r1, 'loop-agents', 'fleet-conductor', 'candidates.json'), 'utf8')).supply?.pickable === 1 && line.startsWith('supply pickable/idle: 0.20 (집을 수 있는 골 1 ÷ 노는 손 5 = 손 5 ⊕ 함대 자리 0) · 하한 1 · BRD 빨강 · 못 집는 이유 taken:done 600 · taken:carded 400 · evidence 40 · contract 4'),
     u1Stale: staleLine.startsWith('supply pickable/idle: UNMEASURED') && staleLine.includes('situation stale'),
   };
 }
@@ -168,6 +181,7 @@ export async function runPickableScene(ctx: SimWorldScenarioContext): Promise<Pi
 const EXPECTED: PickableResult = {
   e1: '1 ÷ 5 = 0.2 · floor 1 · red',
   why: 'contract 4 · evidence 40 · ineligible:claimed 1 · taken:carded 400 · taken:done 600',
+  proofEdge: 'planned 40 → pickable 40 · passed 40 → pickable 0 · evidence 40',
   c1: 'pickable_per_idle ≥ 1 · kpiOk false · acted rights-turn:supply:breach',
   c2: 'cards 1 · escalated false,true,false · card names the parts true',
   m2: '0.999 · kpiOk false',
@@ -187,7 +201,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'The supply KPI = the fleet conductor read node\'s own pickable verdict ÷ idle bodies · BRD control KPI · red below the floor → BRD acts → OP card when it lasts · unread / stale = UNMEASURED',
   async run(ctx): Promise<SimWorldScenarioOutcome> {
     const got = await runPickableScene(ctx);
-    return JSON.stringify(got) === JSON.stringify(EXPECTED) ? { ok: true }
-      : { ok: false, reason: 'supply pickable per idle', diff: `expected ${JSON.stringify(EXPECTED)} got ${JSON.stringify(got)}` };
+    for (const key of Object.keys(EXPECTED) as (keyof PickableResult)[]) {
+      if (got[key] !== EXPECTED[key]) {
+        const labels: Partial<Record<keyof PickableResult, string>> = {
+          e1: 'pickable goals per idle hand', why: 'excluded cell reasons', proofEdge: 'planned and passed proof admission',
+          c1: 'organ action on red', c2: 'delayed escalation card', m2: 'unrounded floor comparison',
+          e2Busy: 'zero-idle supply reading', e2Unread: 'unreadable board reading', e2Stale: 'stale candidate reading',
+          e2Torn: 'corrupt ledger reading', e2Lost: 'lost ledger reading', e2NoGoals: 'missing goals reading',
+          e2First: 'first ledger reading and placement', u1: 'shipped conductor and saved KPI line', u1Stale: 'stale saved KPI line',
+        };
+        const first = `The ${labels[key] ?? key} is wrong: expected ${JSON.stringify(EXPECTED[key])}, observed ${JSON.stringify(got[key])}.`;
+        return { ok: false, reason: first, diff: `${first}\nExpected all: ${JSON.stringify(EXPECTED)}\nObserved all: ${JSON.stringify(got)}` };
+      }
+    }
+    return { ok: true };
   },
 }];

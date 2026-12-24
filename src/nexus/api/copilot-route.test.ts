@@ -26,8 +26,9 @@ function setup(start?: CopilotRouteDeps['start']) {
     authorize: (req) => req.headers.get('authorization') === 'Bearer t',
     stateRoot,
     modes: () => Object.keys(policy.modes),
+    projectFolder: (id) => (id === 'bakery' ? world.dir : null),
     newRunId: () => `copilot-test-${++n}`,
-    start: start ?? ((input, signal) => runCopilotGoal({ goal: input.goal, workdir: input.workdir, mode: input.mode }, world.ports, { stateRoot, runId: input.runId, signal })),
+    start: start ?? ((input, signal) => runCopilotGoal({ goal: input.goal, workdir: input.workdir, mode: input.mode, ...(input.project ? { project: input.project } : {}) }, world.ports, { stateRoot, runId: input.runId, signal })),
   };
   const call = (path: string, init: RequestInit = {}) => handleCopilot(new Request(`http://d${path}`, { ...init, headers: { authorization: 'Bearer t', 'content-type': 'application/json' } }), deps);
   return { root, world, goal, deps, call };
@@ -82,6 +83,14 @@ describe('copilot daemon door', () => {
     const list = await (await call('/v1/copilot/runs')).json() as { runs: { run: string; verdict: string | null; goal: string | null; active: boolean }[] };
     expect(list.runs.map((r) => [r.run, r.verdict, r.goal, r.active])).toEqual([[run, 'done', goal.goal, false]]);
     expect((await call(`/v1/copilot/runs/${run}/cancel`, { method: 'POST' })).status).toBe(409);
+  });
+
+  test('the run list names the project the goal was started for, also after a restart', async () => {
+    const { call, goal } = setup();
+    const { run } = await (await call('/v1/copilot/runs', { method: 'POST', body: JSON.stringify({ goal: goal.goal, projectId: 'bakery', mode: 'elanous' }) })).json() as { run: string };
+    expect((await until(call, run)).error).toBeNull();
+    const { runs } = await (await call('/v1/copilot/runs')).json() as { runs: { run: string; project: string | null }[] };
+    expect(runs.find((r) => r.run === run)?.project).toBe('bakery');
   });
 
   test('a preview path outside the run folder is never served', async () => {

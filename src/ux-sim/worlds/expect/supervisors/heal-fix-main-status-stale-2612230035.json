@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/HEAL-FIX-MAIN-STATUS-STALE-2612230035":{"expect":"green","greenSince":"2026-12-23","reason":"A stuck main verification times out, other cars land, stale remains visible and the slot can be reused."}}}

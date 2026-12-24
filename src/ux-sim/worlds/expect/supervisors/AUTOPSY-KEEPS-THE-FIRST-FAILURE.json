@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AUTOPSY-KEEPS-THE-FIRST-FAILURE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The fleet preserves the original result when autopsy persistence fails."
+    }
+  }
+}

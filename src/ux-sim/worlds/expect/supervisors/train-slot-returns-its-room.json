@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-SLOT-RETURNS-ITS-ROOM": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Every host's full reservation capacity can be reacquired and released after the individual train fan-out."
+    }
+  }
+}

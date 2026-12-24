@@ -2,6 +2,8 @@ import { raise, resolve, type IncidentIo } from '../incident/index.js';
 import { liveIncidentIo, msgStoreMail } from '../incident/live.js';
 import { loadLiaisonMap } from '../liaison/index.js';
 import { installLag } from '../pipeline-check/install-lag.js';
+import { landingPolicy } from '../../loops/rail-landing-policy.js';
+import { lastRailEnd } from '../stage-ledger/rail-last-end.js';
 import { loadActDoors, runActDoor, type ActPort } from './act-doors.js';
 import type { CoordinatorObservation } from './coordinator-observe.js';
 
@@ -16,6 +18,17 @@ export function railStage() {
 
 export interface RailProbe {
   repo: string; installed: string; io: IncidentIo; limit?: number;
+}
+
+function spacingHold(stateRoot: string, now: Date): string | null {
+  try {
+    const spacing = landingPolicy(stateRoot).spacing_min;
+    const ended = lastRailEnd(stateRoot);
+    if (ended === null) return null;
+    const due = ended + spacing * 60_000;
+    if (ended > +now || +now > due) return null;
+    return `Install ended at ${new Date(ended).toISOString()}; next due ${new Date(due).toISOString()}`;
+  } catch { return null; }
 }
 
 export function checkRailInstall(obs: CoordinatorObservation, stateRoot: string, now: Date,
@@ -41,6 +54,8 @@ export function checkRailInstall(obs: CoordinatorObservation, stateRoot: string,
       if (!io) throw new Error('Missing incident policy');
       const r = raise(io, { key: lagKey, owner: by, by, severity: 'P1', actionRequired: true, detail }, now);
       if (r.outcome === 'refused') why += ' · ' + r.error;
+      const hold = spacingHold(stateRoot, now);
+      if (hold) return { ...obs, outcome: 'breach', railRequested, why: why + ' · ' + hold, breaches, kpi: { ...kpi, breaches: breaches.length } };
       const door = loadActDoors(obs.organ).find(d => d.id === 'rail-now');
       if (!door) throw new Error('Missing rail-now authority');
       const act = runActDoor({ stateRoot, organ: obs.organ, now, door, port,

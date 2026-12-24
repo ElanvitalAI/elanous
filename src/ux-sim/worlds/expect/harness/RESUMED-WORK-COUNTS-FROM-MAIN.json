@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/RESUMED-WORK-COUNTS-FROM-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24 RESUMED-WORK-COUNTS-FROM-MAIN",
+      "reason": "A body that goes on from saved work is judged on what the goal changed since main."
+    }
+  }
+}

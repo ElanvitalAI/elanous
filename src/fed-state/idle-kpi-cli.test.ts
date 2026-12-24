@@ -1,6 +1,7 @@
 import { expect, test, spyOn } from 'bun:test';
 import { runFedKpiCli } from './fed-cli.js';
 import { classifyIdleLive } from './idle-live.js';
+import { observeIdleKpi } from './idle-kpi-live.js';
 
 // Exercise the real CLI output path with the classifier, not a precomputed KPI.
 const observe = async () => classifyIdleLive({
@@ -39,6 +40,28 @@ test('CLI reports unavailable observation as null, never stale ledger figures', 
     expect(text).toContain('idle-with-work hands: UNMEASURED');
     expect(text).toContain('stalled holders: UNMEASURED');
   } finally { log.mockRestore(); }
+});
+
+test('partial work failures keep known observations and mark unknown seats', async () => {
+  const now = new Date('2026-12-18T14:00:00Z');
+  const read = async () => ({
+    panes: [{ seat: 'HAND-A', state: 'IDLE', sinceMs: 1 }, { seat: 'HAND-B', state: 'IDLE', sinceMs: 2 },
+      { seat: 'HAND-C', state: 'IDLE', sinceMs: 3 }],
+    cells: [{ owner: 'HAND-C', status: 'yellow' }], leases: [], nowMs: now.getTime(),
+    isHand: () => true, hasWork: (seat: string): boolean | null => { if (seat === 'HAND-B') throw new Error('offline'); return true; },
+  });
+  const partial = await observeIdleKpi(now, read);
+  expect(partial).toEqual({ idleWithWork: [{ seat: 'HAND-A', sinceMs: 1 }],
+    stalledHolders: [{ seat: 'HAND-C', sinceMs: 3 }], unmeasuredSeats: ['HAND-B'] });
+  let json = '';
+  await runFedKpiCli({ json: true }, { observeIdle: async () => partial, print: text => { json = text; } });
+  expect(JSON.parse(json)).toMatchObject({ idleWithWorkSeats: ['HAND-A'], idleUnmeasuredSeats: ['HAND-B'] });
+  let text = '';
+  await runFedKpiCli({}, { observeIdle: async () => partial, print: value => { text = value; } });
+  expect(text).toContain('partial; unmeasured: HAND-B');
+  const noReady = await observeIdleKpi(now, async () => ({ ...await read(), cells: [],
+    hasWork: (seat: string) => seat === 'HAND-B' ? null : false }));
+  expect(noReady).toEqual({ idleWithWork: [], stalledHolders: [], unmeasuredSeats: ['HAND-B'] });
 });
 
 test('CLI human output preserves other KPI lines and names stalled holders', async () => {

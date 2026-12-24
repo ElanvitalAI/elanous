@@ -19,6 +19,7 @@ import { ownTickKpiLine } from './tick-kpi.js';
 import { refusalCarryLine, type RefusalCacheStats } from '../../kit/judge-refusal-cache/index.js';
 import type { LandTickReport } from './land-graph-kind.js';
 import { liveRiskReportRespond } from '../../kit/risk-phase/live.js';
+import type { ChecklistHistory } from '../../release-loop/checklist.js';
 
 /** `acted` (ELAN-BRAIN-RESULT-WIRING) = this node did its declared action this run (not only «ran») · absent = not reported (never counted as an act). */
 /** `picked` (r1c) = this node's result for each brain pick it was handed (`action:target` → ok · line) — the ONLY source of a pick's
@@ -30,7 +31,23 @@ export type KindRunner = (o: { stateRoot: string; agentId?: string; nowMs?: numb
   /** ELAN-GAP-JUDGE-BUTLER: the body node being run (its target_selection) — absent = a direct door call */
   node?: Pick<AgentNode, 'node_id' | 'targetSelection'>; picks?: readonly { readonly action: string; readonly target: string; readonly why?: string; readonly at?: string }[] }) => Promise<KindRunResult>;
 
-/** Distinct cells the butler signed within the last hour that are still green — the judge-butler KPI greens_per_hour. */
+/** KPI-FLOW-NOT-STOCK-GREENS: `greens_per_hour` is ONE number on every surface — the count of yellow→green
+ * transitions in the release-checklist history within the last hour (the flow `countGreenTransitions` reads),
+ * not the stock of distinct still-green signed cells (a re-signed already-green cell counts 0). An unreadable
+ * board is a quiet 0 — the KPI slot is numeric; unreadability rides the butler's own heartbeat/cases line, not this number. */
+export function butlerGreensLastHour(version: string | null, nowMs: number, read: (version: string) => Readonly<unknown[]> = (v): Readonly<unknown[]> => {
+  const { listChecklist } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
+  try { return listChecklist(v).history; } catch { return []; }
+}): number {
+  if (version === null) return 0;
+  const { countGreenTransitions } = require('../../loops/greens-flow.js') as typeof import('../../loops/greens-flow.js');
+  let history: readonly unknown[];
+  try { history = read(version); } catch { return 0; }
+  return countGreenTransitions(history as readonly ChecklistHistory[], nowMs);
+}
+
+/** Distinct cells the butler signed within the last hour that are still green — kept as its own stock signal
+ * (butler-cli status line), separate from the flow KPI above. */
 export function greensInWindow(cases: ReadonlyArray<{ at: string; kind: string; subject: string }>, reversed: Readonly<Record<string, unknown>>, nowMs: number, windowMs: number): number {
   const { filterInWindow } = require('../../kit/kpi/index.js') as typeof import('../../kit/kpi/index.js');
   return new Set(filterInWindow(cases, c => c.at, nowMs, windowMs).filter(c => c.kind === 'sign' && !reversed[c.subject]).map(c => c.subject)).size;
@@ -264,13 +281,14 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     mark('setup');
     const l0 = io.l0();
     const { pendingOwnMail, readInboxCursor } = await import('../own-inbox.js');
+    const { canonicalMessageAddress } = await import('../../msg/msg-address.js');
     const { readPrescriptionMailPolicy } = await import('../../kit/mail-door/prescription-mail.js');
     const requestPolicy = readPrescriptionMailPolicy();
     const inboxLimitMs = (early.tick_inbox_budget_sec ?? Infinity) * 1000;
     const earlyInboxStart = io.nowMs();
     const peekWork = progress ? work.slice(inboxLimitMs, reportReserveMs) : work;
     const firstMail = ctx.store && requestPolicy && canEnter('inbox.peek', peekWork.remainingMs(), early.tick_inbox_min_sec) && peekWork.hasTime()
-      ? pc.time('inbox.peek', () => withTickBudget(peekWork, () => pendingOwnMail(ctx.store, BUTLER_SEAT, ctx.view.now.getTime(), 1, progress ? { afterId: readInboxCursor(join(butlerHome(ctx.stateRoot), 'inbox-answer-after.cursor')) ?? 0 } : {})[0])) : undefined;
+      ? pc.time('inbox.peek', () => withTickBudget(peekWork, () => pendingOwnMail(ctx.store, canonicalMessageAddress(BUTLER_SEAT), ctx.view.now.getTime(), 1, progress ? { afterId: readInboxCursor(join(butlerHome(ctx.stateRoot), 'inbox-answer-after.cursor')) ?? 0 } : {})[0])) : undefined;
     const urgent = firstMail && requestPolicy?.requestDuty.senders.includes(firstMail.from.trim().toUpperCase()) && firstMail.deadlineAt && (firstMail.kind === 'request' || firstMail.intent === 'request');
     const roomBeforeBody = work.hasTime(turnSec * 1000);
     const inboxOpts = { foldMax: early.tick_inbox_fold_max, dbBusyMs: early.tick_inbox_db_busy_ms, phases: pc, answerAfterId: !!progress };
@@ -313,12 +331,13 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     // heartbeat (watchers-check judges DEAD after 2× cadence): saw = yellow cells judged this tick
     io.beat({ name: 'judge-butler', saw: ctx.view.cells.filter(c => c.status === 'yellow').length, everyMin: 10, last: new Date(io.nowMs()).toISOString() });
     // JUDGE-BUTLER-V3-LISTED: the KPI values agent.yaml `kpis[].from` reads (greens/h = the same count `eln loop butler status` shows)
-    const mem = fileMemory(ctx.stateRoot); const st = mem.readState();
     const q = res.tick.queueKpi; // JUD-LOOP-SIGN: judge queue lanes ⊕ wait age (judge_queue_median_wait reads judgeQueueMedianWaitMin)
     const liveWaitCells = !canEnter('tail.kpi', work.remainingMs(), early.tick_setup_min_sec) ? null
       : await pc.time('tail.kpi', () => withTickBudget(work, () => tickRead(turnSec * 1000, () => io.liveWaitCells(ctx))).catch(() => null));
     const primary = compiled?.kpis[0] && effectiveKpi(compiled.kpis[0], policies);
-    const kpi = { greensLastHour: greensInWindow(mem.cases(1000), st.reversed, io.nowMs(), HOUR_MS), frozenHands: res.tick.frozenHands, liveWaitCells,
+    // KPI-FLOW-NOT-STOCK-GREENS: greens_per_hour is ONE number on every surface — yellow→green transitions in the
+    // checklist history (the flow `countGreenTransitions` reads via butlerGreensLastHour), not the signed-cell stock.
+    const kpi = { greensLastHour: butlerGreensLastHour(ctx.view.version, io.nowMs()), frozenHands: res.tick.frozenHands, liveWaitCells,
       ...(q ? { judgeQueueMedianWaitMin: q.judgeQueueMedianWaitMin, humanWaitMaxMin: q.humanWaitMaxMin, queueButler: q.butler, queueJud: q.jud, queueEvidence: q.evidence } : {}),
       // JUDGE-SIGN-BUDGET-REFUSAL-CACHE E1: refusals carried on unchanged inputs ⊕ the oldest carried age (also on kpiLine)
       ...(res.tick.refusalCache ? { refusalCarried: res.tick.refusalCache.carried, refusalCarriedOldestMin: res.tick.refusalCache.oldestCarriedMin } : {}) };
@@ -367,7 +386,7 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     mark('report');
     const summary = assemble(rolled ? 'journal-rollup' : 'pre-report');
     finish(summary, ctx.stateRoot);
-    const reasons = res.tick.notSigned.slice(0, 12).map(x => `\n  not signed ${x.cell} — ${x.why.slice(0, 200)}`).join('');
+    const reasons = `${res.tick.undoRecords ? `\n  ${res.tick.undoRecords}` : ''}${res.tick.notSigned.slice(0, 12).map(x => `\n  not signed ${x.cell} — ${x.why.slice(0, 200)}`).join('')}`;
     const acted = res.tick.signed.length + res.tick.proposed.length + res.tick.expired.length + res.tick.freed.length > 0;
     // r1c: the sign pick's own result — signing ran with sign_every_min 0 because of it · 0 signed = the pick did not work
     const signPicks = picked.filter(p => p.action === 'yellow-green-sign');
@@ -559,6 +578,18 @@ export function gateDeskScaleWith(io: GateDeskScaleIo = {}): KindRunner {
     const { cardsRoot } = await import('../card.js');
     const { agentHome } = await import('../memory.js');
     const { readDeskMailbox } = await import('../../kit/gate-desk/mailbox-read.js');
+    const { deskRoot } = await import('../../kit/gate-desk/paths.js');
+    const { writeTickRecord } = await import('../../kit/tick-clock/progress.js');
+    const home = agentHome(stateRoot, id);
+    const desk = deskRoot(stateRoot);
+    // SIGKILL cannot run cleanup. On cold start leave an explicit incomplete report before mailbox/ledger I/O.
+    // Keep the last completed observation available throughout subsequent ticks.
+    for (const [dir, name] of [[desk, 'last-scale.json'], [home, 'last-tick.json']] as const) {
+      const path = join(dir, name);
+      if (existsSync(path) && statSync(path).size > 0) continue;
+      mkdirSync(dir, { recursive: true });
+      writeTickRecord(path, { at: new Date(nowMs).toISOString(), lanes: [], error: 'Gate desk tick incomplete' });
+    }
     const cards = io.cardsDir ?? cardsRoot();
     const compiled = lintAgentDir(join(cards, id), { triggersDir: join(cards, '..', 'triggers') }).compiled;
     const base = compiled?.policies ?? {};
@@ -571,7 +602,6 @@ export function gateDeskScaleWith(io: GateDeskScaleIo = {}): KindRunner {
       // PREGATE-DESK-KPI-CORE-PROOF: the pregate KPI row (per window · null = not measured) + its first window flat for the KPI tree
       const { pregateKpiPrimary } = await import('../../kit/gate-desk/index.js');
       const pregateKpi = io.pregateKpi ? io.pregateKpi(nowMs, loadJobKinds()) : livePregateKpiRow(nowMs);
-      const home = agentHome(stateRoot, id);
       let previous: import('../../kit/flow-step/index.js').FlowRow | null = null;
       try { previous = (JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8')) as { verdict?: { row?: import('../../kit/flow-step/index.js').FlowRow } }).verdict?.row ?? null; } catch { /* no previous observation */ }
       const kpi: Record<string, number | null> = { lanesOverTarget: r.lanes.filter(l => l.over).length, pendingRequests: r.pending, tickUsedSec: r.budget.usedSec, ...pregateKpiPrimary(pregateKpi) };
@@ -580,7 +610,7 @@ export function gateDeskScaleWith(io: GateDeskScaleIo = {}): KindRunner {
       // Written before the dispatch too: a dispatch that outlives the tick's time limit must not take the measurement with it.
       report({ ...r, inbox, kpi, pregateKpi, verdict: previous ? { row: previous } : null, level: 'live' });
       // The reflex trigger can lag this snapshot. Recheck live eligibility even at zero room to explain holds.
-      const dispatch = r.lanes.some(l => l.lane === 'pregate' && l.queued > 0)
+      const dispatch = r.lanes.some(l => (l.lane === 'pregate' || l.lane === 'test-run') && l.queued > 0)
         ? liveDispatch(stateRoot, nowMs, io.boundary) : undefined;
       const { readVerdictJobs } = await import('../../kit/gate-desk/verdict-live.js');
       const { lookAtVerdicts } = await import('../../kit/gate-desk/verdict-wait.js');

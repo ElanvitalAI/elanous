@@ -9,6 +9,7 @@ import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, 
 import { cpus, loadavg } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { lastDriftBatch, newPrescriptions, parseStewardPolicy, stewardCycle, stewardLine, stewardPage, writtenFromLedger,
   type CapacityFacts, type DriftRow, type StewardCycle, type StewardPolicy, type StewardTriggerRow } from './index.js';
 
@@ -64,7 +65,7 @@ const jsonl = (text: string): Record<string, unknown>[] => text.split('\n').flat
 /** `loop.owner` of a declaration — the drift log may carry an absolute path (seat-state trigger files) or a repo-relative one. */
 export function declOwner(file: string, root = PACKAGE_ROOT): string | null {
   try {
-    const d = parse(readFileSync(isAbsolute(file) ? file : join(root, file), 'utf8')) as { loop?: { owner?: unknown } } | null;
+    const d = readGraphFile(isAbsolute(file) ? file : join(root, file)) as { loop?: { owner?: unknown } } | null;
     return typeof d?.loop?.owner === 'string' ? d.loop.owner : null;
   } catch { return null; }
 }

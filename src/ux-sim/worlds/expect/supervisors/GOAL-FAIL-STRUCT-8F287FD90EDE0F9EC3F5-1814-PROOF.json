@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-8F287FD90EDE0F9EC3F5-1814-PROOF": {
+      "expect": "green",
+      "greenSince": "FAIL-STRUCT-8F287FD90EDE0F9EC3F5-1814",
+      "reason": "Spot gate host repairs its missing work directory via spot-kit, remeasures root_scratch, restores B-PREGATE gate role, and closes the capability gap."
+    }
+  }
+}

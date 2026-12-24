@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CONDUCTOR-LENDS-A-CHUNK
+    module: src/ux-sim/sim-world/fleet/CONDUCTOR-LENDS-A-CHUNK.ts

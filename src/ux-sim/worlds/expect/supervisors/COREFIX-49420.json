@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49420": {
+      "expect": "green",
+      "reason": "A failed evidence write leaves a landed card pending until a later route tick records it.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

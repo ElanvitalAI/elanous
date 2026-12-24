@@ -12,9 +12,9 @@
 //   REVIEW      review held → REVIEW-LOOP → the reviewer with the most no-result runs out for overload_cool_min (the other half next)
 //               → done → held drops → verified · no reviewer failure → TC
 //   CANARY      12-17 live edge: RAIL-CANARY (event beat · install.json) silent past its promise → the row to the reviver RUN-DOCTOR
-//               (the deputy RELEASE-ROCKET holds the stage) → relaunch = a registry re-fire of rail-canary-agent → the canary answers
+//               → relaunch = a registry re-fire of rail-canary-agent → the canary answers
 //               → verified · an unregistered trigger → the lever fails → TC · r1 m1: RUN-DOCTOR silent on the same tick → the row
-//               goes to the canary's deputy (RELEASE-ROCKET) instead
+//               escalates to OP when TC is the canary's deputy and supervisor
 //   BY-DESIGN   GATE-DESK pregate row → its room-request lever (GUARDIAN request rows · 12-18) · an off-phase row → handed to TC with the table's declared reason
 //   NO-AUTH     a table that maps relaunch to a decision RUN-DOCTOR does not own → TC · registry untouched
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -184,7 +184,7 @@ async function canary(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
   // 12-17 13:2x live: last tick 12:13 · installs 12:17 · 12:54 · 13:22 unanswered (the scene's clock: 14 min past the first new one)
   await u.tc(0, OKJ, { 'RAIL-CANARY': canaryTick({}) });
   const row = u.rows(':subcoord:stalled:RAIL-CANARY')[0];
-  if (row?.actor !== 'RUN-DOCTOR' || !row.symptom.includes('RELEASE-ROCKET holds its stage') || row.door !== 'relaunch RAIL-CANARY') return fail('CANARY: the stalled row goes to the reviver RUN-DOCTOR (deputy holds the stage)', row);
+  if (row?.actor !== 'RUN-DOCTOR' || row.symptom !== '[org] sub-coordinator RAIL-CANARY silent 14 min (an input event unanswered past its trigger promise) — RUN-DOCTOR relaunches its loop' || row.door !== 'relaunch RAIL-CANARY') return fail('CANARY: the stalled row goes to the reviver RUN-DOCTOR', row);
   const h = u.hook('RUN-DOCTOR', 1);
   if (h.pulled.length !== 1 || h.pulled[0]!.lever !== 'relaunch' || !h.pulled[0]!.why.startsWith('RAIL-CANARY loop re-fired (rail-canary-agent')) return fail('CANARY: RUN-DOCTOR re-fires the canary loop', h);
   const db2 = openTriggerRegistry(u.root);
@@ -195,17 +195,16 @@ async function canary(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
   // the canary answers (ticked 1 min ago · no unanswered input) → the TC sweep verifies on subcoord_silent:RAIL-CANARY <= 0
   await u.tc(10, OKJ, { 'RAIL-CANARY': canaryTick({ ageMin: 1, acted: 1, unansweredEventAgeMin: null }) });
   if (u.rows(':subcoord:stalled:RAIL-CANARY')[0]?.status !== 'verified') return fail('CANARY: verified when the canary answers', u.rows(':subcoord:stalled:RAIL-CANARY')[0]);
-  // an unregistered trigger (a fresh universe, empty registry) → the lever fails → the subject's super first (superFirstSuccession:
-  // RAIL-CANARY's liaison up = OP — the canary is an OP-direct organ, not a TC flow organ · ORG-SUPPLY-UNDER-TC)
+  // An unregistered trigger fails and hands up to TC, the current liaison supervisor.
   const v = universe(ctx, 'canary-unregistered');
   await v.tc(0, OKJ, { 'RAIL-CANARY': canaryTick({}) });
   const hv = v.hook('RUN-DOCTOR', 1);
-  if (hv.pulled.length || hv.handedUp[0]?.to !== 'OP' || !hv.handedUp[0]!.why.includes('re-fire refused')) return fail('CANARY: an unregistered loop → its super OP', hv);
-  // r1 m1: the reviver RUN-DOCTOR silent on the same tick is no owner — the canary row goes to the canary's deputy (RELEASE-ROCKET)
+  if (hv.pulled.length || hv.handedUp[0]?.to !== 'TC' || !hv.handedUp[0]!.why.includes('re-fire refused')) return fail('CANARY: an unregistered loop → TC', hv);
+  // A silent reviver and TC as both deputy and supervisor escalates to OP.
   const w = universe(ctx, 'canary-reviver-silent');
   await w.tc(0, OKJ, { 'RAIL-CANARY': canaryTick({}), 'RUN-DOCTOR': { ageMin: 300, kpiOk: true, kpiLine: null, acted: 0, live: false } });
   const wr = w.rows(':subcoord:stalled:RAIL-CANARY')[0];
-  if (wr?.actor !== 'RELEASE-ROCKET' || wr.door !== 'deputy hold ⊕ revive RAIL-CANARY') return fail('CANARY: a silent reviver → the row skips it (deputy RELEASE-ROCKET)', wr);
+  if (wr?.actor !== 'OP' || wr.door !== 'deputy hold ⊕ revive RAIL-CANARY') return fail('CANARY: a silent reviver → OP', wr);
   if (w.rows(':subcoord:stalled:RUN-DOCTOR')[0]?.actor === 'RUN-DOCTOR') return fail('CANARY: the silent reviver never owns its own stall row', w.rows(':subcoord:stalled:RUN-DOCTOR')[0]);
   ctx.recorder.event('rx-lever-canary', { why: h.pulled[0]!.why, fires });
   return null;
@@ -230,7 +229,7 @@ async function noAuthority(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
   const shipped = loadRxLeverPolicy();
   const policy = { ...shipped, levers: { ...shipped.levers, 'RUN-DOCTOR': { 'subcoord-stalled': { lever: 'relaunch', authority: 'brain-swap' } } } };
   const h = subRxTick({ stateRoot: u.root, actor: 'RUN-DOCTOR', now: at(1), levers: liveLevers('RUN-DOCTOR', u.root), policy });
-  if (h.pulled.length || h.handedUp[0]?.to !== 'OP' || !h.handedUp[0]!.why.includes('no authority')) return fail('NO-AUTH: → the canary super OP · lever 0', h);
+  if (h.pulled.length || h.handedUp[0]?.to !== 'TC' || !h.handedUp[0]!.why.includes('no authority')) return fail('NO-AUTH: → TC · lever 0', h);
   const db = openTriggerRegistry(u.root);
   try { const n = (db.query('SELECT COUNT(*) AS n FROM graph_trigger_fires').get() as { n: number }).n; if (n) return fail('NO-AUTH: registry untouched', n); } finally { db.close(); }
   ctx.recorder.event('rx-lever-no-auth', { why: h.handedUp[0]!.why });

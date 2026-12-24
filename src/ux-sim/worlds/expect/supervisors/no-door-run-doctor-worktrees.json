@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NO-DOOR-RUN-DOCTOR-WORKTREES": {
+      "expect": "green",
+      "reason": "A failed process scan is unreadable, not permission to clean a worktree.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

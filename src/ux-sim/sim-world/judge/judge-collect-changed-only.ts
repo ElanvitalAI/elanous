@@ -16,6 +16,7 @@ import { signingCache } from '../../../kit/pr-facts/sign-cache.js';
 import { freshPregateReceiptIndex, pregateLaneDir, type PregateLane } from '../../../kit/receipt/index.js';
 import { collectPrFacts, type CollectorDeps } from '../../../judge-butler/collector.js';
 import type { SimWorldScenario } from '../types.js';
+import { measureRealFiles } from './judge-collect-real-files.js';
 
 const H = (n: number): string => String(n).padStart(40, 'a');
 const NOW = 1_000_000;
@@ -153,6 +154,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('collect-changed:mutations', { blind: blindViolation || 'flagged', scale: scaleViolation || 'flagged' });
 
     const problems = [
+      ...measureRealFiles(join(root, 'real-files')),
       p1.fresh !== 3 || p1.cached !== 0 ? `pass 1 read ${p1.fresh} fresh / ${p1.cached} cached (want 3 fresh over an empty cache)` : '',
       p1.lists !== 1 ? `pass 1 listed the lane ${p1.lists} times (want 1)` : '',
       p2.fresh !== 3 || p2.cached !== 3 ? `pass 2 read ${p2.fresh} fresh / ${p2.cached} cached (want the add·replace·remove read fresh, the 3 unchanged served)` : '',
@@ -164,7 +166,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       !blindViolation ? 'the blind-stamp mutation was not detected (the frozen index never demonstrated the stale answer)' : '',
       !scaleViolation ? 'the per-lookup-lister mutation was not detected (the listing cost never scaled)' : '',
     ].filter(Boolean);
-    if (problems.length) return { ok: false, diff: problems.join(' · '), reason: problems[0]! };
+    if (problems.length) {
+      const numbered = problems.filter(p => /^[CEU]\d+\.\d+\b/u.test(p));
+      const other = problems.filter(p => !/^[CEU]\d+\.\d+\b/u.test(p));
+      const failure = [...numbered, ...other].join('\u2028');
+      return { ok: false, diff: failure, reason: failure };
+    }
     return { ok: true };
   },
 }];

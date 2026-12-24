@@ -1092,7 +1092,7 @@ function liveCoordinatorTest(): (owner: string) => boolean {
 // ── live ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 /** DSP-OBSERVE-HOT-PATH r3 — `workNextContext` = the work-next context maker under the dispatch door (default: the live one ·
  *  a test universe passes liveWorkNextContext with its own environment reads, so the real door runs over its own ledgers). */
-export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly workNextContext?: (nowMs: number) => import('../../kit/work-pull/board-walk-live.js').WorkNextContext } = {}): DspDeps {
+export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly workNextContext?: (nowMs: number) => import('../../kit/work-pull/board-walk-live.js').WorkNextContext; readonly msgStorePath?: string } = {}): DspDeps {
   const post = livePost(stateRoot, card, AGENT_ID);
   const instanceRoot = (): string => (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
   /** WORK-NEXT-AFTER-CUT — the board hands work on (release-loop/working-version.ts: the current board, or the next scheduled
@@ -1360,7 +1360,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
       try {
         const { MsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
         const { defaultMsgStorePath } = require('../../msg/msg-path.js') as typeof import('../../msg/msg-path.js');
-        const store = new MsgStore(defaultMsgStorePath(), { readOnly: true });
+        const store = new MsgStore(io.msgStorePath ?? defaultMsgStorePath(), { readOnly: true });
         try {
           const alerts = store.list(AGENT_ID.toUpperCase(), 0, 50, { includeAcked: false })
             .filter(m => m.from.toUpperCase() === 'COS' && (m.refs ?? []).includes('cos:unanswered:assign'));
@@ -1388,7 +1388,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
       try {
         const { MsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
         const { defaultMsgStorePath } = require('../../msg/msg-path.js');
-        const store = new MsgStore(defaultMsgStorePath());
+        const store = new MsgStore(io.msgStorePath ?? defaultMsgStorePath());
         try { store.ackMessage(AGENT_ID.toUpperCase(), alertId); } finally { store.close(); }
       } catch { /* fail-open */ }
     },

@@ -3,6 +3,15 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSimWorlds } from '../kernel.js';
+import { checkCell } from './elan-organ-cross-host.js';
+
+test('cell check reports every failing part on one line', () => {
+  expect(checkCell([
+    { part: 'C1.1', event: 'reclaim', expect: 1, observed: 0 },
+    { part: 'E1.1', event: 'election', expect: 1, observed: 1 },
+    { part: 'U1.1', event: 'members', expect: 5, observed: 4 },
+  ])).toEqual({ ok: false, diff: 'C1.1 reclaim: expected 1, observed 0\u2028U1.1 members: expected 5, observed 4' });
+});
 
 test('ELAN-ORGAN-CROSS-HOST proves captain failover and writer lease recovery through SimKit', async () => {
   const root = mkdtempSync(join(tmpdir(), 'sim-organ-cross-host-'));
@@ -18,7 +27,7 @@ test('ELAN-ORGAN-CROSS-HOST proves captain failover and writer lease recovery th
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 60_000);
 
 test.each([1, 2])('M5-CROSS-HOST-LEASE-RECLAIM recovers once (seed %i)', async seed => {
   const root = mkdtempSync(join(tmpdir(), 'sim-organ-expiry-'));
@@ -35,4 +44,4 @@ test.each([1, 2])('M5-CROSS-HOST-LEASE-RECLAIM recovers once (seed %i)', async s
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 60_000);

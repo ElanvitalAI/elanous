@@ -48,13 +48,13 @@ export const simWorldScenarios: SimWorldScenario[] = [{
         { resolveRepo: () => ({ root: null, slug: 'sim/repo' }) }).authorFamilies!(pr, 'a'.repeat(40));
       const seen: Record<string, unknown> = { healthy: place(81) };
       const calls = (): string => existsSync(join(flags, 'calls')) ? readFileSync(join(flags, 'calls'), 'utf8') : '';
-      seen.healthyRest = calls().split('\n').filter(l => l.startsWith('api repos/')).length;
+      seen.healthyViews = calls().split('\n').filter(l => l.startsWith('pr view')).length;
       writeFileSync(join(flags, 'graphql-spent'), '');
       Object.assign(seen, { placement: place(82), loop: loop(83) });
       writeFileSync(join(flags, 'rest-down'), '');
       Object.assign(seen, { bothDownPlacement: place(84), bothDownLoop: loop(84) });
       ctx.recorder.event('review.authors', seen);
-      const want = { healthy: ['codex'], healthyRest: 0, placement: ['codex'], loop: ['codex'], bothDownPlacement: null, bothDownLoop: null };
+      const want = { healthy: ['codex'], healthyViews: 0, placement: ['codex'], loop: ['codex'], bothDownPlacement: null, bothDownLoop: null };
       return JSON.stringify(seen) === JSON.stringify(want) ? { ok: true } : { ok: false, diff: `${JSON.stringify(seen)} instead of ${JSON.stringify(want)}` };
     } finally {
       if (configDir === undefined) resetElanousConfigDir(); else setElanousConfigDir(configDir, configSource);

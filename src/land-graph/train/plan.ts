@@ -15,6 +15,12 @@ export interface FreshnessPolicy {
   maxGreenAgeMs: number;
   /** A GREEN younger than this carries although main gained a ratchet: the gates run beside it measures that ratchet on the new main. */
   newRatchetGreenMs?: number;
+  gainedWaitMs?: number;
+  /** DESK-GREEN-LANDS-ALONE: one PR whose desk GREEN is younger than this lands on that GREEN · 0 or absent = the shards measure it again */
+  deskGreenLandsMs?: number;
+  handGreenLandsMs?: number;
+  /** ASK-FEW: the hand line's question asks for no more desk checks while this many wait */
+  deskWaitingMax?: number;
   maxBaseAgeH: number;
   pretscBehind: number;
   pretscHosts: string;
@@ -48,13 +54,14 @@ export interface LandDecidePolicy {
 
 export interface LandTrainPolicy {
   missionLandingMinutes?: number[];
+  urgentFirst?: { on: boolean; boardWithinMin: number; compareMin: number };
   /** Percent of PR numbers the system lands (system-share.ts). */
   systemSharePct: number;
   /** The kinds of change the system may land inside its share (absent = the policy has no list and nothing is landed). */
   systemLands?: SystemLands;
   /** LAND-HAND-SYSTEM-COMPARE: percent of hand GREEN verdicts the system re-checks (hand-compare.ts) · absent = only hand REDs. */
   handCompareSamplePct?: number;
-  individual?: { stallMs: number; recoveryMs: number; trainOnly: RegExp };
+  individual?: { stallMs: number; recoveryMs: number; trainOnly: RegExp; /** two PRs that share no file and whose overlap could not be read leave together */ unreadRides?: boolean; /** CLASH-BEFORE-BOARDING: how many clashing PRs stand in repair at once, and for how long one counts */ clashRepairs?: { open: number; hours: number } };
   destructiveMigration?: RegExp;
   /** During a pinned release cut, only these paths gain a pre-land review requirement. */
   releaseCriticalPaths?: RegExp[];
@@ -64,7 +71,8 @@ export interface LandTrainPolicy {
    *  `soloBelow` = a car whose own p is below this never shares a train · absent = 1 / Infinity / 0 (the old Π-only rule). */
   train: { maxCars: number; targetGreen: number; receiptMaxAgeMin: number; minCars?: number; minCarsBacklog?: number; soloBelow?: number;
     /** TRAIN-PASSED-OVER-GOES-FIRST: a PR put back this often for a shared file goes first and keeps its files free. Absent = off. */ passedOverMax?: number;
-    /** TRAIN-WAKES-WHILE-IT-PICKS: this many PRs whose check just ended board before one of the others does. Absent = no turn of their own. */ wokenInARow?: number };
+    /** TRAIN-WAKES-WHILE-IT-PICKS: this many PRs whose check just ended board before one of the others does. Absent = no turn of their own. */ wokenInARow?: number;
+    /** FRESH-GREEN-FIRST: so many of the PRs that turned GREEN last are looked at before one of the oldest. Absent or 0 = in the order of the queue. */ freshFirst?: number };
   risk: { baseGreen: number; floor: number; ceil: number; per100ChangedLines: number; hubTouch: number; perPriorRefusal: number; perPathRefusal: number; hubPaths: string[]; hubSuffixes: string[] };
   /** TRAIN-BUNDLE-FIRST: `prefix` = a red train of ≥ prefixMinCars checks its prefixes N/2, N/4 … 1 at once on pool hosts and lands
    *  the longest GREEN prefix · `split` = the v1 eject / halves search only. */
@@ -98,7 +106,7 @@ export interface LandTrainPolicy {
    *  in-lock recheck · its loop nodes' max_visits must exceed it — test-pinned). The caller-side switches arrive with B1/B2. */
   land?: { reguardMax: number };
   /** Queue intake (`eln land train serve`): trains in flight at once (disjoint files) · PRs read per pick · idle wait. */
-  intake: { opPostLand?: boolean; workers: number; window: number; idleSec: number; greenReadmitCap?: number; /** GREEN-ORPHAN-LOOKBACK: hours an orphan sweep reads back */ greenOrphanLookbackH?: number; /** GREEN-ORPHAN-LOOKBACK: out-of-window receipts read per sweep */ greenOrphanPerSweep?: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold'; /** TRAIN-SERVE-STALL-WATCHDOG: no tick progress this long with no train in flight = a stuck await → requeue ⊕ exit 75 · absent/0 = off */ stallSec?: number; /** TRAIN-SERVE-RUN-DEADLINE: hard wall-clock deadline for a plain (non-drill) train run — a drill run arms its own (drillDrainMs), a plain one had none, so one never-settling await held busyFiles forever (FAIL-STRUCT-3298) · the abort returns the run through the body's signal gates and the run-end finally releases every held file · absent/0 = off */ runDeadlineSec?: number; /** TRAIN-STALE-PR-EVICT: old PRs refused for the same cause N× leave the queue → BRD disposition · absent = off */ staleEvict?: StaleEvictPolicy; /** TRAIN-CAR-LEFT-FREES-FILES: a car with its outcome frees its files before its run ends · false/absent = run-end release */ releaseLeftCars?: boolean; /** TRAIN-BOARD-REVIEW-GATE-FIRST: a car whose head still needs a clearing review (admission lane 'review') never boards — it parks until the review clears · false/absent = it boards and the review races the bundle check */ boardReviewClearedOnly?: boolean; /** TRAIN-SERVE-LOOP-STARVE: where the serve resolves queue PRs — child = `land train resolve` process (the event loop stays free) · absent = inline */ resolve?: { mode: 'child' | 'inline'; timeoutSec: number } };
+  intake: { opPostLand?: boolean; /** seconds a pick waits for the reading of new receipts · 0 = to its end */ pickWaitsIntakeSec?: number; workers: number; window: number; idleSec: number; greenReadmitCap?: number; /** GREEN-ORPHAN-LOOKBACK: hours an orphan sweep reads back */ greenOrphanLookbackH?: number; /** GREEN-ORPHAN-LOOKBACK: out-of-window receipts read per sweep */ greenOrphanPerSweep?: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold'; /** TRAIN-SERVE-STALL-WATCHDOG: no tick progress this long with no train in flight = a stuck await → requeue ⊕ exit 75 · absent/0 = off */ stallSec?: number; /** TRAIN-SERVE-RUN-DEADLINE: hard wall-clock deadline for a plain (non-drill) train run — a drill run arms its own (drillDrainMs), a plain one had none, so one never-settling await held busyFiles forever (FAIL-STRUCT-3298) · the abort returns the run through the body's signal gates and the run-end finally releases every held file · absent/0 = off */ runDeadlineSec?: number; /** TRAIN-STALE-PR-EVICT: old PRs refused for the same cause N× leave the queue → BRD disposition · absent = off */ staleEvict?: StaleEvictPolicy; /** TRAIN-CAR-LEFT-FREES-FILES: a car with its outcome frees its files before its run ends · false/absent = run-end release */ releaseLeftCars?: boolean; /** TRAIN-BOARD-REVIEW-GATE-FIRST: a car whose head still needs a clearing review (admission lane 'review') never boards — it parks until the review clears · false/absent = it boards and the review races the bundle check */ boardReviewClearedOnly?: boolean; /** TRAIN-SERVE-LOOP-STARVE: where the serve resolves queue PRs — child = `land train resolve` process (the event loop stays free) · absent = inline */ resolve?: { mode: 'child' | 'inline'; timeoutSec: number; /** children that read one window side by side */ parts?: number } };
   /** Car classes (adaptive train size): scene/test-only cars ride long trains without the isolation stage · hub cars ride alone. */
   classes: { scene: { maxCars: number; pattern: RegExp; skipIsolation: boolean; baseGreen: number; /** TRAIN-BATCH-COMPOSE: a scene-led train takes
    *  a normal car and becomes a normal train (normal cap · isolation on) instead of deferring it (`class`) · absent = false */ ridesWithNormal?: boolean };
@@ -235,10 +243,21 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
     throw new Error('land-train policy: mission_landing_minutes must be a nonempty numeric list');
   const p: LandTrainPolicy = {
     systemSharePct: clampOpsNumber(SHARE_KEY, need(d.system_share_pct ?? 0, 'system_share_pct', 0)),
+    ...(d.urgent_first === undefined ? {} : { urgentFirst: {
+      on: clampOpsNumber('land-train.yaml#urgent_first.on', need(d.urgent_first.on, 'urgent_first.on')) > 0,
+      boardWithinMin: clampOpsNumber('land-train.yaml#urgent_first.board_within_min', need(d.urgent_first.board_within_min, 'urgent_first.board_within_min', 1)),
+      compareMin: clampOpsNumber('land-train.yaml#urgent_first.compare_min', need(d.urgent_first.compare_min, 'urgent_first.compare_min', 1)),
+    } }),
     ...(d.system_lands && { systemLands: {
       kinds: Object.entries(d.system_lands.kinds ?? {}).map(([name, path]) => [name, regexCi(path, `system_lands.kinds.${name}`)] as [string, RegExp]),
       named: String(d.system_lands.named ?? 'none').split(/[\s,]+/).filter(Boolean),
+      ...(d.system_lands.hand_back_min === undefined ? {} : { handBackMin: clampOpsNumber('land-train.yaml#system_lands.hand_back_min', need(d.system_lands.hand_back_min, 'system_lands.hand_back_min', 0)) }),
+      ...(d.system_lands.warn_left_pct === undefined ? {} : { warnLeftPct: clampOpsNumber('land-train.yaml#system_lands.warn_left_pct', need(d.system_lands.warn_left_pct, 'system_lands.warn_left_pct', 0)) }),
       left: clampOpsNumber('land-train.yaml#system_lands.left', need(d.system_lands.left ?? 0, 'system_lands.left', 0)),
+      ...(d.system_lands.read && clampOpsNumber('land-train.yaml#system_lands.read.on', need(d.system_lands.read.on ?? 0, 'system_lands.read.on', 0)) > 0 && { read: {
+        keeps: (d.system_lands.read.keeps ?? []).map((path: string, i: number) => regexCi(path, `system_lands.read.keeps.${i}`)) } }),
+      ...(d.system_lands.reviewed && clampOpsNumber('land-train.yaml#system_lands.reviewed.on', need(d.system_lands.reviewed.on ?? 0, 'system_lands.reviewed.on', 0)) > 0 && { reviewed: {
+        paths: regexCi(d.system_lands.reviewed.paths, 'system_lands.reviewed.paths'), keeps: regexCi(d.system_lands.reviewed.keeps, 'system_lands.reviewed.keeps') } }),
       ...(d.system_lands.fleet && { fleet: {
         kinds: String(d.system_lands.fleet.kinds ?? 'none').split(/[\s,]+/).filter(Boolean),
         open: clampOpsNumber(FLEET_LEFT_KEY, need(d.system_lands.fleet.left ?? 0, 'system_lands.fleet.left', 0)), left: 0, // the reader counts what is left
@@ -250,6 +269,9 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
       stallMs: clampOpsNumber('land-train.yaml#individual.stall_min', d.individual.stall_min) * 60_000,
       recoveryMs: clampOpsNumber('land-train.yaml#individual.recovery_min', d.individual.recovery_min) * 60_000,
       trainOnly: regexCi(d.individual.train_only, 'individual.train_only'),
+      ...(d.individual.clash_repairs === undefined ? {} : { clashRepairs: { open: clampOpsNumber('land-train.yaml#individual.clash_repairs', d.individual.clash_repairs),
+        hours: clampOpsNumber('land-train.yaml#individual.clash_repair_hours', d.individual.clash_repair_hours) } }),
+      unreadRides: d.individual.unread_rides === true,
     } }),
     ...(d.land?.destructive_migration === undefined ? {} : { destructiveMigration: regexCi(d.land.destructive_migration, 'land.destructive_migration') }),
     ...(d.land?.release_critical_paths === undefined ? {} : { releaseCriticalPaths:
@@ -257,6 +279,10 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
     freshness: {
       maxGreenAgeMs: clampOpsNumber('land-train.yaml#freshness.max_green_age_min', need(f.max_green_age_min ?? 360, 'freshness.max_green_age_min')) * 60_000,
       ...(f.new_ratchet_green_min === undefined ? {} : { newRatchetGreenMs: clampOpsNumber('land-train.yaml#freshness.new_ratchet_green_min', need(f.new_ratchet_green_min, 'freshness.new_ratchet_green_min', 0)) * 60_000 }),
+      ...(f.gained_wait_min === undefined ? {} : { gainedWaitMs: clampOpsNumber('land-train.yaml#freshness.gained_wait_min', need(f.gained_wait_min, 'freshness.gained_wait_min', 0)) * 60_000 }),
+      ...(f.desk_waiting_max === undefined ? {} : { deskWaitingMax: clampOpsNumber('land-train.yaml#freshness.desk_waiting_max', need(f.desk_waiting_max, 'freshness.desk_waiting_max', 0)) }),
+      ...(f.hand_green_lands_min === undefined ? {} : { handGreenLandsMs: clampOpsNumber('land-train.yaml#freshness.hand_green_lands_min', need(f.hand_green_lands_min, 'freshness.hand_green_lands_min', 0)) * 60_000 }),
+      ...(f.desk_green_lands_min === undefined ? {} : { deskGreenLandsMs: clampOpsNumber('land-train.yaml#freshness.desk_green_lands_min', need(f.desk_green_lands_min, 'freshness.desk_green_lands_min', 0)) * 60_000 }),
       maxBehind,
       maxBaseAgeH: bounded(f.max_base_age_h, 'max_base_age_h'),
       pretscBehind: Math.floor(bounded(f.pretsc_behind, 'pretsc_behind', 0, maxBehind)),
@@ -271,7 +297,8 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
       ...(d.train?.min_cars_backlog === undefined ? {} : { minCarsBacklog: need(d.train.min_cars_backlog, 'train.min_cars_backlog', 1) }),
       ...(d.train?.solo_below === undefined ? {} : { soloBelow: need(d.train.solo_below, 'train.solo_below') }),
       ...(d.train?.passed_over_max === undefined || d.train.passed_over_max === 'none' ? {} : { passedOverMax: need(d.train.passed_over_max, 'train.passed_over_max', 1) }),
-      ...(d.train?.woken_in_a_row === undefined ? {} : { wokenInARow: need(d.train.woken_in_a_row, 'train.woken_in_a_row', 1) }) },
+      ...(d.train?.woken_in_a_row === undefined ? {} : { wokenInARow: need(d.train.woken_in_a_row, 'train.woken_in_a_row', 1) }),
+      ...(d.train?.fresh_first === undefined ? {} : { freshFirst: clampOpsNumber('land-train.yaml#train.fresh_first', d.train.fresh_first) }) },
     risk: {
       baseGreen: need(d.risk?.base_green, 'risk.base_green'), floor: need(d.risk?.floor, 'risk.floor'), ceil: need(d.risk?.ceil, 'risk.ceil'),
       per100ChangedLines: need(d.risk?.per_100_changed_lines, 'risk.per_100_changed_lines'), hubTouch: need(d.risk?.hub_touch, 'risk.hub_touch'),
@@ -289,12 +316,13 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
       repairWorkers: d.intake?.repair_workers === undefined ? 2 : need(d.intake?.repair_workers, 'intake.repair_workers', 0),
       repairBody: repairBody(d.intake?.repair_body),
       ...(d.intake?.stall_sec === undefined || d.intake.stall_sec === 0 ? {} : { stallSec: need(d.intake.stall_sec, 'intake.stall_sec', 1) }),
+      ...(d.intake?.pick_waits_intake_sec === undefined ? {} : { pickWaitsIntakeSec: clampOpsNumber('land-train.yaml#intake.pick_waits_intake_sec', need(d.intake.pick_waits_intake_sec, 'intake.pick_waits_intake_sec', 0)) }),
       ...(d.intake?.run_deadline_sec === undefined || d.intake.run_deadline_sec === 0 ? {} : { runDeadlineSec: need(d.intake.run_deadline_sec, 'intake.run_deadline_sec', 1) }),
       ...(d.intake?.release_left_cars === true ? { releaseLeftCars: true } : {}),
       ...(d.intake?.board_review_cleared_only === true ? { boardReviewClearedOnly: true } : {}),
       ...(d.intake?.resolve === undefined ? {} : { resolve: {
         mode: d.intake.resolve.mode === 'child' ? 'child' as const : d.intake.resolve.mode === 'inline' ? 'inline' as const : (() => { throw new Error('land-train policy: intake.resolve.mode must be child or inline'); })(),
-        timeoutSec: need(d.intake.resolve.timeout_sec, 'intake.resolve.timeout_sec', 1) } }),
+        timeoutSec: need(d.intake.resolve.timeout_sec, 'intake.resolve.timeout_sec', 1), ...(d.intake.resolve.parts === undefined ? {} : { parts: need(d.intake.resolve.parts, 'intake.resolve.parts', 1) }) } }),
       ...(d.intake?.stale_evict === undefined ? {} : { staleEvict: parseStaleEvictPolicy(d.intake.stale_evict) }) },
     check: { tscHosts: typeof d.check?.tsc_hosts === 'string' ? d.check.tsc_hosts : '', timeoutSec: need(d.check?.timeout_sec, 'check.timeout_sec', 1),
       ...(d.check?.kill_grace_sec === undefined ? {} : { killGraceSec: need(d.check.kill_grace_sec, 'check.kill_grace_sec', 1) }),
@@ -414,7 +442,7 @@ export type Deferred = { pr: number; reason: 'overlap' | 'files-unknown' | 'size
  * cap) ride whatever Π p says — a car below train.solo_below never shares a train, either way. A red train is still isolated
  * (prefix search · owner eject · culprit), so the floor trades a few extra isolation checks for not checking one car at a time.
  */
-export function composeTrain(queue: readonly Car[], policy: LandTrainPolicy): { train: Car[]; deferred: Deferred[]; pGreen: number; cls: CarClass | null } {
+export function composeTrain(queue: readonly Car[], policy: LandTrainPolicy, /** each car is checked alone, never as one bundle */ alone = false): { train: Car[]; deferred: Deferred[]; pGreen: number; cls: CarClass | null; unread: { pr: number; with: number[] }[] } {
   const byPr = new Map(queue.map((c) => [c.pr, c]));
   // A stacked child carries its parent's changes too (its diff to main includes them): when its parent is earlier in this queue, the
   // parent's files are not an overlap of the child — the child rides right behind it (build merges heads in order · child ⊇ parent).
@@ -429,7 +457,7 @@ export function composeTrain(queue: readonly Car[], policy: LandTrainPolicy): { 
   const candidates: TrainCandidate[] = queue.map((c) => { const f = ownFiles(c); return f ? { number: c.pr, head: c.head, repo: c.repo, files: f } : { number: c.pr, head: c.head, filesUnmeasured: true }; });
   // planTrain only separates overlaps here (no size cap: a class-deferred car must not take a seat); the class cap and the adaptive
   // size below decide how many ride.
-  const planned = planTrain(candidates, { maxBatch: Math.max(1, candidates.length) });
+  const planned = planTrain(candidates, { maxBatch: Math.max(1, candidates.length), unreadRides: alone && policy.individual?.unreadRides === true });
   const deferred: Deferred[] = planned.deferred.map((d) => ({ pr: d.number, reason: d.reason, ...(d.with ? { with: d.with } : {}) }));
   const train: Car[] = [];
   let pGreen = 1;
@@ -460,7 +488,9 @@ export function composeTrain(queue: readonly Car[], policy: LandTrainPolicy): { 
     cls = nextCls; cap = nextCap;
     train.push(car); pGreen *= p;
   }
-  return { train, deferred, pGreen: Math.round(pGreen * 1000) / 1000, cls };
+  const rides = new Set(train.map(car => car.pr));
+  const unread = (planned.unread ?? []).flatMap(u => { const beside = u.with.filter(pr => rides.has(pr)); return rides.has(u.number) && beside.length ? [{ pr: u.number, with: beside }] : []; });
+  return { train, deferred, pGreen: Math.round(pGreen * 1000) / 1000, cls, unread };
 }
 
 /** A set of cars checked together. `ejects` = how many riskiest-first ejects led here (bounds the precise-exception search). */
@@ -524,8 +554,11 @@ export function prefixOutcome(n: number, rows: readonly { len: number; verdict: 
   return { green, redAbove: redAbove ?? (green > 0 ? n : null), soloRed: green === 0 && rows.some((r) => r.len === 1 && r.verdict === 'red') };
 }
 
-/** TRAIN-BUNDLE-FIRST: a red shard output that is a host / infra fact (policy check.infra_red) — not a verdict on any car. */
-export const infraRedOf = (detail: string, policy: LandTrainPolicy): string | null => (policy.check.infraRed ?? []).find((re) => re.test(detail))?.source ?? null;
+/** A suite killed after reporting a failing test still contains a measured failure, not just a host signal. */
+export const infraRedOf = (detail: string, policy: LandTrainPolicy): string | null => {
+  if (/\bRATCHET_TEST\s+\(fail\)/u.test(detail) && /(?:terminated by signal SIGTERM|\brc=124\b)/u.test(detail)) return null;
+  return (policy.check.infraRed ?? []).find((re) => re.test(detail))?.source ?? null;
+};
 
 /**
  * TRAIN-BUNDLE-FIRST KPI over the run ledger rows (oldest first) since `sinceMs`: a landing train = a GREEN combined check at least one

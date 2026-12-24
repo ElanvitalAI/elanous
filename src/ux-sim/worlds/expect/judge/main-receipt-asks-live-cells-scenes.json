@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/MAIN-RECEIPT-ASKS-LIVE-CELLS-SCENES": {
+      "expect": "green",
+      "reason": "Main receipt requests include only scenes from cells in the signing pass, while exclusions still apply to every bound cell.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

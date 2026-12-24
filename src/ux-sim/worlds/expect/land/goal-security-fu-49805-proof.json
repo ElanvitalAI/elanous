@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49805-PROOF": {
+      "expect": "green",
+      "reason": "Renewal uses a pinned bridge and keeps the synthetic credential out of its ledger; invalid policy is rejected.",
+      "greenSince": "SECURITY-FU-49805"
+    }
+  }
+}

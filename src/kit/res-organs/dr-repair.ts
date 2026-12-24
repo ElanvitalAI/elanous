@@ -37,7 +37,8 @@ export function repairDr(root: string, now: Date, policy: BoardPolicy, item: DrI
         last!.status = status;
         last!.detail = detail;
       };
-      if (last && recovered && last.status !== 'verified') {
+      if (last && recovered && last.status !== 'verified'
+        && now.getTime() >= Math.max(last.deadline, started + policy.remeasureMin * 60_000)) {
         update('verified', new Date(receipt).toISOString());
         return result(`verified ledger ${last.detail}`);
       }

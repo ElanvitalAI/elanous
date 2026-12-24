@@ -3,7 +3,7 @@
 // Observation: one durable row per rail request. Basis: all three lane receipts.
 // Recovery: an unfinished owner requires reconciliation; failures leave a reason card.
 import { createFleetPool, type FleetPoolPorts, type PoolNotification } from '../../worker/fleet-pool.js';
-import { canaryLedger, queueCanary } from '../../worker/fleet-canary-ledger.js';
+import { acceptSubagentCanary, canaryLedger } from '../../worker/fleet-canary-ledger.js';
 import type { ResourceFacts } from '../resource-facts/index.js';
 
 export const canaryLanes = ['local', 'remote', 'spot'] as const;
@@ -24,27 +24,24 @@ export interface SubagentCanaryPorts {
 /** Real rail-event entry, with the verified rail ledger as authority, not the event's assertion. */
 export function subagentRailInstalled(root: string, event: { kind: 'rail-installed'; request: string }, ports: SubagentCanaryPorts) {
   if (event.kind !== 'rail-installed') throw Error('Expected rail-installed event');
-  queueCanary(root, event.request);
-  const db = canaryLedger(root);
-  const install = db.query('SELECT installSha FROM events WHERE request=?').get(event.request) as { installSha: string } | null;
-  if (!install) { db.close(); throw Error('Missing verified rail install event'); }
-  const previous = db.query('SELECT row FROM subagent_canaries WHERE request=?').get(event.request) as { row: string } | null;
-  if (previous) {
-    const row = JSON.parse(previous.row) as SubagentCanaryRow;
-    if (row.state !== 'running') {
-      db.close();
-      if (row.state === 'held') ports.card(row);
-      return { tick() {}, done: Promise.resolve(row) };
+  const accepted = acceptSubagentCanary(root, event.request, (db, installSha) => {
+    const previous = db.query('SELECT row FROM subagent_canaries WHERE request=?').get(event.request) as { row: string } | null;
+    if (previous) {
+      const row = JSON.parse(previous.row) as SubagentCanaryRow;
+      if (row.state === 'running') throw Error('Subagent canary already running; reconcile its owner before retry');
+      return { row, previous: true };
     }
-    // A concurrent owner must not reset evidence or dispatch duplicate probes.
-    db.close();
-    throw Error('Subagent canary already running; reconcile its owner before retry');
-  }
-  const row: SubagentCanaryRow = { request: event.request, installSha: install.installSha,
-    state: 'running', passed: 0, required: canaryLanes.length, reasons: [], results: {} };
-  try {
+    const row: SubagentCanaryRow = { request: event.request, installSha,
+      state: 'running', passed: 0, required: canaryLanes.length, reasons: [], results: {} };
     db.query('INSERT INTO subagent_canaries VALUES (?,?)').run(event.request, JSON.stringify(row));
-  } finally { db.close(); }
+    return { row, previous: false };
+  });
+  if (!accepted) throw Error('Missing verified rail install event');
+  const { row } = accepted;
+  if (accepted.previous) {
+    if (row.state === 'held') ports.card(row);
+    return { tick() {}, done: Promise.resolve(row) };
+  }
   const save = () => {
     const ledger = canaryLedger(root);
     try { ledger.query('UPDATE subagent_canaries SET row=? WHERE request=?').run(JSON.stringify(row), event.request); }
@@ -57,7 +54,7 @@ export function subagentRailInstalled(root: string, event: { kind: 'rail-install
         (lane === 'local' ? h.hq : !h.hq && Boolean(h.preemptible) === (lane === 'spot')));
       return ports.pool.bodies().filter(b => b.kind === 'in-process' && hosts.some(h => h.host === b.host));
     };
-    const token = `canary:${event.request}:${lane}:${install.installSha}`;
+    const token = `canary:${event.request}:${lane}:${row.installSha}`;
     const pool = createFleetPool({ captain: token, ports: { ...ports.pool, bodies,
       run: async (env, body, ctx) => {
         const result = await ports.pool.run(env, body, ctx);

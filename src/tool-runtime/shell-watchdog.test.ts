@@ -9,7 +9,7 @@ import { dispatchBash } from '../skills/tools/index.js';
 import { runShell, setAuditLogRootForTesting, setAuditSinkForTesting } from '../shell-primitive/index.js';
 import {
   SHELL_MIN_TIMEOUT_MS, SHELL_STALL_ENV,
-  setShellWatchdogStatusSink, shellWatchdogScreenLine,
+  setShellWatchdogStatusSink, shellWatchdogScreenLine, resolveShellStallMs,
 } from './shell-watchdog.js';
 
 /** Tiny stall line for tests (an option input, never an asserted bound). */
@@ -107,3 +107,13 @@ test('RunShell legacy argv path: the same stall line applies (env override)', as
   expect(watchdogEvents('stalled')).toHaveLength(1);
   expect(screen).toEqual([shellWatchdogScreenLine(result.watchdog!)]);
 }, 10_000);
+
+test('configured silence floor applies to option and environment, including zero and invalid values', () => {
+  const env = { ELANOUS_WORK_LIMITS: '{"command_silent_sec":7200}', ELANOUS_SHELL_STALL_MS: '180000' };
+  expect(resolveShellStallMs(undefined, env)).toBe(7200000);
+  expect(resolveShellStallMs(180000, env)).toBe(7200000);
+  expect(resolveShellStallMs(0, env)).toBe(7200000);
+  expect(resolveShellStallMs(8000000, env)).toBe(8000000);
+  expect(resolveShellStallMs(undefined, { ...env, ELANOUS_SHELL_STALL_MS: '' })).toBe(7200000);
+  expect(resolveShellStallMs(undefined, { ...env, ELANOUS_SHELL_STALL_MS: 'unknown' })).toBe(7200000);
+});

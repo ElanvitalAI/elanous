@@ -16,7 +16,8 @@ import type { FleetDriverPolicy } from '../../../worker/fleet.js';
 import type { SimWorldScenario } from '../types.js';
 
 const DELIVERS = `
-const { mkdirSync, writeFileSync } = require('node:fs');
+const { mkdirSync, writeFileSync, existsSync } = require('node:fs');
+if (!process.argv[2] || !existsSync(process.argv[2])) throw new Error('work graph missing');
 const { join } = require('node:path');
 const dir = process.env.ELANOUS_ELAN_ARTIFACTS;
 mkdirSync(dir, { recursive: true });
@@ -28,7 +29,8 @@ process.stdout.write(JSON.stringify({ graphId: 'work-run-research', runId: 'r-si
 `;
 
 const CRASHES = `
-const { mkdirSync, writeFileSync } = require('node:fs');
+const { mkdirSync, writeFileSync, existsSync } = require('node:fs');
+if (!process.argv[2] || !existsSync(process.argv[2])) throw new Error('work graph missing');
 const { join } = require('node:path');
 const dir = process.env.ELANOUS_ELAN_ARTIFACTS;
 mkdirSync(dir, { recursive: true });
@@ -49,7 +51,7 @@ async function runBody(dir: string, name: string, script: string, github: string
     id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
     collectTailLines: 5, defaultRuntime: 'graph',
     // the document runtime's argv is the boundary: a stand-in for `eln agent --json {goal}` (the brain rides ELANOUS_LLM_MODEL)
-    runtimes: { graph: ['false'], 'work-graph': [process.execPath, brain, '{work_input}'] },
+    runtimes: { graph: ['false'], 'work-graph': [process.execPath, brain, '{work_graph}', '{work_input}'] },
     cost: { rssMb: null, minutes: null, source: 'sim' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
   };
   const down = (what: string) => (): never => { github.push(what); throw new Error('GitHub unreachable (sim: inventory-unknown)'); };

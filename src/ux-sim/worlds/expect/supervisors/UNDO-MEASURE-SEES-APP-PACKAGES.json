@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNDO-MEASURE-SEES-APP-PACKAGES": {
+      "expect": "green",
+      "greenSince": "2026-12-24 undo-measure",
+      "reason": "A measuring checkout resolves app-local packages and retains the original dependencies."
+    }
+  }
+}

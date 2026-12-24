@@ -75,16 +75,20 @@ export function replayLandingAttribution(root: string, seed: number) {
   const configDir = join(root, 'config');
   mkdirSync(configDir, { recursive: true });
   const cliModule = join(import.meta.dir, '../../../fed-state/fed-cli.ts');
-  const kpiAt = (at: Date, gitDir: string) => execFileSync(process.execPath, ['-e', `
+  const output = execFileSync(process.execPath, ['-e', `
     import { runFedKpiCli } from ${JSON.stringify(cliModule)};
-    await runFedKpiCli({ window: '2h' }, { now: () => new Date(${at.getTime()}), observeIdle: async () => null });
+    const results = [];
+    for (const [at, gitDir] of ${JSON.stringify([[end.getTime(), join(repo, '.git')], [Date.parse('2026-12-02T12:00:00Z'), join(repo, '.git')], [end.getTime(), join(root, 'missing.git')]])}) {
+      process.env.ELANOUS_FED_GIT_DIR = gitDir;
+      const status = await runFedKpiCli({ window: '2h' }, { now: () => new Date(at), observeIdle: async () => null, print: text => results.push(text) });
+      if (status !== 0) throw new Error('KPI CLI failed: ' + status);
+    }
+    process.stdout.write(JSON.stringify(results));
   `], {
     encoding: 'utf8',
-    env: { ...process.env, ELANOUS_CONFIG_DIR: configDir, ELANOUS_STATE_DIR: configDir, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_FED_GIT_DIR: gitDir },
+    env: { ...process.env, ELANOUS_CONFIG_DIR: configDir, ELANOUS_STATE_DIR: configDir, ELANOUS_STATE_DIR_SOURCE: 'explicit' },
   });
-  const table = kpiAt(end, join(repo, '.git'));
-  const emptyTable = kpiAt(new Date('2026-12-02T12:00:00Z'), join(repo, '.git'));
-  const unavailableTable = kpiAt(end, join(root, 'missing.git'));
+  const [table, emptyTable, unavailableTable] = JSON.parse(output) as [string, string, string];
   return { commands, facts, model, summary, table, emptyTable, unavailableTable };
 }
 
@@ -94,7 +98,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const result = replayLandingAttribution(ctx.universeRoot, ctx.seed);
     const { commands, facts, model, summary, table } = result;
-    const expectedRows = ['| hand | direct | 1 | 30.0 min |', '| harness-ta | train | 1 | 30.0 min |', '| hand | Unmeasured | 1 | Unmeasured |'];
+    const expectedRows = ['| hand | direct | 1 | 30.0 min |', '| harness-ta | train | 1 | 30.0 min |', '| hand | Unmeasured | 2 | Unmeasured |', '| unidentified | Unmeasured | 1 | Unmeasured |'];
     const trailersComplete = commands.length === 2 && commands.every(args => {
       const body = args[args.indexOf('--body') + 1] ?? '';
       return body.includes(`Seat: HAND-${ctx.seed}`) && body.includes('Runtime: eln') && body.includes(`Model: ${model}`);

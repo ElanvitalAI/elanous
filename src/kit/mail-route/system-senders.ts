@@ -20,6 +20,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { graphDocument } from '../../graph-v2/graph-document.js';
 import { oldAddressesOf, readMailAddressBook, type MailAddressBook } from '../mail-door/addresses.js';
 
 const ADDRESS = /^[A-Z][A-Z0-9_-]{1,63}$/u;
@@ -140,7 +141,7 @@ export function liveLoopCardSenders(root: string = PACKAGE_ROOT): ReadonlySet<st
             const content = readFileSync(child, 'utf8');
             stamps.set(child, fileStamp);
             let doc: unknown;
-            try { doc = parseYaml(content) as unknown; } catch { doc = null; }
+            try { doc = graphDocument(content, child); } catch { doc = null; }
             for (const a of cardAddresses(doc)) cardSet.add(a);
           } catch {
             complete = false;

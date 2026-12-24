@@ -34,7 +34,7 @@ export function sendOrder(door: OrderDoor, argv: readonly string[], symptom: str
     if (!refused(r, to)) return r.rc === 0 ? { ...r, routed: { symptom, named, to, act: route.act } } : r;
   } else if (!route?.cell) {
     const r = door(argv);
-    if (!refused(r, named)) return r;
+    if (!refused(r, named)) return r.rc === 0 ? { ...r, routed: { symptom, named, to: named } } : r;
   }
   const cell = route?.cell ?? `NO-DOOR-${slug(named)}-${slug(symptom)}`, routed: Routed = { symptom, named, cell };
   if (o.openCells?.has(cell)) return { rc: 0, out: `${symptom}→cell ${cell} (open)`, routed };

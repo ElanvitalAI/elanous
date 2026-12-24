@@ -7,11 +7,13 @@ import { parse } from 'yaml';
 import { proveReviewCarry } from '../../cli/review-carry.js';
 import { gitAt } from '../../git-fs/smart-run.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { opsNumber } from '../ops-values/reader.js';
 import { putReceiptRow, readReceiptRows } from '../receipt/index.js';
 import { loadReceiptLedgerShape, receiptLedgerPath } from '../receipt/ledger-policy.js';
 import { compareIdentity, identityAt, loadReceiptIdentityPolicy, ownBase, type OwnIdentity, type ReceiptIdentityPolicy } from '../receipt-identity/index.js';
 import { SHA40 } from '../smart-merge/delta.js';
 import { isCode, mergedTree, ownLines, reachOf } from './reads.js';
+import { gateStandsWhy, greenMainsInARow } from './steady-green.js';
 import { DEFAULT_CORE_PATHS } from '../../agent-mission/review-depth.js';
 
 // A serialized audit (including its writer label) cannot grant write access.
@@ -22,11 +24,17 @@ export function isPendingCarryAudit(row: object): boolean {
 
 const policies = resolve(import.meta.dir, '../../../graphs/policies');
 type Policy = {
-  kinds: Record<string, { paths: 'pr-own' | string[] | { from: string; key: string }; also?: string[]; max_behind?: { from: string; key: string }; carry?: string; descendant_irrelevant?: boolean; rerun?: { limit: number; window_seconds: number } }>;
+  kinds: Record<string, { paths: 'pr-own' | string[] | { from: string; key: string }; also?: string[]; max_behind?: { from: string; key: string }; steady_greens?: number; carry?: string; descendant_irrelevant?: boolean; rerun?: { limit: number; window_seconds: number } }>;
 };
 type Input = {
   repo: string; pr: number; oldHead: string; newHead: string; kind: string; policy?: Policy;
   mainRange?: { from: string; to: string };
+  /** READS-AFTER-LANDING: the caller lands one PR and its tests run again right after (landed-red-live.ts): what they only read may have moved. */
+  readsLater?: boolean;
+  /** NEW-RATCHET-ALONE: the check of the always-ratchets main gained gave no answer in time. With readsLater they run after the landing as well. */
+  ratchetsLater?: boolean;
+  /** DIRECTOR's decisions file (scenes; default = the live one). */
+  decisions?: string;
   inspectOnly?: boolean; reserve?: boolean; check?: string; stateRoot?: string; waiverReason?: string; baseline?: boolean; recordedPatchId?: string;
 };
 type Evidence = {
@@ -36,6 +44,12 @@ type Evidence = {
   rereviewPaths?: string[];
   /** Always-ratchets main gained since the measurement: the only checks the receipt does not answer. */
   newRatchets?: string[];
+  /** …and those files alone need to run: no own file moved, and nothing here is measured in full first (gate, security, money, deletion, a customer's PC). */
+  ratchetsAlone?: boolean;
+  /** GREEN on this many different mains in a row: the tests that read what main changed are not run once more. */
+  steadyGreens?: number;
+  /** Tests that read what main changed: they run after landing. */
+  readsLater?: string[];
   /** On a rerun: running these tests and the ratchets is enough. Absent = measure everything. */
   tests?: string[];
 };
@@ -84,6 +98,25 @@ export function deniesBaseline(reason: string): boolean {
 /** `src/a.ts`, `src/a.test.ts` and `src/a.sim.test.ts` are one pair. */
 const pairOf = (path: string) => path.replace(/(?:\.sim)?(?:\.(?:test|spec))?\.[cm]?[jt]sx?$/, '');
 export const newRatchet = 'main gained an always-ratchet';
+/** GREEN-KEEPS-WHEN-NO-FILE-IS-SHARED: how many hours a GREEN keeps when main only changed what a third file imports as well. */
+export const KEEP_KEY = 'land-train.yaml#freshness.receipt_keep_h';
+/** The tests of always-ratchets.yaml that `to` has and `from` had not. */
+export function ratchetsGained(git: ReturnType<typeof gitAt>, from: string, to: string): string[] {
+  const list = 'graphs/policies/always-ratchets.yaml';
+  const always = (main: string): string[] => {
+    const files = git(['ls-tree', '-r', '--name-only', '-z', main]);
+    if (files.status !== 0) throw Error('unreadable tree');
+    const tree = files.stdout.split('\0').filter(Boolean);
+    if (!tree.includes(list)) return [];
+    const text = git(['show', main + ':' + list]);
+    if (text.status !== 0) throw Error('unreadable ratchet list');
+    const globs = strings(parse(text.stdout).tests).map(p => new Glob(p));
+    return tree.filter(f => globs.some(g => g.match(f)));
+  };
+  const before = new Set(always(from));
+  return always(to).filter(f => !before.has(f));
+}
+export const READS_LATER_KEY = 'land-train.yaml#freshness.reads_after_landing';
 const reads = 'main or the head changed what these tests read';
 const ownDiff = 'own change differs or unproven';
 const suppressed = 'rerun-same-head-suppressed';
@@ -265,7 +298,8 @@ export function carryReceipt(input: Input): Decision {
         edited = [...new Set([...was.keys(), ...now.keys()])].filter(f => was.get(f) !== now.get(f));
       }
       const touched = [...new Set([...edited, ...evidence.overlap])];
-      const gate = strings(parse(readFileSync(join(policies, 'land-review-hold.yaml'), 'utf8')).require_review.gate_code_paths).map(p => new RegExp(p, 'i'));
+      const hold = parse(readFileSync(join(policies, 'land-review-hold.yaml'), 'utf8')).require_review, regs = (v: unknown) => strings(v).map(p => new RegExp(p, 'i'));
+      const gate = regs(hold.gate_code_paths);
       const { security4Hits } = require('../../judge-butler/done-when.js') as typeof import('../../judge-butler/done-when.js');
       // Gate and security code never goes by a list: once anything it reads moved, everything runs.
       const strict = own.some(f => gate.some(g => g.test(f))) || security4Hits(own).length > 0;
@@ -276,20 +310,40 @@ export function carryReceipt(input: Input): Decision {
       const reach = reachOf(git, tree, [...new Set([...own, ...edited])], evidence.mainFiles);
       const reached = reach.reached([...new Set([...evidence.mainFiles, ...touched])]);
       if (touched.length && !reached.length) return evidence.overlap.length ? 'main touches relevant paths' : ownDiff;
-      const list = 'graphs/policies/always-ratchets.yaml';
-      const always = (main: string) => {
-        const tree = names('ls-tree', '-r', '--name-only', main);
-        if (!tree.includes(list)) return [];
-        const text = git(['show', main + ':' + list]);
-        if (text.status !== 0) throw Error('unreadable ratchet list');
-        const globs = strings(parse(text.stdout).tests).map(p => new Glob(p));
-        return tree.filter(f => globs.some(g => g.match(f)));
-      };
-      const before = new Set(always(from));
-      evidence.newRatchets = always(to).filter(f => !before.has(f));
+      evidence.newRatchets = ratchetsGained(git, from, to);
       if (!strict && (reached.length || evidence.newRatchets.length)) evidence.tests = reached;
-      if (reached.length) return reads;
-      if (evidence.newRatchets.length) return newRatchet;
+      const { keptFile } = require('../fleet-conductor/light-repair.js') as typeof import('../fleet-conductor/light-repair.js');
+      const need = policy.kinds[kind]?.steady_greens, later = input.readsLater && !strict, root = input.stateRoot ?? effectiveInstanceRoot();
+      const first = regs(hold.review_first.paths), skip = regs(hold.review_first.skip);
+      const plain = !strict && !touched.length && !keptFile(own) && !own.some(f => !skip.some(x => x.test(f)) && first.some(x => x.test(f)));
+      const mayWait = (): boolean => !!later && plain && opsNumber(READS_LATER_KEY, root) > 0;
+      if (plain && evidence.newRatchets.length) evidence.ratchetsAlone = true;
+      if (reached.length) {
+        // Security, money, deletion and what a customer's PC receives are measured on the newest main every time.
+        if (touched.length || keptFile(own) || !(need || later)) return reads;
+        // READS-AFTER-LANDING (DIRECTOR 12-24): of 24 GREENs, five minutes later main had moved on a file only the tests read for 11, and on none for 5.
+        // The hand line lands both. Of one PR, none of whose own files moved, those tests run after the landing, and it is taken back if they are red.
+        // What is reviewed before it lands (secrets, permissions, money, deletion, a customer's PC) is measured before it lands as well.
+        if (mayWait()) {
+          evidence.readsLater = [...reached, ...evidence.newRatchets];
+          evidence.tests = evidence.newRatchets.length ? [] : undefined;
+          if (evidence.newRatchets.length && !input.ratchetsLater) return newRatchet;
+          evidence.tests = undefined;
+          evidence.sameOwnChange = 'same-head';
+          return null;
+        }
+        if (!need) return reads;
+        const greens = greenMainsInARow(root, pr, newHead, from, strict);
+        if (greens < Math.max(2, need)) return reads;
+        const why = strict ? gateStandsWhy({ git, root, pr, head: newHead, base: bases[1]!, main: to, own, decisions: input.decisions }) : null;
+        if (why) return `${reads}; ${why}`;
+        evidence.steadyGreens = greens;
+        evidence.tests = evidence.newRatchets.length ? [] : undefined;
+      }
+      if (evidence.newRatchets.length) {
+        if (!input.ratchetsLater || !mayWait()) return newRatchet;
+        evidence.readsLater = [...evidence.newRatchets]; evidence.tests = undefined;
+      }
       evidence.sameOwnChange = 'same-head';
       return null;
     }
@@ -376,7 +430,7 @@ export function carryReceipt(input: Input): Decision {
   let failure: string | null;
   try { failure = measure(); } catch { failure = 'policy or git unreadable'; }
   const verdict = failure ? 'rerun' : 'carry';
-  const why = [kind, failure ?? evidence.sameOwnChange, evidence.tests && `tests=${evidence.tests.length}`, waiverReason].filter(Boolean).join(' · ').replace(/[\r\n]+/g, ' ');
+  const why = [kind, failure ?? evidence.sameOwnChange, evidence.steadyGreens && `green on ${evidence.steadyGreens} mains in a row`, evidence.tests && `tests=${evidence.tests.length}`, waiverReason].filter(Boolean).join(' · ').replace(/[\r\n]+/g, ' ');
   try {
     const root = input.stateRoot ?? effectiveInstanceRoot();
     if (kind === 'win' && failure === ownDiff && rerun) {

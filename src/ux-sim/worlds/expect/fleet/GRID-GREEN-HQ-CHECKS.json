@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-GREEN-HQ-CHECKS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "HQ takes a measuring piece only after another server agrees."
+    }
+  }
+}

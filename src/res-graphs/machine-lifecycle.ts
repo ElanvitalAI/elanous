@@ -29,6 +29,8 @@ export interface MachineDoors {
   withdraw(fresh?: string): void | Promise<void>; busy(): boolean | Promise<boolean>; wait?(ms: number): Promise<void>;
   retire(): void; deleteDevice(): Promise<void>; terminate(): Promise<void>; reuse(host: string): Promise<void>;
   escalate(step: string): void;
+  /** Asked of the empty machine before anything of it is deleted. A sentence = it holds work that is nowhere else, and stays. */
+  keep?(): Promise<string | null>;
   /** The replaced machine is not drained or deleted by this run. */
   keepsOld?: boolean;
   /** One ladder step of the root volume: finish an unexpanded guest first, else resize to `next(volumeGb)` and expand. */
@@ -43,7 +45,7 @@ export interface MachineDoors {
 /** volumeGb = the provider's size before this step (null = unread) · expanded = the volume was already larger than the guest. */
 export interface DiskGrowth { outcome: 'grown' | 'expanded' | 'cooldown' | 'capped' | 'error' | 'no-door'; volumeGb: number | null; targetGb?: number; error?: string }
 export interface MachineEvent { passed?: readonly string[]; measuredAt: string; diskPercent?: number; outcome: string; failed?: readonly string[] }
-// MACHINE-LIFECYCLE-DISK-DEGRADED-REPLACE (12-21): a readiness «disk» failure (free < host-readiness.yaml checks.disk.min_free_gb)
+// MACHINE-LIFECYCLE-DISK-DEGRADED-REPLACE (12-21): a readiness «disk» failure (free < the stop line in host-room.yaml)
 // is a replacement cause, not a repair count — aws5·6·7 sat degraded at 85 % (below disk_percent 95) with every test lane closed
 // while the plan said «keep». A bridge grow may hold the host meanwhile; the fresh VM starts at once and takes over when GREEN.
 export const diskShort = (event: MachineEvent) => event.outcome === 'not-ready' && (event.failed ?? []).includes('disk');
@@ -120,6 +122,9 @@ export function machinePlan(root: string, h: HostFact, event: MachineEvent) {
   const gate = liveReadinessGate();
   const replace = readinessRemedy(h, null, gate.contract ?? null).remedy === 'replace' || h.preemptible;
   const disk = diskPlan(root, h, event);
+  // An absent disk measurement is not evidence that the disk hold has cleared.
+  const diskCleared = !disk.low && (typeof h.diskFreeMb === 'number' && Number.isFinite(h.diskFreeMb) && h.diskFreeMb > 0
+    || typeof event.diskPercent === 'number' && Number.isFinite(event.diskPercent) && event.diskPercent >= 0 && event.diskPercent <= 100);
   // The base probe can pass while every granted role is still blocked by sanity.
   const roles = new Set([...h.roles, ...(h.tags ?? []).filter(t => t.startsWith('role:')).map(t => t.slice(5))]);
   const blocked = event.passed && roles.size > 0 && [...roles].every(role =>
@@ -132,22 +137,23 @@ export function machinePlan(root: string, h: HostFact, event: MachineEvent) {
     // A fixed VM back to ready recovers even when its remedy is «replace» (12-21: aws6·7 ready again after a disk bridge stayed
     // degraded forever — every test lane closed). A spot is still replaced, not restored.
     : (!replace || !h.preemptible && h.registryHealth === 'degraded') && event.outcome === 'ready' && !blocked
+      && (!prev.held || diskCleared)
       && (h.registryHealth === 'degraded' || prev.failures > 0 && h.registryHealth === 'ready') ? 'recover'
     : prev.preparing !== undefined ? 'disk' // the growth bought time; the preparation goes on until the fresh machine serves
     : failures >= opsNumber('machine-lifecycle.yaml#readiness_failures', root) ? (replace ? 'readiness' : 'repair') : 'keep';
   // Retiring deletes the machine and its disk for good. A fixed one that stands idle is asked about, like one that was replaced (REPLACED-MACHINE-DELETE-ASKS).
   const asks = !h.preemptible && !may.remove && reason === 'idle';
-  return { dir, old, file, claim, failures, reason, disk, prev, may, asks };
+  return { dir, old, file, claim, failures, reason, disk, diskCleared, prev, may, asks };
 }
 export async function machineLifecycle(root: string, h: HostFact, event: MachineEvent, doors: MachineDoors) {
   const plan = machinePlan(root, h, event);
   if (!plan) return;
-  const { dir, old, file, claim, failures, reason, disk, prev, may, asks } = plan;
+  const { dir, old, file, claim, failures, reason, disk, diskCleared, prev, may, asks } = plan;
   mkdirSync(dir, { recursive: true });
   const log = (step: string, row: object) => appendFileSync(join(dir, 'ledger.jsonl'),
     JSON.stringify({ at: new Date(), actor: 'GUARDIAN', old, fresh: '', reason, step, fault: '', error: '', ...row }) + '\n');
   const state: MachineState = { ...prev, at: event.measuredAt, failures };
-  if (!disk.low) delete state.held;
+  if (diskCleared) delete state.held;
   // Recovery may have finished a preparation that failed earlier: hand over to that machine, never launch a second one.
   const successor = prev.successor ?? (reason === 'disk' && prev.preparing && doors.serving?.(prev.preparing) ? prev.preparing : undefined);
   const save = () => {
@@ -160,25 +166,55 @@ export async function machineLifecycle(root: string, h: HostFact, event: Machine
   if (reason === 'keep') state.asked = state.asked?.filter(about => about === 'idle'); // «idle» comes from the spot guard, between two healthy checks
   let replace = true;
   if (reason === 'disk' && disk.low && !successor && h.paid && !h.preemptible) {
-    let growth: DiskGrowth = { outcome: 'no-door', volumeGb: null };
-    if (doors.growDisk) try { growth = await doors.growDisk(gb => diskNext(root, gb)); }
-    catch (caught) { growth = { outcome: 'error', volumeGb: null, error: shortError(caught) }; }
-    log('grow', { ...growth, error: growth.error ? shortError(growth.error) : '', fault: growth.outcome === 'error' ? 'grow' : '' });
-    replace = prev.preparing !== undefined || diskReplaces(root, growth, disk.rootGb);
-    if (growth.outcome === 'error' && !may.buy) ask('grow', 'grow: the disk did not grow: ' + (growth.error ? shortError(growth.error) : 'no reason given'));
-    if (growth.outcome === 'capped' || growth.outcome === 'no-door' && !may.buy) {
-      let freeGb: number | null = null, error = may.clean ? '' : 'cleaning is off';
-      if (may.clean && doors.reclaim) try { freeGb = await doors.reclaim(); } catch (caught) { error = shortError(caught); }
-      const enough = freeGb !== null && freeGb >= growBelowGb(root);
-      log('reclaim', { outcome: error ? 'error' : enough ? 'ok' : 'short', freeGb, error });
-      // A host someone reopened while the disk is still short is closed again, without a second alarm.
-      if (!enough && (!state.held || h.registryHealth === 'ready')) {
-        await doors.hold?.();
-        if (!state.held) doors.escalate('disk: ' + (growth.volumeGb === null ? 'it cannot be grown from here' : growth.volumeGb + ' GB is the cap') + ' and ' + (may.clean ? 'cleaning was not enough' : 'cleaning is off') + ' — new work held');
-        log('hold', { outcome: state.held ? 'again' : 'ok' });
-        state.held = true;
-      }
-    }
+    const parallel = may.buy;
+    let timedOut = false;
+    const grow = async () => {
+      const unlock = tryAdvisoryFileLock(file + '.grow.lock');
+      if (!unlock) { replace = false; return; }
+      try {
+        let growth: DiskGrowth = { outcome: 'no-door', volumeGb: null };
+        if (doors.growDisk) try { growth = await doors.growDisk(gb => diskNext(root, gb)); }
+        catch (caught) { growth = { outcome: 'error', volumeGb: null, error: shortError(caught) }; }
+        log('grow', { ...growth, error: growth.error ? shortError(growth.error) : '', fault: growth.outcome === 'error' ? 'grow' : '' });
+        if (!timedOut) replace = prev.preparing !== undefined || diskReplaces(root, growth, disk.rootGb);
+        if (growth.outcome === 'error' && !may.buy) ask('grow', 'grow: the disk did not grow: ' + (growth.error ? shortError(growth.error) : 'no reason given'));
+        if (growth.outcome === 'capped' || growth.outcome === 'no-door' && !may.buy) {
+          let freeGb: number | null = null, error = may.clean ? '' : 'cleaning is off';
+          if (may.clean && doors.reclaim) try { freeGb = await doors.reclaim(); } catch (caught) { error = shortError(caught); }
+          const enough = freeGb !== null && freeGb >= growBelowGb(root);
+          log('reclaim', { outcome: error ? 'error' : enough ? 'ok' : 'short', freeGb, error });
+          if (!enough && (!state.held || h.registryHealth === 'ready')) {
+            if (timedOut) {
+              try {
+                const report = JSON.parse(readFileSync(join(root, 'host-readiness/last.json'), 'utf8')) as { results: (MachineEvent & { host: string })[] };
+                const latest = report.results.filter(row => row.host === old).sort((a, b) => Date.parse(b.measuredAt) - Date.parse(a.measuredAt))[0];
+                if (latest && Date.parse(latest.measuredAt) > Date.parse(event.measuredAt) && latest.outcome === 'ready') return;
+              } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+            }
+            await doors.hold?.();
+            if (!state.held) doors.escalate('disk: ' + (growth.volumeGb === null ? 'it cannot be grown from here' : growth.volumeGb + ' GB is the cap') + ' and ' + (may.clean ? 'cleaning was not enough' : 'cleaning is off') + ' — new work held');
+            log('hold', { outcome: state.held ? 'again' : 'ok' });
+            state.held = true;
+            if (parallel) {
+              try { Object.assign(state, JSON.parse(readFileSync(file, 'utf8')), { held: true }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+              save();
+            }
+          }
+        }
+      } finally { unlock(); }
+    };
+    const pendingGrowth = grow();
+    if (parallel) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      // wait: a growth that never answers may hold the machine for the drain limit, no longer
+      await Promise.race([pendingGrowth, new Promise<void>(resolve => { timer = setTimeout(() => {
+        timedOut = true;
+        log('grow', { outcome: 'timeout', fault: 'grow', error: 'growth did not answer within the policy limit' });
+        resolve();
+      }, drainMs()); })]);
+      if (timer) clearTimeout(timer);
+      if (timedOut) void pendingGrowth.catch(caught => doors.escalate('grow: ' + shortError(caught)));
+    } else await pendingGrowth;
   }
   if (reason === 'disk' && replace && may.buy && h.paid && !h.preemptible) state.preparing ??= '';
   save();
@@ -268,6 +304,7 @@ export async function executeMachine(root: string, old: string, reason: string |
             }
             await (doors.wait ?? Bun.sleep)(Math.min(limit('poll_seconds', 60) * 1000, until - Date.now()));
           }
+          if (outcome === 'ok' && await doors.keep?.()) outcome = 'wait';
           break;
         }
         case 'registry': doors.retire(); break;

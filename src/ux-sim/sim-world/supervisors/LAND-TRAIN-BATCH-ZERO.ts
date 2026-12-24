@@ -1,4 +1,6 @@
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
+import { runFedKpiCli } from '../../../fed-state/fed-cli.js';
 import { join } from 'node:path';
 import { trainBundleLine } from '../../../fed-state/fed-cli.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -36,6 +38,45 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!ready?.line.endsWith('takes 3 · cars per take 1.33 · one-car takes 67% · green intake 4/h · train idle 50% · sample ok')
       || ready.line.includes('insufficient-sample'))
       return simWorldFailure(String(ready?.line), 'Three takes must report four arrivals and half an hour idle');
+    // C1: the real KPI line carries a verdict even when this mixed sample is not diagnostic.
+    if (!ready?.line.includes('supply verdict: unmeasured'))
+      return simWorldFailure(`C1 mixed train supply verdict expected unmeasured, observed ${ready?.line ?? 'no line'}.`);
+
+    // E1: compare the two sides of the one-car/multiple-car boundary with sufficient samples.
+    const fixture = (sizes: number[]) => sizes.flatMap((size, i) => {
+      const at = new Date(now.getTime() - (350 - i * 10) * 60_000).toISOString();
+      const done = new Date(Date.parse(at) + 4 * 60_000).toISOString();
+      const prs = Array.from({ length: size }, (_, j) => i * 10 + j + 1);
+      return [...prs.map(pr => ({ at, event: 'train.green-intake', pr })),
+        { at, event: 'train.take', prs }, { at: done, event: 'train.serve-done', cars: prs }];
+    }).map(row => JSON.stringify(row)).join('\n') + '\n';
+    const singleFile = join(ctx.universeRoot, 'single.jsonl');
+    const multiFile = join(ctx.universeRoot, 'multi.jsonl');
+    writeFileSync(singleFile, fixture(Array(35).fill(1)));
+    writeFileSync(multiFile, fixture(Array(35).fill(2)));
+    const single = trainBundleLine(now, 6, singleFile)?.line;
+    if (!single?.includes('supply verdict: supply starvation'))
+      return simWorldFailure(`E1 one-car supply verdict expected supply starvation, observed ${single ?? 'no line'}.`);
+    const multi = trainBundleLine(now, 6, multiFile)?.line;
+    if (!multi?.includes('supply verdict: normal supply'))
+      return simWorldFailure(`E1 multi-car supply verdict expected normal supply, observed ${multi ?? 'no line'}.`);
+
+    // U1: feed the same 35 consecutive one-car runs through the shipped fed KPI entry point.
+    const dir = join(ctx.universeRoot, 'land-graph');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'train.jsonl'), fixture(Array(35).fill(1)));
+    const previous = getElanousConfigDirOverride();
+    const source = getElanousConfigDirOverrideSource();
+    let output = ''; let code = -1;
+    try {
+      setElanousConfigDir(ctx.universeRoot, 'flag');
+      code = await runFedKpiCli({ window: '6h' }, { now: () => now, observeIdle: async () => null, print: text => { output = text; } });
+    } finally {
+      if (previous) setElanousConfigDir(previous, source); else resetElanousConfigDir();
+    }
+    const actual = output.split('\n').find(line => line.startsWith('land train:'));
+    if (code !== 0 || !actual?.includes('takes 35') || !actual.includes('supply verdict: supply starvation'))
+      return simWorldFailure(`U1 fed kpi expected 35 takes and supply starvation, observed exit ${code} and ${actual ?? 'no land train line'}.`);
     return { ok: true };
   },
 }];

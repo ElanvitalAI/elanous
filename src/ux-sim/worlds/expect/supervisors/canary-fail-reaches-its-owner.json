@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-FAIL-REACHES-ITS-OWNER": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real harvest, observer, failure inbox and incident ledger: owner per cause, one counted record, one line per install."
+    }
+  }
+}

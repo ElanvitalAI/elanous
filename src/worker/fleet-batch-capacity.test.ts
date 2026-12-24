@@ -13,6 +13,15 @@ test('the repo policy file carries the batch block with the measured numbers', (
   expect(policy).toMatchObject({ capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, gateReserve: { minCpus: 16, cpus: 4 }, refuseLocalOnHq: true });
 });
 
+test('server body room and task limits are parsed and invalid values rejected', () => {
+  const text = readFileSync(join(import.meta.dir, '../../graphs/policies/worker-fleet.yaml'), 'utf8');
+  expect(parseFleetBatchPolicy(text).policy).toMatchObject({ bodyServerRoomMb: 8192, bodyServerTasksMax: 8192 });
+  expect(parseFleetBatchPolicy(text.replace('body_server_tasks_max: 8192', 'body_server_tasks_max: 0')).errors)
+    .toContain('batch.body_server_tasks_max: a positive integer is required');
+  expect(parseFleetBatchPolicy(text.replace('body_server_room_mb: 8192', 'body_server_room_mb: -1')).errors)
+    .toContain('batch.body_server_room_mb: a positive integer is required');
+});
+
 test('uncapped policy parses without max_parallel and slots are min(ram, cpu, llm)', () => {
   const text = readFileSync(join(import.meta.dir, '../../graphs/policies/worker-fleet.yaml'), 'utf8');
   expect(text).not.toMatch(/^\s+max_parallel:/m);

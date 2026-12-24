@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-492642": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-492642",
+      "reason": "The proof test and scene registration pass; an isolated hand board discovers the proof and the exact synthetic E4 request reopens on a new head or supplied scene. Live hand-cell registration is not established."
+    }
+  }
+}

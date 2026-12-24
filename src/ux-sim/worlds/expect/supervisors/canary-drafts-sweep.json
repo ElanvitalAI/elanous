@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-DRAFTS-SWEEP": {
+      "expect": "green",
+      "greenSince": "CANARY-DRAFTS-SWEEP",
+      "reason": "A real harvest sweeps old completed canary drafts and branches, preserving newer and unrecorded probes."
+    }
+  }
+}

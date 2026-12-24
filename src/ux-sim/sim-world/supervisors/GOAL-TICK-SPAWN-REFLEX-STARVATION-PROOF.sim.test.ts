@@ -30,7 +30,7 @@ function scene() {
         }
         return { pid: ++pid, pidStartedAt: now.toISOString() };
       },
-    } }, root, repo);
+    } }, repo, root);
   deps.tickShort = undefined; // these loops stand for long runs: one queue
   deps.vars.seatState = root;
   async function fire(graphId: string, lane: 'think' | 'reflex' = desk.lane ?? 'think') {
@@ -57,11 +57,11 @@ test('six live think children leave the next gate-desk window free to dispatch i
 });
 
 test('reflex holders fill only their own share, leaving the entire think budget available', async () => {
-  const { fire, desk, max, limit } = scene();
+  const { fire, max, limit } = scene();
   for (let i = 0; i < max; i++)
     expect((await fire('sensor-' + i)).some(e => e.event === 'launched')).toBe(true);
-  expect((await fire(desk.graphId)).find(e => e.event === 'deferred')?.detail)
-    .toContain(`run_concurrency.reflex_lane.max=${max} reached`);
+  expect((await fire('sensor-overflow')).find(e => e.event === 'deferred')?.detail)
+    .toContain('run_concurrency.reflex_lane.max=7 reached');
   for (let i = 0; i < limit; i++)
     expect((await fire('think-' + i, 'think')).some(e => e.event === 'launched')).toBe(true);
 });

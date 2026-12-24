@@ -4,6 +4,7 @@
 // src/nexus/api/copilot-route.ts (on top of the conductor · `eln copilot run`); the events are the conductor's schema v1
 // (src/copilot/event-schema.ts) — the page folds them with src/copilot/copilot-view.ts, it keeps no schema of its own.
 // A Needs-you answer goes through the decision door every surface uses (POST /v1/decisions/<card>/decide).
+import { ASK_CARD } from '../../../../src/copilot/ask-here';
 import type { DaemonClient } from './daemon-client';
 
 export const COPILOT_RUNS_PATH = '/v1/copilot/runs';
@@ -12,7 +13,7 @@ export const COPILOT_PRACTICE_PATH = '/v1/copilot/practice';
 export type SourceAnswer<T> = { readonly kind: 'ok'; readonly value: T } | { readonly kind: 'unavailable' } | { readonly kind: 'error'; readonly message: string };
 
 export interface CopilotRunRow {
-  readonly run: string; readonly goal: string | null; readonly workdir: string | null; readonly startedAt: string | null;
+  readonly run: string; readonly goal: string | null; readonly workdir: string | null; readonly project?: string | null; readonly startedAt: string | null;
   readonly verdict: 'done' | 'needs-you' | 'failed' | null; readonly active: boolean; readonly error: string | null;
 }
 /** One Practice track (graphs/policies/copilot-practice.yaml · KD-PRACTICE-SIMPLE-TRACKS). */
@@ -56,6 +57,12 @@ function named(body: unknown): { run: string } {
   return { run };
 }
 
+/** A question the run asks in the chat (no decision ledger on this computer) → its own door; null = a decision card. */
+function askedHere(card: string): string | null {
+  const run = ASK_CARD.exec(card)?.[1];
+  return run ? `${COPILOT_RUNS_PATH}/${encodeURIComponent(run)}/answer` : null;
+}
+
 export function liveCopilotSource(client: Pick<DaemonClient, 'fetchJson' | 'fetchResponse'>): CopilotSource {
   const post = (path: string, body: unknown) => client.fetchJson(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const enc = encodeURIComponent;
@@ -68,8 +75,8 @@ export function liveCopilotSource(client: Pick<DaemonClient, 'fetchJson' | 'fetc
     start: (goal, dir) => answer(async () => named(await post(COPILOT_RUNS_PATH, { goal, dir }))),
     practice: () => answer(async () => ((await client.fetchJson<{ tracks?: CopilotPracticeRow[] }>(COPILOT_PRACTICE_PATH)).tracks ?? []), true),
     startPractice: (id, dir) => answer(async () => named(await post(COPILOT_RUNS_PATH, { practice: id, dir }))),
-    answer: (card, note) => answer(async () => { await post(`/v1/decisions/${enc(card)}/decide`, { choice: 'answer', note }); return null; }),
-    notNow: (card) => answer(async () => { await post(`/v1/decisions/${enc(card)}/decide`, { choice: 'wait' }); return null; }),
+    answer: (card, note) => answer(async () => { if (askedHere(card)) await post(askedHere(card)!, { card, note }); else await post(`/v1/decisions/${enc(card)}/decide`, { choice: 'a', note }); return null; }),
+    notNow: (card) => answer(async () => { if (askedHere(card)) await post(askedHere(card)!, { card, later: true }); else await post(`/v1/decisions/${enc(card)}/decide`, { choice: 'b' }); return null; }),
     cancel: (run) => answer(async () => { await post(`${COPILOT_RUNS_PATH}/${enc(run)}/cancel`, {}); return null; }),
     preview: (run, seq, mime) => answer(async () => {
       const res = await client.fetchResponse(`${COPILOT_RUNS_PATH}/${enc(run)}/preview?seq=${seq}`);

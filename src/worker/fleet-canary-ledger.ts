@@ -20,6 +20,7 @@ export function canaryLedger(root: string) {
     CREATE TABLE IF NOT EXISTS events (request TEXT PRIMARY KEY, installSha TEXT, at TEXT);
     CREATE TABLE IF NOT EXISTS pending (installSha TEXT, issue TEXT, row TEXT, PRIMARY KEY(installSha, issue));
     CREATE TABLE IF NOT EXISTS results (installSha TEXT, goal TEXT, row TEXT, PRIMARY KEY(installSha, goal));
+    CREATE TABLE IF NOT EXISTS told (installSha TEXT, what TEXT, PRIMARY KEY(installSha, what));
     CREATE TABLE IF NOT EXISTS decisions (installSha TEXT PRIMARY KEY, by TEXT, reason TEXT, at TEXT)`);
   return db;
 }
@@ -116,9 +117,17 @@ export function resumeRailInstall(root: string, sha: string, timeoutSec: number)
 
 // Only a successful world install writes a SHA on the result itself. A request target is not evidence.
 export function queueCanary(root: string, id: string, launchTimeoutSec = 0) {
+  return queueCanaryWrite(root, id, launchTimeoutSec);
+}
+
+export function acceptSubagentCanary<T>(root: string, id: string, accept: (db: Database, sha: string) => T): T | undefined {
+  return queueCanaryWrite(root, id, 0, accept) as T | undefined;
+}
+
+function queueCanaryWrite<T>(root: string, id: string, launchTimeoutSec: number, accept?: (db: Database, sha: string) => T) {
   const result = readRailRows(root).find(r => r.id === id && r.phase === 'result');
   const sha = result?.meta?.target;
-  if (!result || !hqInstalled({ outcome: result.outcome === 'done' ? 'ok' : 'failed', rc: result.meta?.rc }) || typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha)) return false;
+  if (!result || !hqInstalled({ outcome: result.outcome === 'done' ? 'ok' : 'failed', rc: result.meta?.rc }) || typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha)) return accept ? undefined : false;
   const db = canaryLedger(root);
   try {
     return afterLaunches(db, launchTimeoutSec, () => {
@@ -126,6 +135,7 @@ export function queueCanary(root: string, id: string, launchTimeoutSec = 0) {
       db.query('INSERT OR IGNORE INTO events VALUES (?, ?, ?)').run(id, sha, result.at);
       db.query('DELETE FROM fences WHERE request=?').run(id);
       db.query('DELETE FROM installing WHERE request=? AND installSha=?').run(id, sha);
+      if (accept) return accept(db, sha);
       // A concurrent placement read may already have recovered this exact handoff.
       return !!fresh.changes || !!db.query('SELECT 1 FROM installs WHERE request=? AND started=0').get(id) || !!db.query('SELECT 1 FROM pending WHERE installSha=?').get(sha);
     });
@@ -136,9 +146,16 @@ function held(db: Database, root: string, landing = false) {
   const latest = db.query(`SELECT fact, installSha, installs.at, events.request FROM events JOIN installs USING (installSha)
     ORDER BY events.at DESC, events.rowid DESC LIMIT 1`).get() as { fact: string; installSha: string; at: string; request: string } | null;
   if (!latest) return !!db.query('SELECT 1 FROM installs').get();
-  // Once the subagent adapter accepts an install, no legacy timeout or manual open bypasses its three receipts.
-  const capsule = db.query('SELECT row FROM subagent_canaries WHERE request=?').get(latest.request) as { row: string } | null;
-  if (capsule && JSON.parse(capsule.row).state !== 'open') return true;
+  // Running owners always block. A failed install is superseded only by a later
+  // verified 3/3 canary, never by a timeout, manual open, or an older success.
+  const capsules = db.query(`SELECT subagent_canaries.row FROM subagent_canaries JOIN events USING (request)
+    ORDER BY events.at DESC, events.rowid DESC`).values();
+  let newerOpen = false;
+  for (const [value] of capsules) {
+    const row = JSON.parse(String(value));
+    if (row.state === 'running' || (row.state !== 'open' && !newerOpen)) return true;
+    if (row.state === 'open') newerOpen = true;
+  }
   // Old joined fleet-bulk-hold rows are also rail evidence. Keep the landing
   // decision and its audit independent of the placement of ordinary work.
   if (!landing || latest.fact === 'fleet-canary-open') return false;

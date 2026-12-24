@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"judge/CELL-REVIEW-COMMAND-P1": {"expect": "green", "greenSince": "SC-1530", "reason": "Shipped command regression for point 1 with real git and a recording model boundary."}}}

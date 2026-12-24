@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "green-grid/GREEN-GRID-G1": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The next captain takes only what is left, within five minutes."
+    }
+  }
+}

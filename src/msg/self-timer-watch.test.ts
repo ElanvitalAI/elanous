@@ -345,6 +345,13 @@ describe('WATCH-PREGATE-RECEIPT-STALE-HOST-FALSE-DONE-2: pregate-receipt freshne
           counts: {},
         },
         {
+          event: 'world-actor',
+          at: new Date(armedAtMs - 2 * MIN_MS).toISOString(),
+          by: 'loop:guardian',
+          actor: { id: 'host:sim-host-hb-down', kind: 'host', host: 'sim-host-hb-down', mode: 'owner',
+            meta: { readiness: { verdict: 'not-ready', at: new Date(armedAtMs - 2 * MIN_MS).toISOString(), failed: ['ssh'] } } },
+        },
+        {
           event: 'world-sweep',
           at: new Date(armedAtMs - 5 * MIN_MS).toISOString(),
           by: 'loop:guardian',
@@ -389,7 +396,7 @@ describe('WATCH-PREGATE-RECEIPT-STALE-HOST-FALSE-DONE-2: pregate-receipt freshne
       writeReceipt(greenDir, 43001, 'aaaaaaaaaaaa', 'sim-host-up', armedAtMs - HOUR_MS);
       // 2) Fresh receipt on a host whose latest world-sweep failed -> host-unreachable.
       writeReceipt(greenDir, 43002, 'bbbbbbbbbbbb', 'sim-host-down', armedAtMs + MIN_MS);
-      // 3) Fresh receipt on a host whose readiness heartbeat has sshAvailable=false -> host-unreachable.
+      // 3) Fresh receipt on a host with world readiness not-ready and a diagnostic SSH-down heartbeat -> host-unreachable.
       writeReceipt(greenDir, 43003, 'cccccccccccc', 'sim-host-hb-down', armedAtMs + MIN_MS);
       // 4) Fresh receipt at watch creation (armedAt) on a reachable host -> satisfied.
       const exactLane = writeReceipt(greenDir, 43004, 'dddddddddddd', 'sim-host-up', armedAtMs);

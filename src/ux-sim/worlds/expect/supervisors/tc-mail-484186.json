@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-484186": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A damaged install measurement cannot resolve a lag incident."
+    }
+  }
+}

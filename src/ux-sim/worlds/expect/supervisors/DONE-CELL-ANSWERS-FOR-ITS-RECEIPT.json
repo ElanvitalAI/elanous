@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DONE-CELL-ANSWERS-FOR-ITS-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A real failure sweep accepts only the done cell's matching merged PR receipt."
+    }
+  }
+}

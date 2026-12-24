@@ -10,6 +10,7 @@ import { judgeMirror } from '../../../kit/pr-facts/judge-mirror.js';
 import { orderedFactsRead } from '../../../kit/pr-facts/read-order.js';
 import { signingCache } from '../../../kit/pr-facts/sign-cache.js';
 import type { SimWorldScenario } from '../types.js';
+import { measureRows } from './JUDGE-FACTS-READY-FIRST-rows.js';
 
 /** 출처: 12-22 18:29 KST — 527 cells waited for PR facts, the newest PR numbers were read first, and cells that lacked only their
  *  facts were old. Here a real tick finds 34 unread PRs and its read stops after the first chunk of 15: the old cell that lacks only
@@ -62,6 +63,10 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     if (tick.factsMissDeferred !== cells.length || !read.length || read.length >= all.length) return { ok: false, diff: `the pass was not bounded: waiting ${tick.factsMissDeferred}, read ${read.length}` };
     if (!ready.every(pr => read.includes(pr))) return { ok: false, diff: `the ready cell was not read in the first pass: ${read}` };
     if (newestFirst.some(pr => ready.includes(pr))) return { ok: false, diff: 'newest first would read the ready cell too' };
+    for (const capacity of [150, 340]) {
+      const diff = await measureRows(join(root, `rows-${capacity}`), capacity);
+      if (diff) return { ok: false, diff };
+    }
     return { ok: true };
   },
 }];

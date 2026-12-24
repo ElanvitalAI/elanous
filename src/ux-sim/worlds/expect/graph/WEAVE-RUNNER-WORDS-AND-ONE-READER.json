@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-RUNNER-WORDS-AND-ONE-READER": {
+      "expect": "green",
+      "greenSince": "2026-12-24 WEAVE-RUNNER-WORDS-AND-ONE-READER",
+      "reason": "Our own graphs may say every word of the runner in Weave, every reader gets the same document from both forms, and a plugin or member stays refused."
+    }
+  }
+}

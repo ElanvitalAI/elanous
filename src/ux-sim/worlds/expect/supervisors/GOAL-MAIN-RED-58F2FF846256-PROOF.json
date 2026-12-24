@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-58F2FF846256-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-58F2FF846256",
+      "reason": "Runs the real policy constants ratchet and exercises a repeated recovery placement and synthetic open-PR harvest through conductor nodes."
+    }
+  }
+}

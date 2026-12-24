@@ -91,7 +91,7 @@ export function runCli(argv: readonly string[], deps?: IdentityDeps): number {
       const paths = gitAt(repo)(['diff', '--name-only', '--no-renames', '-z', main + '...' + head]);
       // GUARD-READS-CARRIED-MAIN: the train lands a check over a main that moved without touching what the PR changes or its tests read. This
       // guard still asked for the very same main, so on 12-23 the first system landing (#52024) stopped here: four PRs had landed in the 85 s before.
-      const covered = () => train.main === main || carryReceipt({ repo, stateRoot: root!, pr: Number(pr), kind: 'cheap-check', oldHead: head, newHead: head, mainRange: { from: train.main, to: main } }).verdict === 'carry';
+      const covered = () => train.main === main || carryReceipt({ repo, stateRoot: root!, pr: Number(pr), kind: 'cheap-check', oldHead: head, newHead: head, readsLater: Object.keys(train.prs ?? {}).length === 1, mainRange: { from: train.main, to: main } }).verdict === 'carry';
       const policy = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/land-train.yaml'), 'utf8'));
       if (!root || !run || !res.ok || train.by !== 'land-train' || train.prs?.[pr] !== head ||
           !SHA40.test(train.commit) || realpathSync(a) !== join(realpathSync(root), 'land-graph', 'train-receipts', train.commit.slice(0, 12) + '.json') ||

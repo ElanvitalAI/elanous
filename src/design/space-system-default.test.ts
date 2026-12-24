@@ -24,6 +24,12 @@ test('space locks require active membership and an administrator, and do not cro
     expect(() => locks.resolveSpaceSystemDefault(a.id, bMember.id)).toThrow();
     expect(() => locks.lockSpaceSystem(a.id, 'brand-a', bMember.id)).toThrow();
     expect(() => locks.lockSpaceSystem(a.id, 'brand-a', aMember.id)).toThrow();
+    expect(locks.canLockSpaceSystem(a.id, admin.id)).toBe(true);
+    expect(locks.canLockSpaceSystem(a.id, aMember.id)).toBe(false);
+    expect(() => locks.unlockSpaceSystem(a.id, aMember.id)).toThrow();
+    expect(locks.resolveSpaceSystemDefault(a.id, aMember.id)).toBe('brand-a');
+    locks.unlockSpaceSystem(a.id, admin.id);
+    expect(locks.resolveSpaceSystemDefault(a.id, aMember.id)).toBeNull();
     expect(() => locks.lockSpaceSystem(a.id, 'missing', admin.id)).toThrow();
     expect(() => locks.resolveSpaceSystemDefault('missing', admin.id)).toThrow();
     members.removeOrgMember(a.id, aMember.id);

@@ -99,6 +99,12 @@ describe('tsc baseline comparison', () => {
     expect(outcome.kind === 'added' && outcome.added).toHaveLength(1);
   });
 
+  it('does not attribute worktree paths inside diagnostic messages to the PR', () => {
+    const baseline = parseTypecheckMeasurement(measurement('/tmp/base', 'Cannot find module /tmp/base/src/a.ts'), '/tmp/base');
+    const mine = parseTypecheckMeasurement(measurement('/tmp/head', 'Cannot find module /tmp/head/src/a.ts'), '/tmp/head');
+    expect(compareDiagnostics(mine, baseline).kind).toBe('clean');
+  });
+
   it('preserves complete multiline messages so equal first lines cannot cancel distinct diagnostics', () => {
     const root = '/repo';
     const first = 'Type X is not assignable.\n  Property alpha is missing.';

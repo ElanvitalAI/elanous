@@ -137,14 +137,14 @@ test('livePorts: six cars at once through the live pre-tsc door never share a ho
   try {
     const hosts = ['one-a', 'one-b', 'one-c', 'one-d'], at = new Date().toISOString();
     recordWorldEvents(hosts.map(host => ({ event: 'world-actor' as const, at, by: 'loop:guardian', actor: { id: 'host:' + host, kind: 'host' as const, host, mode: 'owner' as const, registered: true, owner: 'RES',
-      meta: { roles: ['gate'], preemptible: false, health: 'healthy', registryHealth: 'ready', factsAt: at, ncpu: 32, load1: 0, readiness: { at, verdict: 'ready', passed: ['base', 'pty_spawn'], failed: [] },
+      meta: { roles: ['gate'], preemptible: false, health: 'healthy', registryHealth: 'ready', factsAt: at, ncpu: 32, load1: 0, readiness: { at, verdict: 'ready', passed: ['base', 'pty_spawn', 'gate_mirror'], failed: [] },
         diskFreeMb: 65536, capacity: { memGb: 64 }, memAvailGb: 60 } } })), env.RESOURCE_FACTS_LEDGER);
     const policy = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../../graphs/policies/land-train.yaml'), 'utf8'));
     policy.check.tscHosts = hosts.join(' '); policy.freshness.pretscHostFit = { ...fit, waitPollSec: 0.05 };
     const ports = livePorts(policy, { ...livePaths(), stateRoot: root, tools: join(root, 'tools'), ledgerFile: join(root, 'land-graph/train.jsonl') }, () => {});
     const got = await Promise.all([1, 2, 3, 4, 5, 6].map(pr =>
       ports.freshness!.pretsc({ pr, head: String(pr).repeat(40), files: ['a.ts'] } as never, 'c'.repeat(40), 'm'.repeat(40))));
-    expect(got.map(r => `${r.verdict} ${r.detail.slice(0, 80)}`)).toEqual(got.map(() => expect.stringMatching(/^green /)));
+    expect(got.map(r => r.verdict)).toEqual(['green', 'green', 'green', 'green', 'green', 'green']);
     const ran = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [];
     expect(ran).toHaveLength(6);
     expect(ran.filter(x => x.startsWith('SHARED') || x === 'one-a')).toEqual([]);

@@ -12,6 +12,7 @@ export interface GoalProof {
 }
 export interface GoalContract {
   contract: 'goal-contract@1';
+  red_test?: string;
   /** Stable goal id (cell · goal doc · mission) — the goal life ledger key; core/edge ids are unique within it. */
   goal?: string;
   core: { id: string; claim: string; security4: 'none' | 'secret' | 'authz' | 'exec-approval' | 'data-loss' | 'unknown'; proof: GoalProof }[];
@@ -45,6 +46,7 @@ export function parseGoalContract(raw: unknown): ContractResult {
     catch { return { error: 'Invalid contract YAML' }; }
   }
   if (!record(raw) || raw.contract !== 'goal-contract@1') return { error: 'Expected contract: goal-contract@1' };
+  if (raw.red_test !== undefined && !text(raw.red_test)) return { error: 'red_test must be non-empty text' };
   if (raw.goal !== undefined && !text(raw.goal)) return { error: 'goal must be a non-empty goal id' };
   if (!Array.isArray(raw.core) || raw.core.length === 0) return { error: 'Add at least one core row' };
   for (const row of raw.core) {

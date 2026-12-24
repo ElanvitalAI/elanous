@@ -39,7 +39,7 @@ meeting:
 acts:
   stages_max: 3                # stages one meeting acts on
   check_min: 20                # the result is read this long after the act, on its own tick (pipeline-council-check)
-  run_by_min: 45               # a lever nobody ran, or a cell nobody took, by then is «not-run»
+  run_by_min: 20               # a lever nobody ran, or a cell nobody took, by then is «not-run»
   org_after: 3                 # a stage not better in this many meetings is a question of owner, role or target: OP
 
 # The ladder: who holds an Rx on each step. owner = the stage's rnr A (filled at run time) · the next two are fixed seats by the

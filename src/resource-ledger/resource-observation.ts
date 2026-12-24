@@ -51,8 +51,9 @@ export interface ImagePinObservation extends ObservationBase { event: 'image-pin
 export interface BrainObservation extends ObservationBase {
   event: 'brain-observed'; host: string; provider: string; fact: 'signin' | 'ok' | 'fail' | 'work';
   account?: string; route?: string; signedIn?: boolean; class?: string; error?: string; resetAt?: string | null; consumer?: string;
+  /** fact `fail` of a body's report without a call answer: the fault its words alone would suggest. It holds nothing. */ looksLike?: string;
   /** a one-way short name of the vendor account behind the login (never the mail or the id) */ login?: string;
-  /** fact `work`: a finished piece of work of this kind (implement · write · judge) and whether it succeeded — it holds and clears nothing */ work?: string; done?: boolean;
+  /** fact `work`: a finished piece of work of this kind (implement · write · judge) and whether it succeeded — it holds and clears nothing */ work?: string; done?: boolean; /** the brain itself gave no answer, and not the goal or the server failed */ fault?: boolean;
 }
 
 export type ResourceObservationEvent =

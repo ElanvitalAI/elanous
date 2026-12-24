@@ -34,13 +34,13 @@ test('ops/CHECKLIST-CONTRACT-AMEND verifies complete persisted signed revisions 
         from: 1,
         to: 2,
         by: 'OP',
-        reason: '계약 개정 rev 2 · core +C2 · edges ~E1 · 서명 무효 → yellow · by OP · 사유: review: the contract proves one direction only',
+        reason: '계약 개정 rev 2 · core +C2 · edges +E2 · 서명 무효 → yellow · by OP · 사유: review: the contract proves one direction only',
       },
       {
         from: 2,
         to: 3,
         by: 'OP',
-        reason: '계약 개정 rev 3 · core \u2212C2 · edges ~E1 · by OP · 사유: back to one direction',
+        reason: '계약 개정 rev 3 · core \u2212C2 · edges \u2212E2 · by OP · 사유: back to one direction',
       },
     ];
     expect(observed.signed.revisions).toHaveLength(2);

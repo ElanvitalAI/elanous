@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COREFIX-50152": {
+      "expect": "green",
+      "reason": "Expired decision card edits retry until every message is closed.",
+      "greenSince": "COREFIX-50152"
+    }
+  }
+}

@@ -3,12 +3,44 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHqGate, FALLBACK_HQ_GATE_POLICY, hqGatePolicyPath, liveHqGatePolicy, parseHqGatePolicy, parseHqQuery, tailnetOrLoopback, type HqAnswer, type HqQuery } from './index.js';
+import { createHqGate, FALLBACK_HQ_GATE_POLICY, hqGatePolicyPath, hqQueryKey, liveHqGatePolicy, parseHqGatePolicy, parseHqQuery, tailnetOrLoopback, type HqAnswer, type HqQuery } from './index.js';
 import { createReadModel, formatWorkNextAnswer, heldBoards, type ReadModelDeps } from './read-model.js';
 import { createWorkerRunner } from './worker-client.js';
+import { hubRead } from './client.js';
 import type { WorkNextContext } from '../work-pull/board-walk-live.js';
 import type { BoardWorkNextResult, WorkNextBoards } from '../work-pull/board-walk.js';
 import type { WorkNextDeps } from '../../steward/space/work-next.js';
+
+test('caller deadline leaves time for fallback and never raises the worker policy limit', async () => {
+  const budgets: number[] = [];
+  const gate = createHqGate({ policy: () => FALLBACK_HQ_GATE_POLICY, run: async (_q, ms) => {
+    budgets.push(ms);
+    return { kind: 'answered', code: 3, stdout: '{}', stderr: '', ageMs: 0, source: 'test' };
+  } });
+  const url = 'http://local/hq/q?seat=HAND-07&a=work&a=next';
+  await gate.handle(new Request(url, { headers: { 'x-eln-deadline-ms': String(Date.now() + 3000) } }));
+  await gate.handle(new Request(url));
+  // 출처: #54164 — a positive remainder must still give the worker a chance to run.
+  expect(budgets[0]!).toBeGreaterThan(0);
+  // 출처: #54164 — 3000ms caller deadline less the 2000ms fallback reserve leaves at most 1000ms.
+  expect(budgets[0]!).toBeLessThanOrEqual(1000);
+  expect(budgets[1]).toBe(5000);
+});
+
+test('nested gate read uses the remaining caller deadline', async () => {
+  let received = false;
+  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => { received = true; return new Promise<Response>(() => {}); } });
+  try {
+    const start = Date.now();
+    const answer = await Promise.race([Promise.resolve(hubRead(['work', 'next', '--seat', 'HAND-07'], {
+      ELANOUS_STATE_DIR: '/test', ELANOUS_STATE_DIR_SOURCE: 'explicit',
+      ELANOUS_HQ_GATE_URL: `http://127.0.0.1:${server.port}`, ELANOUS_HQ_DEADLINE_MS: String(start + 150),
+    })).then(() => 'completed'), Bun.sleep(1000).then(() => 'still waiting')]);
+    expect(answer).toBe('completed');
+    expect(received).toBe(true);
+    expect(Date.now() - start).toBeLessThan(1000);
+  } finally { server.stop(true); }
+});
 
 describe('policy', () => {
   test('the shipped YAML parses to the documented numbers', () => {
@@ -33,6 +65,13 @@ describe('parseHqQuery — the hand argv the gate answers', () => {
     expect(parseHqQuery(['work', 'next', '--json', '--version', '0.4.3', '--scope=TC'], 'HAND-07'))
       .toEqual({ query: 'work-next', seat: 'HAND-07', json: true, version: '0.4.3', scope: 'TC' });
     expect(parseHqQuery(['work', 'next', '--seat', 'HAND-09'], 'HAND-07')).toEqual({ query: 'work-next', seat: 'HAND-09', json: false });
+  });
+  test('work next carries each hand model without sharing answers across models', () => {
+    const a = parseHqQuery(['work', 'next'], 'HAND-07', FALLBACK_HQ_GATE_POLICY, '', 'sim-a');
+    const b = parseHqQuery(['work', 'next'], 'HAND-07', FALLBACK_HQ_GATE_POLICY, '', 'sim-b');
+    expect(a).toEqual({ query: 'work-next', seat: 'HAND-07', json: false, handModel: 'sim-a' });
+    if ('refuse' in a || 'refuse' in b) throw new Error('model transport was refused');
+    expect(hqQueryKey(a)).not.toBe(hqQueryKey(b));
   });
   test('msg list: --to / --thread with the documented flags', () => {
     expect(parseHqQuery(['msg', 'list', '--to', 'HAND-07', '--json'], 'HAND-07')).toEqual({ query: 'msg-list', argv: ['--to=HAND-07', '--json'] });
@@ -134,6 +173,17 @@ function modelDeps(over: Partial<Omit<ReadModelDeps, 'stamp'>> & { clock: { t: n
 const empty = (): BoardWorkNextResult => ({ code: 3, line: '일감 0 — HAND claimable 0 (0.4.3)', breakdown: 'ready 0', version: '0.4.3', tried: ['0.4.3'] });
 
 describe('createReadModel — shared context · ledger stamp · held writes', () => {
+  test('the caller model reaches its own walk, including the unknown case', () => {
+    const seen: Array<string | null | undefined> = [];
+    const clock = { t: 1 }; const stamp = { v: 'a' }; const facts: string[] = []; const rows: string[] = [];
+    const m = createReadModel(modelDeps({ clock, stamp, facts, rows, result: empty,
+      boards: (_q, ctx) => { seen.push(ctx.handPool?.model); return { versions: ['0.4.3'], depsFor: () => ({ record: () => {} } as unknown as WorkNextDeps) }; },
+      walk: () => empty(),
+    }));
+    m.run({ query: 'work-next', seat: 'HAND-07', json: true, handModel: 'sim-a' });
+    m.run({ query: 'work-next', seat: 'HAND-07', json: true, handModel: '-' });
+    expect(seen).toEqual(['sim-a', null]);
+  });
   test('30 seats → 1 slow build · 1 ledger build; a ledger change → a new ledger view, same slow part; TTL → a new slow part', () => {
     const clock = { t: 1_000_000 }; const stamp = { v: 'a' }; const facts: string[] = []; const rows: string[] = [];
     const m = createReadModel(modelDeps({ clock, stamp, facts, rows, result: empty }));

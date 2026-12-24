@@ -27,6 +27,7 @@ import { addNode as addWorkflowNode } from '@/components/workflows/workflow-grap
 import type { WorkflowDefinitionLike, NodeVariant } from '@/components/workflows/workflow-graph-layout';
 import { workflowText } from '../../../../../src/ui/workflow-brand';
 import { useDesktopShell } from '@/lib/desktop-menu-tree';
+import { useUnsavedEdit } from '@/lib/unsaved-edit';
 
 function PaletteContents({ groups, onAdd }: { groups: GraphEditorNodeGroup[]; onAdd?: (entry: GraphKindEntry) => void }) {
   return <>
@@ -128,6 +129,11 @@ function SharedGraphCanvas({ groups, client }: { groups: GraphEditorNodeGroup[];
   const [saved, setSaved] = useState<Record<GraphEditorMode, string>>({ workflow: '', harness: '' });
   const [messages, setMessages] = useState<Record<GraphEditorMode, string>>({ workflow: '', harness: '' });
   const [busy, setBusy] = useState(false);
+  // What each graph said when it was last saved (an empty canvas = nothing to lose).
+  const [savedAs, setSavedAs] = useState<Partial<Record<GraphEditorMode, string>>>({});
+  const drawing = (graph: GraphEditorMode, ownNodes: SharedNode[] = nodes, ownEdges: SharedEdge[] = edges) => JSON.stringify([
+    ownNodes.filter((node) => node.graph === graph), ownEdges.filter((edge) => ownNodes.some((node) => node.graph === graph && node.id === edge.from))]);
+  useUnsavedEdit((['workflow', 'harness'] as const).some((graph) => drawing(graph) !== (savedAs[graph] ?? drawing(graph, [], []))));
   function add(entry: GraphKindEntry) {
     setNodes((current) => {
       const prefix = `${entry.graph}-${entry.kind.split(':').pop()!.replace(/[^a-zA-Z0-9-]/g, '-')}`;
@@ -163,6 +169,7 @@ function SharedGraphCanvas({ groups, client }: { groups: GraphEditorNodeGroup[];
         else if (saved.harness === name) await client.putRunGraphYaml(name, yaml);
         else await client.createRunGraph(name, yaml);
         setSaved((current) => ({ ...current, [graph]: name }));
+        setSavedAs((current) => ({ ...current, [graph]: drawing(graph) }));
       }
       setMessages((current) => ({ ...current, [graph]: save ? '저장했습니다.' : '검증 통과' }));
     } catch (error) {

@@ -22,6 +22,7 @@ import { liveRailIo } from '../kit/stage-ledger/rail-live.js';
 import { openRequest, closeRequest, projectRail, readRailRows, type RailIo } from '../kit/stage-ledger/rail.js';
 import { readDesiredRecord, DESIRED_FILENAME, RAIL_LOCK_FILENAME } from '../kit/stage-ledger/rail-desired.js';
 import { homedir } from 'node:os';
+import { ELS_WAVE_DOOR } from '../els/update-all-door.js';
 import { installedVersions } from '../worker/fleet-placement-version.js';
 import { scheduledRunsSwitchedOn } from '../loops/scheduled-runs-root.js';
 
@@ -73,11 +74,13 @@ const installSourceOf = (root: string): string | null => {
 };
 
 /** Rail activity is a veto, including verification smokes. Never consume a baseline while busy. A request whose process died never gets an
- *  end row: 73 of them, the oldest from 11-30, kept this veto on for 12 hours (12-22), so an open one counts only while it can still run. */
+ *  end row: 73 of them, the oldest from 11-30, kept this veto on for 12 hours (12-22), so an open one counts only while it can still run.
+ *  The wave that moves tabs after every install is no install and runs up to an hour: it kept the watch off for 28 of 35 ticks (12-24).
+ *  Should it bring a host up to date, the tick sees that the installed build is another one and judges nothing. */
 export function railWatchBusy(stateRoot: string, now = new Date()): boolean {
   const since = now.getTime() - opsNumber('rail-watch.yaml#rollback.open_max_min', stateRoot) * 60_000; // not-policy: unit conversion
   return existsSync(join(stateRoot, 'rail', RAIL_LOCK_FILENAME)) ||
-    projectRail(readRailRows(stateRoot)).entries.some(r => r.outcome === 'open' && !(Date.parse(r.requestedAt) < since));
+    projectRail(readRailRows(stateRoot)).entries.some(r => r.outcome === 'open' && r.door !== ELS_WAVE_DOOR && !(Date.parse(r.requestedAt) < since));
 }
 
 export function previousSmokeBin(root: string): string | null {

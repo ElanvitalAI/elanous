@@ -166,6 +166,9 @@ describe('CODEX-NEAR-FULL-GETS-SHORT-WORK: a one-shot codex turn at its account\
     expect(taken.why).toContain('team is at 96% (line 95%)');
     expect((await turn('team', [96])).next).toBeNull();
   });
+  it('watches the resumed session before a thread.started event', async () => {
+    expect(await turn('team', [95, 99], [], 't1')).toMatchObject({ reason: 'account-at-line', steps: 1 });
+  });
   it('goes on below the line, and where nobody named an account', async () => {
     expect(await turn('team', [90, 94])).toEqual({ reason: 'success', steps: 2 });
     expect(await turn(undefined, [99])).toEqual({ reason: 'success', steps: 1 });

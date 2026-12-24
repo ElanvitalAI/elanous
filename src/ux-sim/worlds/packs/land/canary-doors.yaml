@@ -69,3 +69,5 @@ scenarios:
     module: src/ux-sim/sim-world/land/canary-doors.ts
   - id: CANARY-DOORS-EVERY-PR-HAS-A-LINE
     module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-RUNS-LOW
+    module: src/ux-sim/sim-world/land/canary-doors.ts

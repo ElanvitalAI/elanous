@@ -9,14 +9,14 @@ function isSpace(value: unknown): value is DesktopSpace {
 }
 
 const pack = (typeof modesPack === 'string' ? parse(modesPack) : modesPack) as {
-  modes?: { default?: unknown; storage_key?: unknown; toggle_key?: unknown; transition_ms?: unknown; chat_height_ratio?: unknown; right_width_ratio?: unknown };
+  modes?: { default?: unknown; storage_key?: unknown; toggle_key?: unknown; transition_ms?: unknown; chat_height_ratio?: unknown; chat_min_height_px?: unknown; chat_max_height_ratio?: unknown; right_width_ratio?: unknown };
 };
 const config = pack.modes;
 function isRatio(value: unknown): value is number {
   return typeof value === 'number' && value > 0 && value < 1;
 }
 if (!isSpace(config?.default) || typeof config.storage_key !== 'string' || !config.storage_key
-  || !isRatio(config.chat_height_ratio) || !isRatio(config.right_width_ratio)
+  || !isRatio(config.chat_height_ratio) || !isRatio(config.chat_max_height_ratio) || typeof config.chat_min_height_px !== 'number' || !(config.chat_min_height_px > 0) || !isRatio(config.right_width_ratio)
   || typeof config.transition_ms !== 'number' || !Number.isFinite(config.transition_ms) || config.transition_ms < 0
   || typeof config.toggle_key !== 'string' || !config.toggle_key.startsWith('Ctrl+') || !config.toggle_key.slice('Ctrl+'.length)) {
   throw new Error('desktop-layout policy: invalid modes configuration');
@@ -25,6 +25,8 @@ if (!isSpace(config?.default) || typeof config.storage_key !== 'string' || !conf
 export const desktopSpacePolicy = {
   transitionMs: config.transition_ms,
   chatHeightRatio: config.chat_height_ratio,
+  chatMinHeightPx: config.chat_min_height_px,
+  chatMaxHeightRatio: config.chat_max_height_ratio,
   rightWidthRatio: config.right_width_ratio,
   defaultSpace: config.default,
   storageKey: config.storage_key,

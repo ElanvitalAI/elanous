@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52169-PROOF": {
+      "expect": "green",
+      "reason": "Spot hosts satisfy B-SHARD and B-PREGATE via root_disk without repeating data_disk gaps, and one cause registers one structural cell.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

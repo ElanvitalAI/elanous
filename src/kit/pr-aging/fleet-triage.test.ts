@@ -11,6 +11,7 @@ import {
   type FleetEffects, type FleetFacts, type FleetPr, type JudgeItem,
 } from './fleet-triage.js';
 import { cleanupOf } from './cleanup.js';
+import { runTriageShards } from './triage-run.js';
 import { livePrTriagePolicy, type TriagePr, prAgingPolicyPath } from './index.js';
 
 import { simWorldScenarios } from '../../ux-sim/sim-world/fleet/pr-triage-fleet-organ.js';
@@ -165,6 +166,20 @@ for (const scene of simWorldScenarios) test(scene.id, async () => {
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, 30000);
 
+test('a protected row cannot leak into the recovery door through an old cleanup plan', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'triage-recover-'));
+  const f = mk({ pr: 1, personOnly: true });
+  const p: TriagePr = { ...f, green: null, held: false, headAt: null, redSteps: [], olderReceipt: false, landRefusals: [] };
+  let called = 0;
+  try {
+    const out = await runTriageShards({ inputs: [p], fleet: [f], facts: new Map(), policy: livePrTriagePolicy()!, fleetPolicy: POL, now: NOW, home,
+      cleanup: new Map([[1, { action: 'recover', why: 'old plan' }]]), recover: async () => { called++; return { fresh: true }; },
+      effects: { ready: () => ({ ok: false }), close: () => ({ ok: false }), launchPregate: () => ({ ok: false }), alive: () => false, incidents: () => null }, jobs: {}, expired: () => false });
+    expect(called).toBe(0);
+    expect(out.ledger[0]?.why).toBe('Person review required');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test('cleanup requires matching current evidence and uses the newest activity for RED', () => {
   const fleet = mk({ pr: 1, author: POL.agentAuthors[0]!, headRef: POL.agentBranchPrefixes[0] + 'cleanup' });
   const old = Date.parse('2026-12-09T00:00:00Z');
@@ -187,4 +202,18 @@ test('cleanup requires matching current evidence and uses the newest activity fo
   expect(plan({ sameHeadRed: false }, { landed: 'scene fleet/TEST-SCENE' })).toBeUndefined();
   expect(plan({ sameHeadRed: false }, { landed: 'cell TEST-CELL', patchIdInMain: true })).toBe('close');
   expect(plan({ sameHeadRed: false }, { landed: 'cell TEST-CELL', inMain: true })).toBe('close');
+  const sensitive = { ...fleet, personOnly: true, triageCls: 'keep' };
+  expect(cleanupOf({ ...p, title: 'customer change (TEST-CELL)', sameHeadRed: false }, sensitive,
+    fact(1, { landed: 'cell TEST-CELL', inMain: true }), policy, POL, +NOW, 24)).toBeUndefined();
+});
+
+test('cleanup respects a human keep on a fleet-labelled draft', () => {
+  const fleet = mk({ pr: 1, headRef: 'fleet/implement-cleanup' });
+  const p: TriagePr = { ...fleet, cell: { id: 'TEST-CELL', status: 'done' }, title: 'Proof (TEST-CELL)', green: null,
+    held: false, headAt: { at: +NOW - 100 * 3_600_000, source: 'commit' }, reviewFail: false,
+    redSteps: [], olderReceipt: false, landRefusals: [] };
+  const policy = livePrTriagePolicy()!;
+  const landed = fact(1, { landed: 'cell TEST-CELL', patchIdInMain: true });
+  expect(cleanupOf({ ...p, labels: ['elanous:fleet'] }, fleet, landed, policy, POL, +NOW, 24)?.action).toBe('close');
+  expect(cleanupOf({ ...p, labels: ['elanous:fleet', 'elanous:keep'] }, fleet, landed, policy, POL, +NOW, 24)).toBeUndefined();
 });

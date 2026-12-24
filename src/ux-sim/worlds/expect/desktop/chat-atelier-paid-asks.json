@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-ATELIER-PAID-ASKS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real chat turn asks for paid Atelier calls and other doors refuse them."
+    }
+  }
+}

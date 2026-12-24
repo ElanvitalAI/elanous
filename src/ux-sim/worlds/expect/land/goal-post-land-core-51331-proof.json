@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-51331-PROOF": {
+      "expect": "green",
+      "reason": "Actual eligible receipt brains survive harvest and reach events.",
+      "greenSince": "2026-12-23 POST-LAND-CORE-51331"
+    }
+  }
+}

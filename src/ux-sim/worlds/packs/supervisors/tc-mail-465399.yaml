@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TC-MAIL-465399
+    module: src/ux-sim/sim-world/supervisors/tc-mail-465399.ts

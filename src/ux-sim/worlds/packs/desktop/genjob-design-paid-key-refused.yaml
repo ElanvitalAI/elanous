@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GENJOB-DESIGN-PAID-KEY-REFUSED
+    module: src/ux-sim/sim-world/desktop/genjob-design-paid-key-refused.ts
+    packages: [apps/desktop]

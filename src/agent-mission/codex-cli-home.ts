@@ -66,7 +66,8 @@ export interface LiveCodexHomePorts {
   /** CODEX-PAID-REFUSE-UNREAD facts (default live): has this host read HQ's decision · may the account bill credits */
   readonly refusal?: Pick<CodexRefusalPorts, 'hqUnread' | 'mayBill' | 'elsewhere'>;
   /** pack accounts of openai-codex in order, with their declared homes (~ allowed) */
-  readonly accounts: () => ReadonlyArray<{ readonly account: string; readonly homes: readonly string[]; /** may bill paid credits (accounts.yaml credits) */ readonly credits?: boolean }>;
+  readonly accounts: () => ReadonlyArray<{ readonly account: string; readonly homes: readonly string[]; /** may bill paid credits (accounts.yaml credits) */ readonly credits?: boolean;
+    /** the policy lets it pay only between its line and its reset, so a decision that denies its credits leaves a plain subscription */ readonly untilReset?: boolean }>;
   readonly pace: () => Readonly<Record<string, { readonly pace: number | null }>>;
   readonly hasLogin: (home: string) => boolean;
   /** shares codex logins with a fleet (absent = decided by the managed mirror alone) */
@@ -112,10 +113,10 @@ export const liveCodexHomePorts = (homeDir: string = homedir()): LiveCodexHomePo
     const { DEFAULT_CODEX_ACCOUNT_HOMES } = require('../kit/resource-facts/defaults.js') as typeof import('../kit/resource-facts/defaults.js');
     return names.map(n => {
       const declared = rows[n]!.homes;
-      const credits = rows[n]!.credits !== false;
-      if (declared.length || !DEFAULT_CODEX_ACCOUNT_HOMES[n]) return { account: n, homes: declared, credits };
+      const credits = rows[n]!.credits !== false, untilReset = rows[n]!.credits === 'until_reset';
+      if (declared.length || !DEFAULT_CODEX_ACCOUNT_HOMES[n]) return { account: n, homes: declared, credits, untilReset };
       debug.log('codex-cli-home', 'default used', { account: n, homes: DEFAULT_CODEX_ACCOUNT_HOMES[n] });
-      return { account: n, homes: DEFAULT_CODEX_ACCOUNT_HOMES[n]!, credits };
+      return { account: n, homes: DEFAULT_CODEX_ACCOUNT_HOMES[n]!, credits, untilReset };
     });
   },
   pace: () => (require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js')).livePaceById(),
@@ -224,7 +225,8 @@ export function applyMissionCodexHome(env: Record<string, string | undefined>, p
     if (caller && !name && ports.accounts().length) throw new Error(`Codex launch refused: CODEX_HOME ${caller} belongs to no declared account, so nobody can say who pays. Name one — ELANOUS_CODEX_ACCOUNT=<${ports.accounts().filter(a => !a.credits).map(a => a.account).join(' | ') || 'account'}> elanous mission run --agent codex … — or unset CODEX_HOME and the policy picks a named one`);
     if (caller) return { account: name, home: name ? caller : null, source: 'caller-codex-home', why: `caller CODEX_HOME kept (${name ?? caller})` };
   }
-  const paying = new Set(ports.accounts().filter(a => a.credits).map(a => a.account));
+  const denied = (account: string): boolean => decision?.accounts.find(a => a.provider === CODEX_PROVIDER_ID && a.account === account)?.credits.value === false;
+  const paying = new Set(ports.accounts().filter(a => a.credits && !(a.untilReset && denied(a.account))).map(a => a.account));
   const mirrorErrors: string[] = [];
   const ownsLogins = ports.owner?.() ?? false; // as in applyCodexCliHome: the owner host runs on the logins themselves
   const free = codexHomeCandidates(ports).filter(c => !paying.has(c.account) && !refused(c.account)).map((c) => {
@@ -235,11 +237,20 @@ export function applyMissionCodexHome(env: Record<string, string | undefined>, p
   const picked = chooseCodexCliHome({ pinned: choice.account ?? null, pinnedHome: null, callerCodexHome: null, candidates: free });
   if (!picked.home) {
     if (choice.doorChosen) throw new Error(`not signed in: no codex account without paid credits has a login on this host${mirrorErrors.length ? ` (${mirrorErrors.join(' · ')})` : ''} — name one with ELANOUS_CODEX_ACCOUNT`);
-    return applyCodexCliHome(env, pinSource, portsIn);
+    // A named account stays named: without the name the shared door answers with whichever account is first at that moment.
+    return applyCodexCliHome(env, choice.account ? { ...pinSource, ELANOUS_CODEX_ACCOUNT: choice.account } : pinSource, portsIn);
   }
   Object.assign(env, codexCliHomePatch(picked));
   try { debug.log('codex-cli-home', 'pick', { account: picked.account, home: picked.home, source: picked.source, why: picked.why }); } catch { /* observation only */ }
   return picked;
+}
+
+/** Why the policy itself lets no job start on this account now (its line, a ban) · null = it does, or nobody says. A missing login is not this. */
+export function codexAccountClosed(account: string, env: Readonly<Record<string, string | undefined>>, portsIn?: LiveCodexHomePorts): string | null {
+  const ports = portsIn ?? liveCodexHomePorts(env.HOME?.trim() || undefined), decision = ports.decision?.();
+  const row = decision?.revision ? decision.accounts.find(a => a.provider === CODEX_PROVIDER_ID && a.account === account) : undefined;
+  if (!decision || !row) return null;
+  return refusalOf(ports, decision, account) ?? (row.routable ? null : row.skip.winner?.why ?? 'its subscription is at its line');
 }
 
 /** Who may go on after `left` reached its line, by the rules a mission's own takeover uses (never an account that may bill credits). Starts nothing. */

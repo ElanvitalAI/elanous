@@ -40,8 +40,8 @@ export function stuckStages(b: Board, p: ActsPolicy): StageRow[] {
 export function barred(stage: StageRow, history: readonly { act: Act; result: ActResult | null }[], said: readonly LeverSaid[], p: ActsPolicy, nowMs: number): Map<string, string> {
   const outcomes = new Map<string, Outcome[]>(), add = (act: string, o: Outcome) => outcomes.set(act, [...outcomes.get(act) ?? [], o]);
   if (stage.lever) for (const s of said) if (s.lever === stage.lever && s.result === 'failed') add(stage.lever, { at: s.at, result: 'failed', why: s.why || 'the lever failed' });
-  for (const { act, result: r } of history) if (r && act.stage === stage.id && act.kind !== 'cell' && (act.kind !== 'door' || act.owner === stage.owner) && r.result !== 'unmeasured')
-    add(act.act, { at: act.at, result: r.result, why: `${r.result}: ${r.why}` });
+  for (const { act, result: r } of history) if (act.stage === stage.id && act.kind !== 'cell' && (act.kind !== 'door' || act.owner === stage.owner))
+    add(act.act, { at: act.at, result: r?.result ?? 'pending', why: r ? `${r.result}: ${r.why}` : 'awaiting a result' });
   return new Map([...outcomes].flatMap(([act, list]) => { const why = barWhy(list, p.bar_h, nowMs); return why ? [[act, why] as const] : []; }));
 }
 
@@ -54,22 +54,25 @@ export interface ActIo {
   /** the ops-value steps that were taken before and set back, with what they brought */
   setBack?(stage: string): Promise<ReadonlyMap<string, string>>;
   /** opens the repair cell for the stage, or finds the open one */
-  cell(stage: StageRow, tried: ReadonlyMap<string, string>): { id: string; taken: boolean };
+  cell(stage: StageRow, tried: ReadonlyMap<string, string>, cause?: string): { id: string; taken: boolean };
+  /** a measured cause that is not the stage's own · null = none known */
+  cause?(stage: StageRow): { owner: string; why: string } | null;
 }
 
-/** One act for each stuck stage: the owner's lever, else one step of an ops value, else a repair cell that carries what was tried. */
+/** One act for each stuck stage. A measured cause elsewhere goes to the one who owns it: the stage's own lever cannot reach it. Else the owner's lever, else one step of an ops value, else a repair cell that carries what was tried. */
 export async function decideActs(home: string, b: Board, p: ActsPolicy, io: ActIo, nowMs: number, record = true): Promise<Act[]> {
   const history = readActs(home), acts: Act[] = [], at = new Date(nowMs).toISOString();
   for (const s of stuckStages(b, p)) {
-    const bars = barred(s, history, io.said(s.owner), p, nowMs);
+    const bars = barred(s, history, io.said(s.owner), p, nowMs), cause = io.cause?.(s) ?? null;
     const back = await io.setBack?.(s.id) ?? new Map<string, string>(), tried = new Map([...bars, ...back]);
     // Work waits while places are free: more places do not help, the hand-out is slow or refuses. The reader must not have to find that alone.
     // The pregate row counts the free places, every other row the places there are.
     const free = s.id === 'pregate' ? s.room ?? 0 : (s.room ?? 0) - (s.running ?? s.room ?? 0);
     if ((s.queue ?? 0) > 0 && free > 0) tried.set('more room', `${s.queue} wait while ${free} places are free: look at how often ${s.owner} hands work out and what it refuses`);
-    let pick: Pick<Act, 'kind' | 'act' | 'what'>;
-    const step = s.lever && !bars.has(s.lever) ? null : await io.value(s.id, new Set(bars.keys()));
-    if (s.lever && !bars.has(s.lever)) { io.order(s.id); pick = { kind: 'door', act: s.lever, what: `${s.owner} runs ${s.lever}` }; }
+    let pick: Pick<Act, 'kind' | 'act' | 'what'> & { owner?: string };
+    const step = cause || s.lever && !bars.has(s.lever) ? null : await io.value(s.id, new Set(bars.keys()));
+    if (cause) { const c = io.cell(s, tried, cause.why); pick = { kind: 'cell', act: c.id, owner: cause.owner, what: `repair cell ${c.id}${c.taken ? ' (a hand has it)' : ''}: ${cause.why}` }; }
+    else if (s.lever && !bars.has(s.lever)) { io.order(s.id); pick = { kind: 'door', act: s.lever, what: `${s.owner} runs ${s.lever}` }; }
     else if (step) pick = { kind: 'value', act: step.key, what: `${step.key} ${step.from} → ${step.to}` };
     else { const c = io.cell(s, tried); pick = { kind: 'cell', act: c.id, what: `repair cell ${c.id}${c.taken ? ' (a hand has it)' : ''}` }; }
     if (back.size) pick = { ...pick, what: `${pick.what} · not again: ${[...back].map(([k, why]) => `${k} ${why}`).join('; ')}` };

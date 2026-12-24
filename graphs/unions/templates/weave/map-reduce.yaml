@@ -1,0 +1,19 @@
+# UNION-SPEC pattern unit; the trusted host binds union-pattern to the existing Union engine.
+graph_id: union-map-reduce
+version: 1
+entry_node: run
+terminal_nodes: [done, no-quorum, conflict, needs-human, cancelled, failed]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done, no-quorum, conflict, needs-human, cancelled, failed]
+nodes:
+  - { node_id: run, kind: agent, recipe: 'handler:union-pattern', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: no-quorum, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: conflict, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: cancelled, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { done: done, no-quorum: no-quorum, conflict: conflict, needs-human: needs-human, cancelled: cancelled, failed: failed } }

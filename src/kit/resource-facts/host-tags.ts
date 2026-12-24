@@ -217,6 +217,13 @@ export function effectiveTags(declared: readonly string[], roles: readonly strin
   return [...out].sort();
 }
 
+/** First words of the note when a host holds itself: its readiness check failed, or its disk is short. */
+export const NOT_READY = 'not ready: ', DISK_NOTE = 'disk pressure';
+/** Such a hold ends by itself once the host is well, so it is no word about its registration. Read as «degraded», a spot that failed one check
+ *  was replaced at once, without the minutes its policy gives it (`replace_after_min`). */
+export const holdsItself = (h: { readonly health: HostHealth; readonly note?: string | null }): boolean =>
+  h.health === 'reserved' && (h.note?.startsWith(NOT_READY) === true || h.note?.startsWith(DISK_NOTE) === true);
+
 /** Pure: the registry health a host reads as — explicit, else mapped back from its route health. */
 const REG_RANK: Readonly<Record<string, number>> = { ready: 0, onboarding: 1, sanitizing: 1, degraded: 1, standby: 2, down: 2, retired: 3 };
 export function registryHealthOf(explicit: string | null | undefined, routeHealth: HostHealth, schema: HostTagSchema | null): string {

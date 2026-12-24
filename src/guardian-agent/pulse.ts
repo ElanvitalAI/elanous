@@ -206,6 +206,9 @@ export interface PulseDeps {
   /** memory → reflex: healed outcomes become lessons → learned.md (the actions learned now) · the learned reflex actions. */
   worldLearn?(outcomes: readonly import('../kit/res-organs/world-rows.js').OutcomeRow[], promoteAfter: number): string[];
   worldReflexes?(): ReadonlySet<string>;
+  /** POST-LAND-CORE-51893: the real body reset runner (clean worktree · revoke credentials · release actor) — absent = reset
+   *  steps fail closed (apoptosis + OP escalation), never a synthetic success. */
+  stemResetStep?(body: { readonly id: string; readonly kind: string; readonly host: string }, step: string): void;
   /** GUARDIAN-SUPER-ELAN: what an input cut was cut from (the stage reading's age and queue) — recorded beside the clamp. */
   clampInput?(stage: string, at: string): void;
   /** GUARDIAN-SITUATION-BOARD-HEAL: the board's reading (kit/res-organs/situation-board-live · derived from the existing ledgers) over this
@@ -981,7 +984,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       try {
         q = (require('../kit/immune/queue-patrol.js') as typeof import('../kit/immune/queue-patrol.js')).runQueueImmunePatrol({
           stateRoot: d.stateRoot, now: d.now, by: GUARDIAN_SEAT, supervisor: l0,
-          alert: (key, owner, body) => { d.post(key, owner, body); },
+          alert: (key, owner, body) => d.post(key, owner, body),
         });
         if (q.recovered.length || q.refused.length) debug.log('guardian.immune', 'queue-patrol', { recovered: q.recovered, refused: q.refused });
         actions.push(...q.recovered.map(pr => `requeue ${pr}`), ...q.refused.map(r => `requeue-refused ${r.pr} ${r.reason}`));
@@ -1017,24 +1020,32 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       } catch (e) { debug.log('guardian.immune', 'repair-stall-failed', { error: String(e).slice(0, 200) }, { level: 'error' }); }
       try {
         const bl = require('../kit/elan-stem/body-lineage-live.js') as typeof import('../kit/elan-stem/body-lineage-live.js');
+        const qp = require('../kit/immune/queue-patrol.js') as typeof import('../kit/immune/queue-patrol.js');
         const c = census();
         const kindMap: Record<string, import('../kit/elan-stem/bodies.js').BodyKind> = {
           capsule: 'capsule', 'ta-pod': 'ta-pod', 'hand-tab': 'hand-tab', hand: 'hand-tab', 'seat-tab': 'hand-tab',
           'harness-child': 'harness-child', subagent: 'subagent',
         };
+        // POST-LAND-CORE-51893: drop retired corpses the census re-injects (reset-failed · reuse-max are never reused) and
+        // observe unknown cleanliness honestly (`reset: 'none'`) — the cycle's reset runner decides, never a synthetic success.
+        const retiredIds = (() => { try { return bl.readRetiredBodyIds(d.stateRoot); } catch { return new Set<string>(); } })();
         const observed = c?.profiles
-          .filter((w): w is typeof w & { host: string } => Boolean(kindMap[w.body] && w.host))
+          .filter((w): w is typeof w & { host: string } => Boolean(kindMap[w.body] && w.host && !retiredIds.has(w.id)))
           .map(w => ({
             id: w.id, kind: kindMap[w.body]!, host: w.host,
             status: (w.state === 'idle' ? 'idle' : 'busy') as 'busy' | 'idle',
-            reset: 'success' as const, reuse_count: 0, contaminated: false, orphan_minutes: 0, worktree: false, credentials: false,
-          }));
-        const antigens = (q?.recovered.length ?? 0) + (q?.refused.length ?? 0);
+            reset: (w.state === 'idle' ? 'success' : 'none') as 'success' | 'none',
+            reuse_count: 0, contaminated: false, orphan_minutes: 0, worktree: false, credentials: false,
+          })) ?? [];
+        // POST-LAND-CORE-51893: the demand carries THIS cycle's antigens, counted BEFORE the patrol runs — not the previous
+        // cycle's result (q) — so the planner's assumed order (differentiate → patrol) holds within one cycle.
+        const antigens = qp.countPrePatrolAntigens({ stateRoot: d.stateRoot, now: d.now });
         const hsc = bl.runBodyLineageCycle({
-          stateRoot: d.stateRoot, now: d.now, supervisor: l0,
+          stateRoot: d.stateRoot, now: d.now, supervisor: 'OP',
           demand: { queue: 0, stale: 0, review: 0, must_fix: 0, antigens, zero_since: nowMs },
-          ...(observed?.length ? { observed } : {}),
-          alert: (to, body, key) => { d.post(key, to, body); },
+          ...(observed.length ? { observed } : {}),
+          ...(d.stemResetStep ? { resetStep: (body: { id: string; kind: string; host: string }, step: string) => d.stemResetStep!({ id: body.id, kind: body.kind, host: body.host }, step) } : {}),
+          alert: (to, body, key) => d.post(key, to, body),
         });
         if (hsc.differentiated.length || hsc.retired.length || hsc.tregStops) {
           debug.log('guardian.immune', 'hsc-body-lineage', {
@@ -1451,10 +1462,10 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     for (const item of sb.policy.dr) {
       if (!item.repairGraph) continue;
       const sample = sb.input.dr.find(x => x.id === item.id);
-      if (!sample?.at || sample.status === 'unreachable') continue;
+      const observed = !!sample?.at && sample.status !== 'unreachable';
       try {
         const { repairDr } = require('../kit/res-organs/dr-repair.js') as typeof import('../kit/res-organs/dr-repair.js');
-        const repair = repairDr(d.stateRoot, d.now, sb.policy, item, sample, repairs.has(item.id));
+        const repair = repairDr(d.stateRoot, d.now, sb.policy, item, observed ? sample! : { id: item.id, at: null, ok: null }, observed && repairs.has(item.id));
         if (!repair) continue;
         out.push(repair.line);
         if (repair.card) d.post(repair.card, GUARDIAN_SUPERVISOR, `[Guardian DR] ${item.label} failed ${sb.policy.drCardAfter} repairs. ${repair.line}. Inspect the trigger and its ledger.`);

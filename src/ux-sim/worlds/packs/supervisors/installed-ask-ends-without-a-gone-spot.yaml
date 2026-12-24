@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: INSTALLED-ASK-ENDS-WITHOUT-A-GONE-SPOT
+    module: src/ux-sim/sim-world/supervisors/INSTALLED-ASK-ENDS-WITHOUT-A-GONE-SPOT.ts

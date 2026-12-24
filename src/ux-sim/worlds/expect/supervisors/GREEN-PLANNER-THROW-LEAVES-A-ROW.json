@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-PLANNER-THROW-LEAVES-A-ROW": {
+      "expect": "green",
+      "reason": "Thrown and rejected planner calls leave one reaction and a review-required repair after replay mismatch, without changing answered plans.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

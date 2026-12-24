@@ -4,9 +4,19 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ghGovernorPolicyPath, governorHome, parseGhGovernorPolicy } from './index.js';
-import { localGitLatestPath, localMergeHints, readOpenPrSnapshot, sleepSync } from './open-pr-snapshot.js';
+import { localGitLatestPath, localMarks, readOpenPrSnapshot, sleepSync } from './open-pr-snapshot.js';
+import { resolveLandPrNow } from '../../cli/land-graph-cli.js';
 
 const NO_DEADLINE = { timeoutMs: Number.MAX_SAFE_INTEGER };
+
+test('an unreadable merge-tree is neither clean nor conflicting', () => {
+  const head = 'a'.repeat(40);
+  const git = (_repo: string, args: readonly string[]) => args[0] === 'for-each-ref'
+    ? { status: 0, stdout: `${head} refs/pr/1`, stderr: '' }
+    : { status: 1, stdout: '', stderr: 'fatal: cannot read tree' };
+  const { hints, unread } = localMarks({ repo: 'unused', git }, [{ number: 1, headRefOid: head }], 'origin/main', 'refs/pr', NO_DEADLINE);
+  expect([hints.size, unread]).toEqual([0, [1]]);
+});
 
 test('a local merge-tree conflict is CONFLICTING, a clean tree MERGEABLE, a head that moved gets no hint', () => {
   const repo = mkdtempSync(join(tmpdir(), 'local-merge-hints-'));
@@ -22,14 +32,16 @@ test('a local merge-tree conflict is CONFLICTING, a clean tree MERGEABLE, a head
     git('update-ref', 'refs/remotes/origin/pr/1', conflicting);
     git('update-ref', 'refs/remotes/origin/pr/2', clean);
     git('update-ref', 'refs/remotes/origin/pr/3', clean);
-    const hints = localMergeHints({ repo }, [
+    const { hints, absent } = localMarks({ repo }, [
       { number: 1, headRefOid: conflicting }, { number: 2, headRefOid: clean }, { number: 3, headRefOid: conflicting }, { number: 4, headRefOid: clean },
-    ], 'origin/main', 'refs/remotes/origin/pr', NO_DEADLINE);
+    ], main, 'refs/remotes/origin/pr', NO_DEADLINE);
     expect(hints.get(1)).toEqual({ mergeable: 'CONFLICTING' });
     expect(hints.get(2)).toEqual({ mergeable: 'MERGEABLE' });
     expect(hints.has(3)).toBe(false);   // the local ref is not the listed head
     expect(hints.has(4)).toBe(false);   // no local ref
-    expect(localMergeHints({}, [{ number: 1, headRefOid: conflicting }], 'origin/main', 'refs/remotes/origin/pr', NO_DEADLINE).size).toBe(0);
+    expect(absent).toEqual([3, 4]);
+    const late = localMarks({ repo }, [{ number: 1, headRefOid: conflicting }, { number: 4, headRefOid: clean }], main, 'refs/remotes/origin/pr', NO_DEADLINE, 0);
+    expect([late.hints.size, late.absent]).toEqual([0, [4]]);   // no time left: not read, and GitHub is not asked either
     // the real snapshot reader, GraphQL refused: the state the sync keeps names the repository, the caller does not
     const root = join(repo, 'state'), T = { slug: 'acme/widget' }, now = Date.now(); mkdirSync(governorHome(root), { recursive: true });
     const synced = (at: number) => writeFileSync(localGitLatestPath(root, T), JSON.stringify({ v: 1, slug: T.slug, repo, mainRef: 'refs/remotes/origin/main', mainSha: main,
@@ -40,6 +52,13 @@ test('a local merge-tree conflict is CONFLICTING, a clean tree MERGEABLE, a head
     const policy = parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(), 'utf8'));
     const read = (at: number) => readOpenPrSnapshot(T, { stateRoot: root, now: () => at, policy, run, sleep: sleepSync, mergeHints: true }).prs.map(p => [p.number, p.mergeable]);
     synced(now); expect(read(now)).toEqual([[1, 'CONFLICTING'], [2, 'MERGEABLE']]);
+    const row = { number: 1, headRefOid: conflicting, baseRefName: 'main', isDraft: false, state: 'OPEN', title: 'sim', files: [{ path: 'a.ts' }], mergeable: 'MERGEABLE' };
+    const lookup = () => resolveLandPrNow(1, { repo: { root: repo, slug: T.slug }, stateRoot: root, now: () => now, policy, snapshot: { fetchedAt: now, prs: [row] } });
+    expect(lookup()?.headMove).toBe('CONFLICTING'); // never reuse the stale clean hint
+    git('update-ref', 'refs/remotes/origin/pr/1', clean);
+    const moved = lookup();
+    expect(moved?.head).toBe(clean);
+    expect(moved?.mergeableNow).toBe(true); // compute against the new head, not the snapshot
     expect(read(now + 86_400_000)).toEqual([[1, undefined], [2, undefined]]);   // a sync a day old answers nothing
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });

@@ -1,0 +1,17 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: finance-rule
+  version: 1.0.0
+  layer: unit
+  purpose: Evaluate a person's price rule and show a hypothetical paper order
+allow: { capabilities: [finance] }
+entry: paper
+nodes:
+  - id: paper
+    type: capability
+    requires: finance.paper-rule@1
+    with: { rule: "$input.rule", event: "$input.event" }
+edges:
+  - { from: paper, on: outcome, map: { ok: done, done: done, failed: failed } }
+terminal: [done, failed]
+observe: { categories: [graph.run, graph.unit] }

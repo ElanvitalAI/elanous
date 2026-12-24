@@ -17,8 +17,9 @@ import { implementAbortClass } from '../../../self-implement/implement-budget.js
 
 test('RELAY-QUOTA-REPLY-FALLBACK · split ACP notice, sticky repair brain and shared payer reset', async () => {
   const root = mkdtempSync(join(tmpdir(), 'relay-quota-'));
-  const { ELANOUS_STATE_DIR, LLM_ACCOUNT_POLICY_PACK, ELANOUS_LLM_MODE } = process.env;
+  const { ELANOUS_STATE_DIR, ELANOUS_STATE_DIR_SOURCE, LLM_ACCOUNT_POLICY_PACK, ELANOUS_LLM_MODE } = process.env;
   process.env.ELANOUS_STATE_DIR = root;
+  process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
   process.env.LLM_ACCOUNT_POLICY_PACK = resolve('graphs/policies/llm');
   const profile = { ...ACP_LLM_BACKENDS.agy, spec: async () => ({
     id: 'fake-acp-llm', label: 'synthetic ACP', command: process.execPath,
@@ -59,6 +60,7 @@ test('RELAY-QUOTA-REPLY-FALLBACK · split ACP notice, sticky repair brain and sh
       url: () => pin.ELANOUS_BRAIN_RELAY_URL, token: () => 'fixture', capsuleBase: () => id, log: () => {},
       fetch: (async (url, init) => relay.handle(new Request(url, init))) as typeof fetch,
       fallback: async () => hasFallback ? { provider: fallback, model: pin.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL! } : null,
+      mayPay: () => true, // the fixture is not a paid external provider
     });
     async function turn(client: LLMProvider, content: string) {
       const events: LLMStreamEvent[] = [];
@@ -91,7 +93,7 @@ test('RELAY-QUOTA-REPLY-FALLBACK · split ACP notice, sticky repair brain and sh
     expect(implementAbortClass(String(failure))).toBe('brain-call-failed');
   } finally {
     await pool.dispose();
-    for (const [key, value] of Object.entries({ ELANOUS_STATE_DIR, LLM_ACCOUNT_POLICY_PACK, ELANOUS_LLM_MODE })) {
+    for (const [key, value] of Object.entries({ ELANOUS_STATE_DIR, ELANOUS_STATE_DIR_SOURCE, LLM_ACCOUNT_POLICY_PACK, ELANOUS_LLM_MODE })) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
     resetLivePacing();

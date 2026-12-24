@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MOTION-RUNS-BY-SCHEDULE-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A product photo drives the scheduled graph to one private draft; the existing release tail remains working."
+    }
+  }
+}

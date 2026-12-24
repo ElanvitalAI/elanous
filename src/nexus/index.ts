@@ -1393,6 +1393,8 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   // R5 — dig-goal armer poller. Only started when BOTH `dispatch.enabled`
   // AND `finance.dig.autoGoal.enabled` are true (double gate · default off);
   // cleared in the shutdown hook.
+  // CHAT-SCHEDULE-OWN-CLOCK — the clock of the Automations set in the chat; stopped in the shutdown hook.
+  let chatClock: { stop(): void } | undefined;
   let digArmerHandle: ReturnType<typeof setInterval> | undefined;
   // M4 — replay(새벽 수면) armer handle. Double-gated (dispatch.enabled AND
   // finance.replay.autoGoal.enabled · default off); cleared in shutdown hook.
@@ -1815,6 +1817,18 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
         return fetchCodexPlugins(client);
       },
     }).catch(() => { /* swallow — shutdown signal triggers normal return */ });
+
+    // CHAT-SCHEDULE-OWN-CLOCK — each due Automation is one turn in the conversation it was asked in (same door as a window).
+    if (process.env.NODE_ENV !== 'test') {
+      const [{ ChatClock }, { runScheduledTurn }] = await Promise.all([import('../domains/chat-clock.js'), import('../acp/scheduled-turn.js')]);
+      const clock = new ChatClock({ turn: async (input) => {
+        const handler = acpHandlerRef?.current;
+        if (!handler) throw new Error('the chat service is not ready');
+        return runScheduledTurn(handler, input);
+      }, hasConversation: (id) => runtimeHistory!.has(id), note: (id, text) => runtimeHistory!.append(id, [{ role: 'assistant', content: text }]) });
+      clock.start();
+      chatClock = clock;
+    }
 
     // HITL pending-store. Channel HITL bus consumers can reach this
     // via the returned RunNexusHandle.hitlPending; the http-server
@@ -4061,6 +4075,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     }
     if (webPushDecisionTimer) { clearInterval(webPushDecisionTimer); webPushDecisionTimer = undefined; }
     // R5 — stop the dig-goal armer poller (no-op when never armed).
+    if (chatClock) { chatClock.stop(); chatClock = undefined; }
     if (digArmerHandle) { clearInterval(digArmerHandle); digArmerHandle = undefined; }
     if (replayArmerHandle) { clearInterval(replayArmerHandle); replayArmerHandle = undefined; }
     // §P2 — stop the session presence grace sweeper.
@@ -4706,6 +4721,7 @@ function stopExisting(): void {
     // the explicit user-stop channel (exit 0, clears restart-state).
     process.kill(lock.pid, 'SIGINT');
     console.log(`elanous nexus: SIGINT sent to pid ${lock.pid}`);
+    if (process.platform === 'darwin' || process.platform === 'win32') console.log('  An open Elanous desktop app starts it again. To keep it stopped, close the app too.');
   } catch (err) {
     console.error(`elanous nexus: failed to signal pid ${lock.pid}: ${(err as Error).message}`);
     process.exit(1);

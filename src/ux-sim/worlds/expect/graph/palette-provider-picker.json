@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/PALETTE-PROVIDER-PICKER": {
+      "expect": "green",
+      "reason": "Three installed plugins reach the real editor picker; choosing one writes its provider in the editor's v2 YAML while preserving other configuration. Server persistence of declared kinds remains unsupported.",
+      "greenSince": "PALETTE-PROVIDER-PICKER"
+    }
+  }
+}

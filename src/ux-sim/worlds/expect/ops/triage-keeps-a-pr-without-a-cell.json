@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRIAGE-KEEPS-A-PR-WITHOUT-A-CELL": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Stale PRs with no cell, a non-green cell, or an unreadable board stay open and in inventory; a PR with a green cell closes."
+    }
+  }
+}

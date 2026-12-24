@@ -16,6 +16,8 @@ export interface MainTypesIo {
   lands(from: string, to: string): MainTypesLand[] | null;
   /** Every type error of `head` from a clean copy on a server, without line numbers. Undefined = it did not run. */
   check(head: string): Promise<MainTypesRun | undefined>;
+  /** The text of `file` at `head`; undefined = it cannot be read, and then no landing is named for it. */
+  source?(head: string, file: string): string | undefined;
   clock(): Date;
 }
 export interface MainTypesLand { readonly sha: string; readonly pr: number | null; readonly files: readonly string[] }
@@ -71,6 +73,11 @@ const msgOf = (e: string) => { const i = e.indexOf(':'); return i > 0 ? e.slice(
 const isSyntaxError = (e: string) => { const m = /error TS(\d+):/.exec(e); return !!m && Number(m[1]) >= 1000 && Number(m[1]) <= 1999; };
 const tierOf = (file: string, errs: readonly string[]): 0 | 1 | 2 | 3 =>
   errs.some(isSyntaxError) ? 0 : (file.startsWith('apps/') || file.startsWith('scripts/release-loop/')) ? 1 : file.startsWith('src/ux-sim/') ? 3 : 2;
+/** The files `file` imports by a relative path, in every spelling the repository uses. */
+export const importedFiles = (file: string, source: string): string[] => [...source.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/gu)].flatMap(([, spec]) => {
+  const at = join(dirname(file), spec!).replace(/\.jsx?$/u, '');
+  return /\.tsx?$/u.test(at) ? [at] : [`${at}.ts`, `${at}.tsx`, `${at}/index.ts`];
+});
 const touchLabel = (l: MainTypesLand) => l.pr ? `#${l.pr} ${l.sha.slice(0, 12)}` : l.sha.slice(0, 12);
 
 /** One round at a time, beside the main check and never in its lock: a type error holds no landing and no install. */
@@ -98,6 +105,21 @@ export async function checkMainTypes(root: string, head: string, io: MainTypesIo
     const gone = [...known].filter(e => !errors.has(e));
     const fresh = [...errors].filter(e => { if (known.has(e)) return false; const at = gone.findIndex(g => sameDiagnostic(g, e)); if (at >= 0) gone.splice(at, 1); return at < 0; });
     const active = [...errors];
+    // CALLER-BREAK-NAMES-ITS-LANDING: a change of a function breaks a file that calls it, and no landing touched that file, so its goal named
+    // nobody (12-23: 13 files, nine causes; each time the cause had changed a file the broken one imports). Only for errors new in this round.
+    const callers = new Map<string, string>();
+    for (const f of new Set(fresh.map(fileOf))) {
+      if (!f || lands.some(l => l.files.includes(f))) continue;
+      let text: string | undefined;
+      try { text = io.source?.(head, f); } catch { /* unread: the goal still opens, without a name */ }
+      const near = new Set(text ? importedFiles(f, text) : []), from = lands.filter(l => l.files.some(x => near.has(x)));
+      if (from.length) callers.set(f, `No landing touched ${f}; ${from.length > 1 ? 'one of these may be the cause (not certain), each' : 'this one'} changed a file it imports: ${from.map(touchLabel).join(' ')}`);
+    }
+    /** What a goal says first: who touched these files, and who changed what an untouched one imports. */
+    const evidenceOf = (files: readonly string[], errs: readonly string[]) => {
+      const touches = lands!.filter(l => l.files.some(f => files.includes(f))).map(touchLabel);
+      return [touches.length ? `Commits: ${touches.join(' ')}` : `Head: ${head.slice(0, 12)}`, ...files.flatMap(f => callers.get(f) ?? []), ...errs].join('\n');
+    };
     /** Which of these errors main still has, in the words of this round. */
     const stillOpen = (was: readonly string[]) => [...new Set(was.flatMap(e => errors.has(e) ? [e] : active.filter(cur => sameDiagnostic(e, cur))))];
     const { submitFailure, closeFailure, failures, markFailureP0, failureEvidenceMaxChars } = await import('../../kit/failure-inbox/index.js');
@@ -200,8 +222,7 @@ export async function checkMainTypes(root: string, head: string, io: MainTypesIo
       for (const item of items) {
         if (packs.length + liveCount() >= maxBundles) break;
         const nextFiles = [...curFiles, item.file], nextErrs = [...curErrs, ...item.errs];
-        const touches = lands.filter(l => l.files.some(f => nextFiles.includes(f))).map(touchLabel);
-        const ev = [touches.length ? `Commits: ${touches.join(' ')}` : `Head: ${head.slice(0, 12)}`, ...nextErrs].join('\n');
+        const ev = evidenceOf(nextFiles, nextErrs);
         if (curFiles.length > 0 && (nextFiles.length > maxFiles || ev.length > failureEvidenceMaxChars)) {
           flush();
           if (packs.length + liveCount() >= maxBundles) break;
@@ -217,7 +238,7 @@ export async function checkMainTypes(root: string, head: string, io: MainTypesIo
       const hash = createHash('sha256').update(JSON.stringify({ files: pack.files, head })).digest('hex').slice(0, 12).toUpperCase();
       const goalId = `MAIN-TYPES-${hash}`;
       const touches = lands.filter(l => l.files.some(f => pack.files.includes(f))).map(touchLabel);
-      const evidence = [touches.length ? `Commits: ${touches.join(' ')}` : `Head: ${head.slice(0, 12)}`, ...pack.errs].join('\n');
+      const evidence = evidenceOf(pack.files, pack.errs);
       const headFiles = pack.files.slice(0, 3).join(', ') + (pack.files.length > 3 ? ` (+${pack.files.length - 3} more)` : '');
       const line = `Main has type errors in ${headFiles}`;
       const priority = pack.tier <= 1 ? 'P0' : 'P1';
@@ -246,7 +267,7 @@ export async function checkMainTypes(root: string, head: string, io: MainTypesIo
       return hit ? [hit.pr] : [];
     }))];
     writeJsonAtomic(mainTypesPath(root), { commit: head, at, errors: [...errors].sort(), open: keptOpen, bundles: nextBundles, unbundled, fileTries } satisfies Row);
-    say({ verdict: fresh.length ? 'new-errors' : 'same', errors: errors.size, fresh: fresh.length, prs: freshPrs, bundles: nextBundles.length, open: keptOpen.length + nextBundles.length, ...(run.host ? { host: run.host } : {}), ...(run.by ? { by: run.by } : {}) });
+    say({ verdict: fresh.length ? 'new-errors' : 'same', errors: errors.size, fresh: fresh.length, prs: freshPrs, callers: [...callers.keys()], bundles: nextBundles.length, open: keptOpen.length + nextBundles.length, ...(run.host ? { host: run.host } : {}), ...(run.by ? { by: run.by } : {}) });
     return fresh.length ? 'new-errors' : 'same';
   } finally { running.delete(root); releaseLock(); }
 }

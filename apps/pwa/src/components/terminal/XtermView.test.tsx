@@ -28,7 +28,7 @@ let onTerminalData: ((data: string) => void) | undefined;
 let sendInput: (data: string, sessionId: string) => Promise<unknown> = async () => ({});
 let onAcpSession: ((sessionId: string) => void) | undefined;
 let onSessionUpdate: ((frame: { params?: unknown }) => void) | undefined;
-let spawnResponse: { status: string; snapshot?: string } = { status: 'attached', snapshot: 'ready' };
+let spawnResponse: { status: string; snapshot?: string; missed?: string; shell?: string; at?: number } = { status: 'attached', snapshot: 'ready' };
 let capabilityResponse = '';
 const terminals: Terminal[] = [];
 const logs: Array<{ event: string; details: unknown }> = [];
@@ -74,6 +74,7 @@ Object.defineProperty(globalThis, 'window', {
     },
     addEventListener: (kind: string, listener: () => void) => { (windowListeners.get(kind) ?? windowListeners.set(kind, new Set()).get(kind)!).add(listener); },
     removeEventListener: (kind: string, listener: () => void) => { windowListeners.get(kind)?.delete(listener); },
+    dispatchEvent: (event: Event) => { for (const listener of windowListeners.get(event.type) ?? []) listener(); return true; },
   },
   configurable: true,
 });
@@ -165,6 +166,8 @@ const actualDaemonProvider = { ...(await import('@/components/providers/DaemonPr
 mock.module('@/components/providers/DaemonProvider', () => ({ ...actualDaemonProvider, useDaemon: () => daemon }));
 
 const { XtermView } = await import('./TerminalView');
+const { useConversationTerminals } = await import('@/components/chat/useConversationTerminals');
+const { initialPaneLayout, savePaneLayout, terminalLaunchers } = await import('@/lib/terminal-pane-tree');
 
 type Element = { props?: { children?: unknown[]; className?: string; 'aria-live'?: string; 'data-acp-status'?: boolean } };
 
@@ -1141,6 +1144,31 @@ describe('XtermView ACP status surface', () => {
   });
 });
 
+test('the list beside the terminal stops saying «running» as soon as its shell ended, before its next turn to ask', async () => {
+  resetState();
+  now = 100_000;
+  const policy = terminalLaunchers();
+  const store = window.localStorage;
+  savePaneLayout(store, policy, null, initialPaneLayout({ pane: () => 'p1', terminal: () => 't1' }, { terminalId: 't1', launcher: 'shell' }));
+  let shells = [{ terminalId: 't1', alive: true, lastOutputAt: now }];
+  let asked = 0;
+  const client = { fetchJson: async () => { asked += 1; return { terminals: shells }; } } as never;
+  let list!: ReturnType<typeof useConversationTerminals>;
+  harness.render(() => {
+    list = useConversationTerminals({ client, desktop: true, currentProject: null, desktopMode: undefined, onSelect: undefined, getStorage: () => store });
+    return XtermView({ sessionId: 's1', terminalId: 't1' });
+  });
+  await harness.settle();
+  expect(list.terminalRowsFor(null).rows.map((row) => row.status)).toEqual(['running']);
+  expect(asked).toBe(1);
+  shells = [];
+  onSessionUpdate?.({ params: { sessionId: 's1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '[elanous/term/terminalExit] t1\n{"terminalId":"t1","code":0}\n<<elanous-term-end t1>>' } } } });
+  await harness.settle();
+  expect(asked).toBe(2);
+  expect(list.terminalRowsFor(null)).toEqual({ rows: [], ended: 1 });
+  harness.unmount();
+});
+
 describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () => {
   test('a dropped daemon shows the failure state, then the same terminal re-attaches and redraws from the daemon replay', async () => {
     resetState();
@@ -1161,11 +1189,130 @@ describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () 
     await harness.settle();
     render('terminal-a');
     await harness.settle();
-    expect(terminals).toHaveLength(2);
+    expect(terminals).toHaveLength(1); // TERMINAL-KEEPS-ITS-SCREEN: the screen is not thrown away with the line
     expect(sends.filter((method) => method === 'terminal/spawn')).toEqual(['terminal/spawn']);
-    expect(terminals[1]!.writes.join('')).toContain('\x1b[2J\x1b[H$ after-restart');
+    expect(terminals[0]!.writes.join('')).toContain('\x1b[2J\x1b[H$ after-restart');
     listeners.forEach((listener) => listener('OPEN'));
     expect(textOf(render('terminal-a'))).toContain('ACP: 연결됨');
     cleanup();
   });
+
+  test('a retry that fails before CONNECTING was shown still plans the next one', async () => {
+    resetState();
+    spawnResponse = { status: 'attached', snapshot: '$ before' };
+    const cleanup = mount('terminal-a');
+    await harness.settle();
+    // Measured on Windows with five terminals open: the retry got CONNECTING and FAILED one millisecond apart. React shows only
+    // the last of the two; this harness does not batch, so only the last is sent.
+    const onState = acp.onState;
+    let refusals = 1;
+    acp.onState = (listener: StateListener) => {
+      const off = onState(listener);
+      if (refusals-- > 0) listener('FAILED', new Error('socket error while open'));
+      return off;
+    };
+    try {
+      listeners.forEach((listener) => listener('CLOSED', new Error('socket closed: 1006')));
+      render('terminal-a');
+      await new Promise((resolve) => setTimeout(resolve, 1_150));
+      await harness.settle();
+      render('terminal-a');
+      await harness.settle();
+      expect(terminals).toHaveLength(1);
+      const written = terminals[0]!.writes.length;
+      await new Promise((resolve) => setTimeout(resolve, 2_150));
+      await harness.settle();
+      render('terminal-a');
+      await harness.settle();
+      expect(terminals).toHaveLength(1);
+      expect(sends.filter((method) => method === 'terminal/spawn')).toHaveLength(3);
+      expect(terminals[0]!.writes.slice(written).join('')).toContain('$ before'); // by the third connection
+    } finally {
+      acp.onState = onState;
+      cleanup();
+    }
+  });
+
+  /** The line drops, keys are typed, the line comes back with `answer`. */
+  async function comesBack(answer: typeof spawnResponse, secondTry = false): Promise<{ sent: string[]; screen: string[]; lost: number }> {
+    resetState();
+    spawnResponse = { status: 'attached', snapshot: '$ before', shell: 'one', at: 8 };
+    const sent: string[] = [];
+    sendInput = async (data) => { sent.push(data); return {}; };
+    render('terminal-a');
+    await harness.settle();
+    const written = terminals[0]!.writes.length;
+    let connect!: (sessionId: string) => void;
+    acp.ready = new Promise<string>((resolve) => { connect = resolve; });
+    spawnResponse = answer;
+    listeners.forEach((listener) => listener('CLOSED', new Error('socket closed: 1006')));
+    render('terminal-a');
+    await new Promise((resolve) => setTimeout(resolve, 1_150));
+    render('terminal-a');
+    if (!secondTry) listeners.forEach((listener) => listener('CONNECTING'));
+    render('terminal-a');
+    onTerminalData?.('rm -rf old');
+    await new Promise((resolve) => setTimeout(resolve, 2_100)); // longer than the cap of a first attach
+    expect(sent).toEqual([]);
+    connect('s1');
+    await harness.settle();
+    await harness.settle();
+    expect(terminals).toHaveLength(1);
+    const lost = logs.filter(({ event }) => event === 'webterm.input.send-error').length;
+    return { sent, screen: terminals[0]!.writes.slice(written), lost };
+  }
+
+  test('the same shell gets the keys typed while the line was gone, and the page writes only what it missed', async () => {
+    const { sent, screen, lost } = await comesBack({ status: 'attached', shell: 'one', at: 12, missed: 'more' });
+    expect(screen).toEqual(['more']);
+    expect(sent).toEqual(['rm -rf old']);
+    expect(lost).toBe(0);
+    harness.unmount();
+  });
+
+  test('a try that was given up neither writes on the screen when its answer comes late nor loses keys without a word', async () => {
+    const { sent, screen, lost } = await comesBack({ status: 'attached', shell: 'one', at: 12, missed: 'more' }, true);
+    expect(screen).toEqual(['more']);
+    expect(sent).toEqual([]);
+    expect(lost).toBe(1);
+    harness.unmount();
+  });
+
+  test('a key typed right after the line was lost, before the next try, is reported and never sent later', async () => {
+    resetState();
+    spawnResponse = { status: 'attached', snapshot: '$ before', shell: 'one', at: 8 };
+    render('terminal-a');
+    await harness.settle();
+    const sent: string[] = [];
+    sendInput = async () => { throw new Error('socket is CLOSED'); };
+    listeners.forEach((listener) => listener('CLOSED', new Error('socket closed: 1006')));
+    onTerminalData?.('early');
+    render('terminal-a');
+    await harness.settle();
+    expect(logs.filter(({ event }) => event === 'webterm.input.send-error')).toEqual([{ event: 'webterm.input.send-error', details: expect.objectContaining({ dropped: 5 }) }]);
+    sendInput = async (data) => { sent.push(data); return {}; };
+    spawnResponse = { status: 'attached', shell: 'one', at: 8, missed: '' };
+    await new Promise((resolve) => setTimeout(resolve, 1_150));
+    render('terminal-a');
+    await harness.settle();
+    onTerminalData?.('later');
+    await harness.settle();
+    expect(sent).toEqual(['later']);
+    harness.unmount();
+  });
+
+  for (const status of ['spawned', 'attached']) {
+    test(`a new shell (${status}) gets none of those keys and is told once, under the old text`, async () => {
+      const { sent, screen, lost } = await comesBack({ status, shell: 'two', at: 0 });
+      expect(screen.join('')).toContain('A new shell started here');
+      expect(screen.join('')).not.toContain('\x1b[2J');
+      expect(lost).toBe(1);
+      expect(textOf(render('terminal-a'))).toContain('A new shell started. What the old one showed is above it.');
+      onTerminalData?.('ls');
+      await new Promise((resolve) => setTimeout(resolve, 2_100));
+      expect(sent).toEqual(['ls']);
+      expect(textOf(render('terminal-a'))).not.toContain('A new shell started.');
+      harness.unmount();
+    });
+  }
 });

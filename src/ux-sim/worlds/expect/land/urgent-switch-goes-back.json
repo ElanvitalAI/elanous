@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"land/URGENT-SWITCH-GOES-BACK":{"expect":"green","greenSince":"2026-12-25","reason":"The real persisted trial compares synthetic counts across a restart."}}}

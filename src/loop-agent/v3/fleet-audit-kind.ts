@@ -55,6 +55,8 @@ export interface FleetAuditDeps {
   post(key: string, to: string, body: string, kind: string): number | string | null | false;
   /** One status line into the HQ bus space (deduped by key). */
   bus(key: string, body: string, now: Date): 'posted' | 'duplicate' | 'failed';
+  /** Optional body-room summary override for isolated scenes; live ticks read the world ledger. */
+  bodyRoom?(now: Date): string | undefined;
   /** The CEO channel (telegram) — true = delivered. */
   notify(line: string, key: string): Promise<boolean> | boolean;
   /** KPI-OWNERS (대표 11-29 16:2x): the accountability line — unowned KPIs · detectors nobody owns · detect→act ratio
@@ -229,7 +231,7 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
             acts = `재기동 요청 ${c('refire')} · 주인 카드 ${c('owner-card')} · ✋ ${c('l0-hand')} · 빨강 알림 ${c('notify-red')}`;
           } catch { /* journal unreadable → «?» */ }
           let bodyRoom: string | undefined;
-          try { bodyRoom = (await import('../../kit/fleet-conductor/body-room.js')).liveBodyRoomLine(ctx.now.getTime()); } catch { /* no ledger in this world */ }
+          try { bodyRoom = deps.bodyRoom ? deps.bodyRoom(ctx.now) : (await import('../../kit/fleet-conductor/body-room.js')).liveBodyRoomLine(ctx.now.getTime()); } catch { /* no ledger in this world */ }
           const lines = summaryLines(verdicts, mem.baseScores, { hour, ...(bodyRoom ? { bodyRoom } : {}), red: red.red, redSinceMin: red.sinceMin, ledger, actsLastHour: acts }, p);
           lines[0] = `[${env.card.address} · summary] ${lines[0]!.replace(/^\[([^\]]*)\]\s*/u, '$1 · ')}`;
           const id = deps.post(`fleet-audit:summary:${hour}`, env.card.supervisor, lines.join('\n'), 'info');

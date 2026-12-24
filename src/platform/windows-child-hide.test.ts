@@ -112,8 +112,13 @@ test('CLI and explicit process entries install first', () => {
     .replace(/^(?:#!.*|\/\/.*|\s|\/\*[\s\S]*?\*\/)+/, '').split('\n')[0]?.trim();
   const cli = readFileSync(new URL('../../bin/elanous.mjs', import.meta.url), 'utf8').split('\n')
     .map(line => line.trim()).filter(line => line && !line.startsWith('#!') && !line.startsWith('//'));
-  expect(cli.slice(0, 2)).toEqual([
-    "(await import('../src/version/directory-lease.ts')).pinInstalledEntry(import.meta.dir);",
+  expect(cli.slice(0, 7)).toEqual([
+    "const ownBun = await import('../src/nexus/install/own-bun.ts');",
+    'ownBun.moveToOwnBun(import.meta.dir);',
+    "if (process.argv[process.argv.indexOf('nexus') + 1] === 'run' && process.argv.includes('nexus')) ownBun.retryOwnBun(import.meta.dir);",
+    "const { enterCompiledCli, pinInstalledEntry, putCompiledAside } = await import('../src/version/directory-lease.ts');",
+    'enterCompiledCli(import.meta.dir);',
+    'pinInstalledEntry(import.meta.dir);',
     "(await import('../src/platform/windows-child-hide.ts')).installWindowsChildHide();",
   ]);
   // Keep this explicit list in sync with new process entries.

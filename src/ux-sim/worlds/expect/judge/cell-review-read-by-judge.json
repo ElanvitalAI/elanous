@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/CELL-REVIEW-READ-BY-JUDGE": {
+      "expect": "green",
+      "greenSince": "CELL-REVIEW-READ-BY-JUDGE",
+      "reason": "A fresh cell review covers all landed PRs only while the recorded inputs remain clear and unchanged."
+    }
+  }
+}

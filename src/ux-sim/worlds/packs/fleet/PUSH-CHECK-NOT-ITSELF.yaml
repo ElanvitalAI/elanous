@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: PUSH-CHECK-NOT-ITSELF
+    module: src/ux-sim/sim-world/fleet/push-check-not-itself.ts

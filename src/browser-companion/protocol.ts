@@ -233,6 +233,7 @@ export type HubMessage =
   | { type: 'request'; id: number; op: 'navigate'; tabId: number; url: string; expectedUrl?: string }
   // ELANOUS-BROWSER-EXT-ACCOUNT — the side panel asks the person; the extension answers {answer: once|always|deny|timeout}.
   | { type: 'request'; id: number; op: 'consent'; tabId: number; host: string; expectedUrl: string; navigationId: string; question: ConsentQuestion; waitMs: number }
+  | { type: 'request'; id: number; op: 'rotation-consent'; host: string; question: ConsentQuestion; waitMs: number }
   | { type: 'world-result'; id: number; ok: true; result: unknown }
   | { type: 'world-result'; id: number; ok: false; error: string };
 

@@ -32,7 +32,7 @@ test('one graph sweep repairs identity and access independently and publishes on
     ssh: async name => {
       const fixed = calls.includes(name + '/fixed-kit') && name !== 'held';
       const stdout = Object.entries({ epoch: +now / 1000, tailnet: 'ok', node: 'v26.0.0', bun: '1', git: '2',
-        disk_free_kb: 1e9, mem_total_kb: 1e8, native: 'ok', repo: '/repo', work_tree: 'true', codex: 'ok',
+        disk_free_kb: 1e9, mem_total_kb: 1e8, native: 'ok', repo: '/repo', work_tree: 'true', origin_url: 'https://example.invalid/repo.git', codex: 'ok',
         gate_runtime: fixed ? 'ok' : 'missing:guard', git_name: fixed ? 'worker' : '', git_email: fixed ? 'worker@example.invalid' : '',
         brain_auth: calls.includes(name + '/brain-auth') ? 'ok' : 'missing' }).map(([k, v]) => k + '=' + v).join('\n');
       return { stdout, stderr: '', status: 0, startMs: +now, endMs: +now };

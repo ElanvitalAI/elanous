@@ -157,7 +157,7 @@ host_doctor_tailnet_route:
 
 host_heal_act:
   heal_classes: [tailnet-tcp-blocked]                                        # ① ⊕ ③ only when tailnet says online and its TCP is dead
-  route_away_classes: [tailnet-tcp-blocked, timeout, net-unreachable, ssh-refused]   # ② ④ ⑤ — a dark host the guardian can still route off
+  route_away_classes: [tailnet-tcp-blocked, tailnet-offline, timeout, net-unreachable, ssh-refused]   # A dark host can still be delegated and routed away.
   evidence_max_age_min: 30           # the newest classified ssh self-probe failure must be this fresh (else unmeasured → act 0)
   episode_max_min: 1440              # a down nobody can date: ladder rows newer than this belong to the current episode
   delegate_to: RES

@@ -298,6 +298,19 @@ export function createHqMailClient(deps: HqMailClientDeps): HqMailClient {
     let silence: unknown = null;
     const arm = (ms: number): void => { if (silence !== null) sched.clear(silence); silence = sched.set(() => ctrl.abort(), ms); };
     let delivered = false;
+    // A healthy SSE connection can outlive an HQ move indefinitely. Re-resolve the
+    // source periodically even when keepalives keep arriving from the old gate.
+    let refresh: unknown = null;
+    const checkBase = (): void => {
+      refresh = sched.set(() => {
+        void deps.resolveBase(0).then(next => {
+          if (ctrl.signal.aborted) return;
+          if (next && next !== base) ctrl.abort();
+          else checkBase();
+        }, () => { if (!ctrl.signal.aborted) checkBase(); });
+      }, p.keepaliveMs);
+    };
+    checkBase();
     try {
       const url = new URL('/hq/mail/stream', base);
       url.searchParams.set('seat', seat);
@@ -331,6 +344,8 @@ export function createHqMailClient(deps: HqMailClientDeps): HqMailClient {
     } finally {
       streaming = false;
       if (silence !== null) sched.clear(silence);
+      if (refresh !== null) sched.clear(refresh);
+      ctrl.abort();
       signal.removeEventListener('abort', onAbort);
     }
     return delivered;

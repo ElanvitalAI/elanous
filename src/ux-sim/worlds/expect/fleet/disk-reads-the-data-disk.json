@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/DISK-READS-THE-DATA-DISK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real disk duty measures the home volume, applies room policy and shadows HQ cleanup."
+    }
+  }
+}

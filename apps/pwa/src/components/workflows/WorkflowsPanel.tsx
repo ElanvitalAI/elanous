@@ -16,8 +16,12 @@
 import { copyWorkflowDraft, newWorkflowNameProblem, withWorkflowName, workflowIsReadonly, workflowSaveErrorText } from './workflow-save';
 import { exportFileName, readonlyExportFileName, readonlyExportYaml } from './workflow-file';
 import { phonePaneFor, type PhonePane } from './phone-pane';
-import { afterFreezeApplied, applyV2Draft, canSaveDraft, checkV2Draft, createLayoutSaver, importDroppedFile, listV2, openChatDraft, openV2, saveV2Layout, v2GraphIdOf, type V2Session } from './graph-v2-session';
+import { playWeave } from '@/lib/weave-play-api';
+import { useUnsavedEdit } from '@/lib/unsaved-edit';
+import { emptySession } from '../editor/weave-play-model';
+import { afterFreezeApplied, applyV2Draft, canSaveDraft, checkV2Draft, createLayoutSaver, importDroppedFile, listV2, openChatDraft, openV2, plainV2Issue, saveRefusal, saveV2Layout, v2GraphIdOf, type V2Session } from './graph-v2-session';
 import { workflowBrand, workflowText } from '../../../../../src/ui/workflow-brand';
+import { useKorean } from '@/lib/screen-words';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   GitBranch,
@@ -82,19 +86,16 @@ import { LEFT_RAIL_WIDTH_PX, RIGHT_RAIL_WIDTH_PX, usePanelLayout } from './usePa
 
 const PHONE_QUERY = '(max-width: 639px)';
 
-function subscribePhoneWidth(onChange: () => void): () => void {
-  if (typeof window === 'undefined' || !window.matchMedia) return () => {};
-  const media = window.matchMedia(PHONE_QUERY);
-  media.addEventListener('change', onChange);
-  return () => media.removeEventListener('change', onChange);
-}
+/** Below this the 320 px run panel leaves the weave itself too narrow: its buttons stack and «Save» falls below the window (12-25, 1100x700 window). */
+const NARROW_QUERY = '(max-width: 899px)';
 
-function getPhoneWidth(): boolean {
-  return typeof window !== 'undefined' && !!window.matchMedia?.(PHONE_QUERY).matches;
-}
-
-function usePhoneWidth(): boolean {
-  return useSyncExternalStore(subscribePhoneWidth, getPhoneWidth, () => false);
+function useMedia(query: string): boolean {
+  const subscribe = useCallback((onChange: () => void) => {
+    const media = typeof window === 'undefined' ? undefined : window.matchMedia?.(query);
+    media?.addEventListener('change', onChange);
+    return () => media?.removeEventListener('change', onChange);
+  }, [query]);
+  return useSyncExternalStore(subscribe, () => typeof window !== 'undefined' && !!window.matchMedia?.(query).matches, () => false);
 }
 
 const SOURCE_LABEL: Record<WorkflowSummary['source'], string> = {
@@ -145,13 +146,26 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
 }) {
   const GraphCanvas = GraphComponent ?? WorkflowGraph;
   const nexusClientForCredentials = useNexusClient();
+  const locale = useKorean() ? 'ko' : 'en';
   const list = useWorkflows();
   const [selectedName, setSelectedName] = useState<string | null>(null);
-  const isPhone = usePhoneWidth();
+  const isPhone = useMedia(PHONE_QUERY);
   const [requestedPhonePane, setRequestedPhonePane] = useState<PhonePane | null>(null);
   const phonePane = phonePaneFor(requestedPhonePane, selectedName);
   const [previewWorkflow, setPreviewWorkflow] = useState<string | null>(null);
   const [draftYaml, setDraftYaml] = useState<string>('');
+  const [screenPlay, setScreenPlay] = useState<string | null>(null);
+  const [screenPlaying, setScreenPlaying] = useState(false);
+  const playScreenDraft = async () => {
+    const id = v2GraphIdOf(draftYaml);
+    if (!id || !weaveDraftId) return;
+    setScreenPlaying(true);
+    try {
+      const defaults = emptySession(id);
+      const result = await playWeave(nexusClientForCredentials, id, { yaml: draftYaml, weaveDraftId, universe: 'sim', edges: { count: defaults.edgeCount, seed: defaults.edgeSeed } });
+      setScreenPlay(result.ok ? (result.edges?.repairs?.find(row => row.suggestion.includes(' · Step '))?.suggestion ?? `Play: ${result.play.status}`) : result.error);
+    } finally { setScreenPlaying(false); }
+  };
   const [draftForName, setDraftForName] = useState<string | null>(null);
   const [args, setArgs] = useState<string>('');
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
@@ -192,6 +206,9 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
   const [focusTarget, setFocusTarget] = useState<{ id: string; nonce: number } | null>(null);
 
   const detail = useWorkflow(selectedName ?? '', { enabled: !!selectedName && !creatingNew });
+  // CLOSE-ASKS-WHEN-UNSURE — the draft is not what the server holds (the opened file, or the opened graph once it was stored).
+  const storedYaml = selectedName ? (detail.data?.name === selectedName ? detail.data.yaml : undefined) : v2Session?.hash ? v2Session.baseYaml : undefined;
+  useUnsavedEdit(draftYaml.trim() !== (storedYaml ?? '').trim());
   const save = useSaveWorkflow();
   const remove = useDeleteWorkflow();
   const validateMut = useValidateWorkflow();
@@ -327,7 +344,9 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
   }, [list.data?.workflows]);
 
   const validation = validateMut.data?.validation;
-  const issues = validation && !validation.ok ? validation.issues : [];
+  const v2Issues = useMemo(() => v2Check && !v2Check.ok && !v2Check.pending && v2Check.yaml === draftYaml
+    ? v2Check.issues.map((issue) => ({ path: issue.path, message: plainV2Issue(issue, draftYaml, locale) })) : [], [v2Check, draftYaml, locale]);
+  const issues = v2Mode ? v2Issues : validation && !validation.ok ? validation.issues : [];
 
   // ROADMAP Tier 2 W5 — group issues by nodeId for the inline ⚠ badge
   // and detect cycles on the local draft so the user sees the offending
@@ -440,7 +459,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
         setV2Session(applied.session);
         refreshStoredV2();
       } catch (err) {
-        setSaveError(err instanceof Error ? err.message : String(err));
+        setSaveError(saveRefusal(err, draftYaml, locale));
       }
       return;
     }
@@ -494,7 +513,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
   // CANVAS-CHAT-TO-CANVAS — `?weaveDraft=<id>` (the chat card's «Open in Weave»): the chat's draft opens on this canvas as an
   // unapplied session. Its base is the stored version when the graph already exists (so [적용] is a diff), else the draft
   // itself (first version) — the same session rule as an imported file. Nothing is applied here.
-  const [chatDraftNote, setChatDraftNote] = useState<{ yaml: string; request: string } | null>(null);
+  const [chatDraftNote, setChatDraftNote] = useState<{ yaml: string; request: string; screenRun?: true } | null>(null);
   const openedChatDraft = useRef<string | null>(null);
   useEffect(() => {
     if (!weaveDraftId || openedChatDraft.current === weaveDraftId) return;
@@ -511,7 +530,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
         setSelectedNodeId(null);
         setDraftYaml(opened.draftYaml);
         setV2Session(opened.session);
-        setChatDraftNote({ yaml: opened.draftYaml, request: opened.request });
+        setChatDraftNote({ yaml: opened.draftYaml, request: opened.request, ...(opened.screenRun ? { screenRun: true } : {}) });
         setRequestedPhonePane('canvas');
       } catch (err) {
         if (live) setSaveError(err instanceof Error ? err.message : String(err));
@@ -589,7 +608,11 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
   // the hard-coded grid 3/6/3 with collapsible panes + drag-resize +
   // canvas-only toggle (N shortcut). Persisted to localStorage so the
   // user's preferred layout survives a reload.
-  const layout = usePanelLayout();
+  const savedLayout = usePanelLayout();
+  // A narrow window starts with the run panel folded; opening it there is not kept as the wide window's choice.
+  const isNarrow = useMedia(NARROW_QUERY);
+  const [narrowRunOpen, setNarrowRunOpen] = useState(false);
+  const layout = isNarrow ? { ...savedLayout, rightCollapsed: !narrowRunOpen, toggleRight: () => setNarrowRunOpen((open) => !open) } : savedLayout;
   const showLeft = isPhone ? phonePane === 'list' : !layout.canvasOnly;
   const showRight = isPhone ? phonePane === 'run' : !layout.canvasOnly;
   const showCenter = !isPhone || phonePane === 'canvas';
@@ -647,7 +670,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
   );
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-1 flex-col">
       <header className="flex items-center justify-between border-b border-border px-4 py-3">
         <div className="flex items-center gap-2">
           <GitBranch className="h-4 w-4 text-text-tertiary" />
@@ -819,7 +842,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
 
         {/* Center: editor OR Runs list (§5.2 toggle via header) */}
         {showCenter && (
-        <section className="flex flex-1 flex-col overflow-hidden min-w-0">
+        <section className="flex min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden">
           {showRunsList ? (
             <RunsListPanel
               selectedRunId={activeRunId}
@@ -899,7 +922,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
             </div>
           )}
           {!creatingNew && !selectedName && v2GraphIdOf(draftYaml) && (
-            <div aria-label="graph.yaml v2 초안" className="flex items-center gap-3 border-b border-border px-3 py-2">
+            <div aria-label="graph.yaml v2 초안" className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-2">
               <span className="text-sm font-medium">{v2GraphIdOf(draftYaml)}</span>
               <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
                 {v2Session?.hash ? `v2 · ${v2Session.hash.slice(0, 12)}` : 'v2 · 아직 적용 전'}
@@ -910,6 +933,8 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
                 </span>
               )}
               <EditorModeToggle mode={editorMode} onChange={setEditorMode} />
+              {weaveDraftId && chatDraftNote?.screenRun && v2GraphIdOf(chatDraftNote.yaml) === v2GraphIdOf(draftYaml) && <button type="button" disabled={screenPlaying} onClick={() => void playScreenDraft()}>Play</button>}
+              {screenPlay && <span role="status">{screenPlay}</span>}
               {v2Session?.hash && (
                 <form className="ml-auto flex items-center gap-1" onSubmit={(event) => { event.preventDefault(); setFreezeRunId(freezeRunInput.trim() || null); }}>
                   <input aria-label="런 ID" value={freezeRunInput} onChange={(event) => setFreezeRunInput(event.target.value)} placeholder="런 ID"
@@ -932,7 +957,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
             />
           )}
           {!creatingNew && selectedName && (
-            <div className="flex items-center justify-between border-b border-border px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-y-1 border-b border-border px-3 py-2">
               <div className="flex items-center gap-3">
                 <span className="text-sm font-medium">{selectedName}</span>
                 {isReadonly && (
@@ -1068,9 +1093,9 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               })}
             </ul>
           )}
-          <footer className="flex items-center justify-end gap-2 border-t border-border px-3 py-2">
+          <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-3 py-2">
             {isReadonly && <span className="mr-auto rounded bg-surface-elevated px-2 py-0.5 text-[11px] text-text-tertiary">읽기 전용</span>}
-            {saveError && <p role="alert" className="mr-auto text-[11px] text-error">{saveError}</p>}
+            {saveError && <p role="alert" className="mr-auto whitespace-pre-line text-[11px] text-error">{saveError}</p>}
             {importBadges.length > 0 && (
               <ul aria-label="가져오기 수동 항목" className="mr-auto text-[11px] text-amber-600">
                 {importBadges.map((badge, index) => <li key={`${badge.nodeId ?? 'graph'}-${index}`}>{badge.text}</li>)}

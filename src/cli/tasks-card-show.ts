@@ -151,14 +151,18 @@ async function prCardSettlement(card: TaskCard, reads: TasksCliDeps['cardSettlem
     if (receipt?.focusedExit === 0 && !receipt.red) focusedTests.push(...receipt.focused);
   }
   const sim = assessContractScenes(contract.value, { cellId: card.checklistId ?? card.id, criterion: '', e4Line: null, prs: heads },
-    { summaries: [...readSimSummaries(), ...heads.flatMap(({ pr: n }) => simSummariesInText(statuses.get(n)!.body))],
+    { summaries: [...(reads?.summaries ? reads.summaries() : readSimSummaries()), ...heads.flatMap(({ pr: n }) => simSummariesInText(statuses.get(n)!.body))],
       // JUDGE-RULE-NO-INJECTED-RESULT: the scene source at each PR head (the HQ repo blob · the judge reads the same)
       sourceAt: gitSceneSourceAt(repo) });
   const { simEvidenceLine } = await import('../judge-butler/done-when.js');
   const eventReceipts = (board?.evidence && board ? board.evidence.split(/\r?\n/).flatMap(evidence => simEvidenceLine({ id: board.id, status: board.status, evidence }) ?? []) : []);
-  return settledFromContract(contract.value, contractEvidence(contract.value, {
+  const evidence = contractEvidence(contract.value, {
     sim, eventReceipts, paths, focusedTests, reviewCoreClear, securityClear,
-  }));
+  });
+  const result = settledFromContract(contract.value, evidence);
+  const { proofKey, proofRows, sceneRef } = await import('../kit/goal-contract/settled.js');
+  const unasked = proofRows(contract.value).filter(row => sceneRef(row.proof) && evidence.passedProofs.has(proofKey(row.proof)));
+  return unasked.length ? { ...result, next: `${result.next} — scene row answers not read: ${unasked.map(row => row.id).join(', ')}` } : result;
 }
 
 type CardSettlement = ReturnType<typeof settledFromContract> | { settled: 'unknown'; next: string };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/FEED-WATCH-GRAPH": {
+      "expect": "green",
+      "greenSince": "2026-12-12 FEED-WATCH-GRAPH",
+      "reason": "Watch graph polls X, RSS, YouTube and GitHub through provider plugins, emits feed.<source>.item with dedupeKey = item id once per item, and declared user graphs run."
+    }
+  }
+}

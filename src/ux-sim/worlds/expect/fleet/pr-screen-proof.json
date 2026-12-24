@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PR-SCREEN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 PR-SCREEN-PROOF",
+      "reason": "A pull request that changes a screen carries a picture of the changed screen. The picture is taken from the commit of the pull request (a stale picture from another commit is refused), and a picture with a login, a key or a person's data is not attached."
+    }
+  }
+}

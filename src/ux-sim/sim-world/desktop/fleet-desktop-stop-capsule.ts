@@ -66,7 +66,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       try {
         const proxy = createDevProxyRuntimeRef();
-        const requests: Array<{ path: string; method: string; status: number }> = [];
+        const requests: Array<{ path: string; method: string; status: number; body: string | null }> = [];
         let pendingView: Promise<unknown> | undefined;
         let pendingStop: Promise<unknown> | undefined;
         const makeClient = (token: string, noAuth = false) => ({
@@ -86,7 +86,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
                 proxy,
               );
               assert.ok(response);
-              requests.push({ path, method: init?.method ?? 'GET', status: response.status });
+              requests.push({ path, method: init?.method ?? 'GET', status: response.status, body: typeof init?.body === 'string' ? init.body : null });
               if (!response.ok) throw new Error(`HTTP ${response.status}`);
               return response.json() as Promise<T>;
             })();
@@ -140,10 +140,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           const stopCalls = requests.filter(r => r.path === '/v1/desktop/capsules/stop');
           assert.equal(stopCalls.length, 1);
           assert.equal(stopCalls[0]!.status, 200);
+          // U1: the synthetic click uses the shipped desktop stop endpoint, not a shadow stop.
+          const actualStop = { method: stopCalls[0]!.method, body: stopCalls[0]!.body };
+          const expectedStop = { method: 'POST', body: JSON.stringify({ id: 'fixture-capsule' }) };
+          assert.deepEqual(actualStop, expectedStop, `Synthetic stop used the wrong real entry: expected ${JSON.stringify(expectedStop)}, observed ${JSON.stringify(actualStop)}`);
           const viewCalls = requests.filter(r => r.path === '/v1/fleet/view');
           assert.equal(viewCalls.length, 2);
           assert.equal(tree!.root.findAllByProps({ 'data-fleet-capsule': 'fixture-capsule' }).length, 0);
           assert.deepEqual(tree!.root.findByProps({ 'data-fleet-empty': '' }).children, ['No live capsules']);
+          const stoppedRows = tree!.root.findAllByProps({ 'data-fleet-stopped': 'fixture-capsule' });
+          assert.equal(stoppedRows.length, 1, `Stopped row missing for fixture-capsule: expected 1, observed ${stoppedRows.length}`);
+          const stoppedText = stoppedRows[0].findAllByType('td').map((cell: any) => cell.children.join(''));
+          assert.deepEqual(stoppedText, ['fixture-capsule', 'Stopped'], `Stopped row has wrong values: expected fixture-capsule,Stopped; observed ${stoppedText.join(',')}`);
         } finally {
           const mounted = tree;
           if (mounted) await act(async () => mounted.unmount());
@@ -168,6 +176,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
         const rows = readFileSync(stopLedgerPath(root), 'utf8').trim().split('\n').map(line => JSON.parse(line));
         assert.equal(rows.length, 2);
+        assert.equal(rows[0].who, 'desktop:bearer-match', `Synthetic stop missed the real desktop stop door: expected desktop:bearer-match, observed ${String(rows[0].who)}`);
         assert.deepEqual(rows.map(r => ({ target: r.target, stopped: r.stopped, alreadyEnded: r.alreadyEnded })), [
           { target: 'worker:fixture-capsule', stopped: true, alreadyEnded: false },
           { target: 'worker:finished-capsule', stopped: false, alreadyEnded: true },

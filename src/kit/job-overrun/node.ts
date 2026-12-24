@@ -6,7 +6,8 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
 import { join } from 'node:path';
-import { isZombie, passCounts, planOverruns, strikeVerdicts, type Finding, type HostSnapshot, type KillOutcome, type LedgerRow, type OverrunFinding, type OverrunPolicy, type Verdict } from './index.js';
+import type { Proc } from '../reap/index.js';
+import { isZombie, passCounts, planOverruns, planSearchWatches, strikeVerdicts, type Finding, type HostSnapshot, type KillOutcome, type LedgerRow, type OverrunFinding, type OverrunPolicy, type SearchOverrunFinding, type Verdict } from './index.js';
 import * as live from './live.js';
 
 export interface OverrunIo {
@@ -16,6 +17,8 @@ export interface OverrunIo {
   hosts(): { readonly hosts: readonly live.ReaperHost[]; readonly error?: string };
   snapshot(h: live.ReaperHost): HostSnapshot;
   kill(h: live.ReaperHost, f: OverrunFinding): KillOutcome;
+  killSearch?(h: live.ReaperHost, f: SearchOverrunFinding): KillOutcome;
+  hasOutputReceiver?(h: live.ReaperHost, pid: number, procs: readonly Proc[]): boolean;
   raise(input: { key: string; owner: string; coordinator: string; detail: string; refs: string[] }): string;
   self(): ReadonlySet<number>;
 }
@@ -32,12 +35,14 @@ export function liveOverrunIo(stateRoot: string): OverrunIo {
     hosts: () => (hosts ??= live.liveReaperHosts(policy())),
     snapshot: (h) => live.liveSnapshot(h, stateRoot),
     kill: (h, f) => live.liveKill(h, f, policy()),
+    killSearch: (h, f) => live.liveKillSearch(h, f, policy()),
+    hasOutputReceiver: (h, pid) => live.liveHasOutputReceiver(h, pid),
     raise: (input) => live.liveRaise(stateRoot, policy().actor, input),
     self: () => new Set([process.pid, process.ppid]),
   };
 }
 
-interface KillRow { readonly finding: OverrunFinding; readonly outcome: KillOutcome; readonly verified?: boolean }
+interface KillRow { readonly finding: OverrunFinding | SearchOverrunFinding; readonly outcome: KillOutcome; readonly verified?: boolean }
 /** One pass's state. `id` ⊕ `leaseUntil` = the pass that owns it (r1 m5): a second observe inside the lease answers «busy»;
  *  reap · verify · record act only on a pass that is not recorded yet (and say whose pass they read). */
 interface Pass { readonly id: string; readonly at: string; readonly leaseUntil: string; readonly recordedAt?: string; readonly hostsError?: string;
@@ -80,7 +85,15 @@ export function runOverrunNode(context: NodeContext, io?: OverrunIo): Record<str
       if (open && !open.recordedAt && Date.parse(open.leaseUntil) > nowMs) return { outcome: 'busy', pass: open.id, lease_until: open.leaseUntil };
       const { hosts, error: hostsError } = port.hosts();
       const factor = new Map(hosts.map((h) => [h.host, h.factor] as const));
-      const findings = planOverruns(hosts.map((h) => port.snapshot(h)), (k) => port.capMin(k), (h) => factor.get(h) ?? policy.factorDefault, policy, nowMs, port.self());
+      const hostByName = new Map(hosts.map((h) => [h.host, h] as const));
+      const snaps = hosts.map((h) => port.snapshot(h));
+      const findings: Finding[] = planOverruns(snaps, (k) => port.capMin(k), (h) => factor.get(h) ?? policy.factorDefault, policy, nowMs, port.self());
+      if (policy.searchWatch) {
+        findings.push(...planSearchWatches(snaps, policy.searchWatch, port.self(), (host, pid, procs) => {
+          const h = hostByName.get(host);
+          return h && port.hasOutputReceiver ? port.hasOutputReceiver(h, pid, procs) : false;
+        }));
+      }
       const id = `${nowMs.toString(36)}-${process.pid}`;
       live.writeJsonAtomic(live.passPath(root), { id, at, leaseUntil: new Date(nowMs + policy.passLeaseMin * 60_000).toISOString(),
         ...(hostsError ? { hostsError } : {}), hosts, findings, kills: [] } satisfies Pass);
@@ -98,9 +111,14 @@ export function runOverrunNode(context: NodeContext, io?: OverrunIo): Record<str
       const hostOf = (name: string) => pass.hosts.find((h) => h.host === name);
       const kills: KillRow[] = [];
       for (const f of pass.findings) {
-        if (f.verdict !== 'overrun') continue;
-        const h = hostOf(f.host);
-        kills.push({ finding: f, outcome: h ? port.kill(h, f) : { result: 'kill-failed', term: false, kill: false, left: null, why: 'host left the ledger' } });
+        if (f.verdict === 'overrun') {
+          const h = hostOf(f.host);
+          kills.push({ finding: f, outcome: h ? port.kill(h, f) : { result: 'kill-failed', term: false, kill: false, left: null, why: 'host left the ledger' } });
+        } else if (f.verdict === 'search-overrun') {
+          const h = hostOf(f.host);
+          const killFn = port.killSearch ?? ((host: live.ReaperHost, sf: SearchOverrunFinding) => live.liveKillSearch(host, sf, policy));
+          kills.push({ finding: f, outcome: h ? killFn(h, f) : { result: 'kill-failed', term: false, kill: false, left: null, why: 'host left the ledger' } });
+        }
       }
       live.writeJsonAtomic(live.passPath(root), { ...pass, kills } satisfies Pass);
       return { outcome: 'ok', pass: pass.id, reaped: kills.filter((k) => k.outcome.result === 'reaped').length, refused: kills.filter((k) => k.outcome.result === 'refused').length };
@@ -119,8 +137,14 @@ export function runOverrunNode(context: NodeContext, io?: OverrunIo): Record<str
         const snap = snaps.get(h.host) ?? port.snapshot(h);
         snaps.set(h.host, snap);
         if (!snap.reachable) return unverified(k, `re-measure failed: ${snap.why}`);
-        const set = new Set(k.finding.members);
-        const left = snap.procs.filter((p) => !isZombie(p) && (k.finding.group ? p.pgid === k.finding.pgid : set.has(p.pid))).length;
+        const f = k.finding;
+        if (f.verdict === 'search-overrun') {
+          const left = snap.procs.filter((p) => !isZombie(p) && p.pid === f.pid).length;
+          return left === 0 ? { ...k, verified: true } : { ...k, verified: false, outcome: { ...k.outcome, result: 'kill-failed', left } };
+        }
+        if (f.verdict !== 'overrun') return { ...k, verified: false };
+        const set = new Set(f.members);
+        const left = snap.procs.filter((p) => !isZombie(p) && (f.group ? p.pgid === f.pgid : set.has(p.pid))).length;
         return left === 0 ? { ...k, verified: true } : { ...k, verified: false, outcome: { ...k.outcome, result: 'kill-failed', left } };
       });
       live.writeJsonAtomic(live.passPath(root), { ...pass, kills } satisfies Pass);
@@ -131,7 +155,7 @@ export function runOverrunNode(context: NodeContext, io?: OverrunIo): Record<str
       const pass = readPass();
       const by = policy.actor;
       const rows: LedgerRow[] = [];
-      for (const f of pass.findings) if (f.verdict !== 'running' && f.verdict !== 'overrun') rows.push(row(by, at, f));
+      for (const f of pass.findings) if (f.verdict !== 'running' && f.verdict !== 'overrun' && f.verdict !== 'search-overrun') rows.push(row(by, at, f));
       // only a re-measured kill is «reaped» (and counts as a strike) — a kill verify did not confirm is written as unverified
       for (const k of pass.kills) {
         const verdict = k.outcome.result === 'reaped' && k.verified !== true ? 'unverified' : k.outcome.result;
@@ -139,11 +163,36 @@ export function runOverrunNode(context: NodeContext, io?: OverrunIo): Record<str
       }
       if (pass.hostsError) rows.push({ at, host: '*', verdict: 'unmeasurable', why: pass.hostsError, by });
       live.appendLedger(root, rows);
+      const hint = policy.searchWatch?.indexHint ?? 'Use docs/_index.md or git ls-files instead of scanning all of HQ.';
       // strikes → RUN-DOCTOR verdict rows (route: cell → BRD ⊕ desk hold · body → GUARDIAN · else RUN-DOCTOR)
       const verdicts: Verdict[] = strikeVerdicts(live.readLedger(root), live.readVerdicts(root), policy, nowMs);
       live.appendVerdicts(root, verdicts);
       const holds = live.readExpiring(live.holdsPath(root));
       const raised: string[] = [];
+      for (const k of pass.kills) {
+        if (k.finding.verdict === 'search-overrun' && k.outcome.result === 'reaped' && k.verified === true) {
+          const owner = k.finding.seat ?? policy.owners.body;
+          raised.push(port.raise({
+            key: `job-overrun:search-reaped:${k.finding.host}:${k.finding.pid}`,
+            owner,
+            coordinator: policy.owners.verdict,
+            detail: `Terminated orphaned HQ-wide search pid ${k.finding.pid} on ${k.finding.host} (${k.finding.ageSec}s): ${k.finding.cmd}. ${hint}`,
+            refs: [live.ledgerPath(root)],
+          }));
+        }
+      }
+      for (const f of pass.findings) {
+        if (f.verdict === 'search-active') {
+          const owner = f.seat ?? policy.owners.body;
+          raised.push(port.raise({
+            key: `job-overrun:search-active:${f.host}:${f.pid}`,
+            owner,
+            coordinator: policy.owners.verdict,
+            detail: `HQ-wide search pid ${f.pid} on ${f.host} (${f.ageSec}s) has an active output receiver — kept alive (not killed): ${f.cmd}. ${hint}`,
+            refs: [live.ledgerPath(root)],
+          }));
+        }
+      }
       for (const v of verdicts) {
         if (v.cell) holds[v.cell] = { since: at, until: new Date(nowMs + policy.holdCellMin * 60_000).toISOString(), why: v.signature };
         raised.push(port.raise({ key: v.signature, owner: v.route, coordinator: policy.owners.verdict, detail: v.detail, refs: [live.verdictsPath(root)] }));

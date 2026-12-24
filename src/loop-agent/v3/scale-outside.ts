@@ -56,10 +56,10 @@ export function handOffScale(agentHome: string, start: (() => void) | null, star
 }
 
 /** The pass's side: one dispatch from lease to receipt. A second pass is refused by the lock. */
-export function runScalePass(agentHome: string, dispatch: () => Promise<{ leased: number; line: string }>): Promise<ScalePassReport | TickSkip> {
+export function runScalePass(agentHome: string, dispatch: () => Promise<{ leased: number; line: string | null }>): Promise<ScalePassReport | TickSkip> {
   return runLockedTick<ScalePassReport>(homeOf(agentHome), async () => {
     rmSync(startFile(homeOf(agentHome)), { force: true });
-    try { const { leased, line } = await dispatch(); return { at: new Date().toISOString(), leased, line }; }
+    try { const { leased, line } = await dispatch(); return { at: new Date().toISOString(), leased, line: line ?? (leased === 0 ? 'nothing to start' : 'scale status unknown') }; }
     catch (e) { return { at: new Date().toISOString(), error: String(e) }; }
   });
 }
@@ -67,6 +67,6 @@ export function runScalePass(agentHome: string, dispatch: () => Promise<{ leased
 /** What the dispatch node reports for a hand-off: the act is the leases of the finished pass that this tick tells. */
 export function scaleHandOffResult(agentId: string, h: ScaleHandOff): { summary: ScaleHandOff; acted: boolean; text: string } {
   const now = h.started ? 'started' : h.running ? `still running (pid ${h.running.pid}, ${h.running.ageSec}s)` : h.idle ? 'not needed' : 'coming up';
-  const before = h.last ? ` · pass of ${h.last.at}: ${h.last.error ?? `${h.last.line} · leased ${h.last.leased}`}` : '';
+  const before = h.last ? ` · pass of ${h.last.at}: ${h.last.error !== undefined ? `error: ${h.last.error}` : `${h.last.line ?? (h.last.leased === 0 ? 'nothing to start' : 'scale status unknown')} · leased ${h.last.leased ?? 'unknown'}`}` : '';
   return { summary: h, acted: (h.last?.leased ?? 0) > 0, text: `${agentId} scale pass ${now}${before}` };
 }

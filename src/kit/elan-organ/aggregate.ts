@@ -15,9 +15,10 @@ import type { CodeDeliverable } from '../../worker/code-deliverable.js';
 //
 // 세 얼굴: 관측 = the captain run ledger (`<root>/graph-runs/organ-<id>-captain/<runId>.json`) ⊕ the returned checks / 판단 근거 =
 //          organ.yaml `aggregate:` / 수복과 인계 = conflict → serialize re-run (bounded by max_rounds) → needs-human.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve as resolvePath } from 'node:path';
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { stringify as stringifyYaml } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 
 const REPO = resolvePath(import.meta.dir, '..', '..', '..');
 import type { InProcessHandler } from '../../graph-runner/in-process-registry.js';
@@ -153,7 +154,7 @@ export function compileCaptainGraph(spec: OrganSpec, repo = REPO): { graphId: st
   const a = spec.aggregate;
   if (!a) return { error: `organ ${spec.id} declares no aggregate:` };
   if (!existsSync(captainFramePath(repo))) return { error: `no captain frame at ${captainFramePath(repo)}` };
-  const f = parseYaml(readFileSync(captainFramePath(repo), 'utf8')) as CaptainFrame;
+  const f = readGraphFile(captainFramePath(repo)) as CaptainFrame;
   const rounds = Math.max(1, a.resolve.maxRounds);
   const graphId = `organ-${spec.id}-captain`;
   const nodes = f.nodes.map(n => (n.node_id === f.roles.aggregate ? { ...n, call: a.call, max_visits: rounds + 1 } : n.node_id === f.roles.resolve ? { ...n, max_visits: rounds } : n));

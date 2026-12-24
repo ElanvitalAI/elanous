@@ -5,6 +5,7 @@
 import { isSpotFact } from '../resource-facts/spot-fact.js';
 import type { HostFact } from '../resource-facts/types.js';
 import { spawnSync } from 'node:child_process';
+import { killTree } from '../../platform/process-tree.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
@@ -215,6 +216,14 @@ export function liveWorldInput(i: { stateRoot: string; resRoot: string | null; n
 }
 
 /** The door executor: `eln` = this tree's CLI in this universe (spawnElanous — the universe stamp) · `ssh` = ssh BatchMode to the target. */
+/** What a door step may still leave behind when its time is over: nothing. An `eln` child that is stuck inside a system call never answers TERM
+ *  (12-23: two clean-ups with a limit of 600 s stood for 24 hours), so its whole group is ended outright and the row says so. */
+const doorLimits = (timeoutSec: number) => ({ timeout: timeoutSec * 1000, killSignal: 'SIGKILL' as const, ...(process.platform === 'win32' ? {} : { detached: true }) });
+function doorEnded(r: { readonly status: number | null; readonly pid?: number; readonly stdout?: unknown; readonly stderr?: unknown; readonly error?: Error }, timeoutSec: number): { status: number | null; out: string } {
+  const late = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
+  if (late) { try { killTree(r.pid, 'SIGKILL'); } catch { /* the group is already gone */ } }
+  return { status: r.status, out: `${String(r.stdout ?? '')}${String(r.stderr ?? '')}${late ? `\nno end within ${timeoutSec} s: the step and its children were ended` : r.error ? ` ${r.error.message}` : ''}` };
+}
 export const liveDoorExec: DoorExec = (argv, o) => {
   const [bin, ...rest] = argv;
   const env = { ...process.env, ELANOUS_ACTOR: 'GUARDIAN' };
@@ -226,12 +235,10 @@ export const liveDoorExec: DoorExec = (argv, o) => {
       c.unref();
       return { status: c.pid ? 0 : null, out: c.pid ? `pid ${c.pid}` : 'no pid' };
     }
-    const r = se.spawnElanousSync(rest, { env, encoding: 'utf8', timeout: o.timeoutSec * 1000 });
-    return { status: r.status, out: `${String(r.stdout ?? '')}${String(r.stderr ?? '')}${r.error ? ` ${r.error.message}` : ''}` };
+    return doorEnded(se.spawnElanousSync(rest, { env, encoding: 'utf8', ...doorLimits(o.timeoutSec) }), o.timeoutSec);
   }
   if (bin !== 'ssh') return { status: null, out: `door bin ${bin} 은 eln·ssh 만` };
-  const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ...rest], { encoding: 'utf8', timeout: o.timeoutSec * 1000, env });
-  return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? ` ${r.error.message}` : ''}` };
+  return doorEnded(spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ...rest], { encoding: 'utf8', env, ...doorLimits(o.timeoutSec) }), o.timeoutSec);
 };
 
 /** Shared live suspicion door: policy verification and durable evidence use the same execution. */

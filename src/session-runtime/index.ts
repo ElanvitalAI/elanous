@@ -385,6 +385,7 @@ const SESSION_TOOL_FAMILY_RULES: SessionToolFamilyRule[] = [
       'memory_save',
       'session_manage',
       'schedule_manage',
+      'propose_schedule',
       'fact_check',
       'firecrawl',
       'se_build', // SE 격리 빌드 관측(B2 · #3990) — 빌드 안 뭐 하나·로그 tail·worktree diff

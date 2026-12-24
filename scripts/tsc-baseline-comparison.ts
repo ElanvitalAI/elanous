@@ -42,7 +42,10 @@ function normalizeDiagnostic(error: TypecheckError & { message?: string }, root:
   return {
     file: relative(root, resolve(root, match[1]!)).replaceAll('\\', '/'),
     code: match[2]!,
-    message: (error.message ?? match[3]!).trim(),
+    // Separate worktrees have different absolute roots even for the same diagnostic.
+    message: (error.message ?? match[3]!).trim().replaceAll('\\', '/').replace(
+      new RegExp(`${resolve(root).replaceAll('\\', '/').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=/|["'\x60\\s]|$)`, 'g'), '<root>',
+    ),
   };
 }
 /** Converts parsed tsc errors to comparable identities without source coordinates, preserving every duplicate. */

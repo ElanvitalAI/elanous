@@ -12,7 +12,7 @@ export function podCodexLeaseCredential(raw: string, now: number, requiredUntil:
   const tokens = entry?.tokens;
   if (!entry || entry.source !== 'mirror' || entry.authMode !== 'chatgpt' || !marker || marker === 'malformed'
     || marker.revokedAt !== undefined || marker.expiresAt <= now || marker.expiresAt < requiredUntil
-    || !tokens || typeof tokens.accessToken !== 'string' || !tokens.accessToken
+    || !tokens || typeof tokens.accessToken !== 'string' || !tokens.accessToken.trim()
     || typeof entry.chatGPT?.accountId !== 'string' || !entry.chatGPT.accountId
     || typeof tokens.expiresAt !== 'number' || tokens.expiresAt < requiredUntil
     || tokens.refreshToken !== '' || tokens.refresh_token !== '') throw new Error('codex-mirror-missing');

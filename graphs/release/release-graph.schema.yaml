@@ -4,4 +4,4 @@ requiredGraphFields: [graph_id, version, entry_node, terminal_nodes, nodes, edge
 nodeKinds: [git, gate, judge, agent, hitl, subgraph]
 edgeTriggers: [outcome]
 terminalStates: [done, failed]
-recipePrefixes: [cmd, approval]
+recipePrefixes: [cmd, approval, handler]

@@ -63,7 +63,7 @@ export function effective(db: Database, decl: TriggerDecl) {
       WHERE seq IN (SELECT MAX(seq) FROM trigger_changes WHERE graph_id=? GROUP BY field) ORDER BY seq DESC`).all(decl.graphId) : [];
   const owner = changes.find(c => c.field === 'owner')?.value ?? decl.owner;
   const group = changes.find(c => c.field === 'group')?.value ?? decl.group;
-  return { owner, group: startGroup({ ...decl, group }), declaredOwner: decl.owner,
+  return { owner, group: startGroup({ ...decl, owner, group }), declaredOwner: decl.owner,
     declaredGroup: decl.group ?? null, lastReason: changes[0] ?? null };
 }
 

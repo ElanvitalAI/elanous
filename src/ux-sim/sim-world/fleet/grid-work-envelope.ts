@@ -9,6 +9,8 @@ export const envelope = (over: Partial<WorkEnvelope> = {}): WorkEnvelope => ({
   inputs: [{ at: 'src/list.ts', sha256: 'a'.repeat(64) }], write: ['src/list.ts'], skills: [{ name: 'type-fix', version: '1.2.0', sha256: 'b'.repeat(64) }],
   brain: 'standard', limits: { minutes: 30, gb: 2, tries: 2 }, result: 'commit', never: ['Do not use «as any».'], ask: 'run-doctor', ...over,
 });
+/** The same for a scene that places a body: its made-up repository has no skills, and a body is not started without the skill it was promised. */
+export const plainWork = (over: Partial<WorkEnvelope> = {}): WorkEnvelope => envelope({ skills: [], ...over });
 const scene = (id: string, title: string, body: () => unknown): SimWorldScenario => ({ id, title, async run({ recorder }) {
   try { recorder.event('grid', { seen: body() ?? null }); return { ok: true as const }; }
   catch (error) { return { ok: false as const, reason: 'the envelope is not kept', diff: String(error instanceof Error ? error.message : error).replace(/\s+/gu, ' ').slice(0, 1800) }; }
@@ -24,6 +26,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     assert.deepEqual([...GRID_BODIES].sort(), ['child-harness', 'hand-tab', 'mission', 'subagent']);
     for (const body of GRID_BODIES) {
       const { text } = toBody(e, body);
+      assert.match(text, /^Do not loosen a number, a share or a limit in a test or a scene\./u, `${body} reads first what it may not do`);
       for (const part of [id, e.do, ...e.done.flatMap(d => [`${d.id}: ${d.text}`, d.scene ?? '']), 'src/list.ts', 'type-fix@1.2.0', '30', ...e.never, 'run-doctor']) assert.ok(text.includes(part), `${body} does not read «${part}»`);
       // The body is told how to answer, and the answer is read back line by line.
       const said = `I did it.\nGRID_RECEIPT ${id}\nD1 proven tsc on src/list.ts\nD2 not-measured no room for a full check\nGRID_END`;

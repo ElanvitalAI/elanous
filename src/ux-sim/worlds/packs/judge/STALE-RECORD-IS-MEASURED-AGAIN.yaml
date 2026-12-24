@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: STALE-RECORD-IS-MEASURED-AGAIN
+    module: src/ux-sim/sim-world/judge/STALE-RECORD-IS-MEASURED-AGAIN.ts

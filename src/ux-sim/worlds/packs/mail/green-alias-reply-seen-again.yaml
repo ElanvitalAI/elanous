@@ -1,0 +1,5 @@
+schema: 1
+world: mail
+scenarios:
+  - id: GREEN-ALIAS-REPLY-SEEN-AGAIN
+    module: src/ux-sim/sim-world/mail/green-alias-reply-seen-again.ts

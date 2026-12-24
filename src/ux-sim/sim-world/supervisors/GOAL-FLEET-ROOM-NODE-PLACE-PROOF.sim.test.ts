@@ -16,7 +16,7 @@ import { missionFact } from './GOAL-FLEET-COMMON-RESOURCE-CHECK-V2-PROOF.js';
 
 const now = new Date('2026-12-22T08:46:00.000Z'), HOST = 'worker-a';
 const ago = (min: number) => new Date(+now - min * 60_000).toISOString();   // not-policy: unit conversion
-const FOLDER = loadReadinessContract().placement!.actions['fleet-goal']!.body_disk_gib!.subagent!, FLOOR = loadReadinessPolicy().minFreeGb;
+const FOLDER = loadReadinessContract().placement!.actions['fleet-goal']!.body_disk_gib!.subagent!, FLOOR = loadReadinessPolicy().room.classes.local.stop_gb;
 
 /** Reading goals (one subagent each) beside one 32-core host that already runs `running` subagents, placed `age` minutes ago. */
 function place(o: { goals: number; running?: number; age?: number; diskGib?: number; ticks?: number; rootOnly?: boolean; adopted?: boolean; loadAge?: number; repairs?: number }) {

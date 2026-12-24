@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-SAME-ID-OTHER-WORK-REFUSED": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "A different goal cannot join work holding the same id."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/MAIN-RECEIPT-REQUIRED-SCENES": {
+      "expect": "green",
+      "reason": "C1/C2/E1/U1: required scene discovery, shared collect limit, and bounded history fallback through real product paths.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: REPAIR-ROW-SAYS-THE-CAUSE
+    module: src/ux-sim/sim-world/browser/repair-row-says-the-cause.ts

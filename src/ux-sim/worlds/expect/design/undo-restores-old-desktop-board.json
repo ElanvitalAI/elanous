@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/UNDO-RESTORES-OLD-DESKTOP-BOARD": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Legacy desktop boards survive switch and undo, while new desktop writes still require data-el."
+    }
+  }
+}

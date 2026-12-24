@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LEDGER-CAP-OPENS-THE-LANE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The live lane honors per-purpose ledger admission for hosts without the role."
+    }
+  }
+}

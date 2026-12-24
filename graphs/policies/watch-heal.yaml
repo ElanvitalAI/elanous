@@ -29,7 +29,8 @@ recipes:
   Unmeasured train checks: { owner: GATE-DESK, actions: ['wake:gate-desk-agent', owner-repair] }
   Host environment suspected: { owner: GUARDIAN, actions: ['wake:host-readiness', owner-repair] }
   Gate capacity low: { owner: GUARDIAN, actions: ['wake:guardian-spot-workers', owner-repair] }
-  PR inventory below target: { owner: TC, actions: ['wake:fleet-refill', owner-repair] }
+  # Repair stale inventory first, then wake the landing train if the signal remains.
+  PR inventory below target: { owner: TC, actions: ['wake:landing-repair', 'wake:land-graph', owner-repair] }
   Open PR growth: { owner: TC, actions: ['wake:landing-repair', owner-repair] }
   Stale cells awaiting dispatch: { owner: FLEET-LEAD, actions: ['wake:fleet-refill', owner-repair] }
   Fleet placement below target: { owner: HEAL, actions: ['wake:fleet-refill', recovery] }

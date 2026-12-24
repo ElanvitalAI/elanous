@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-MAIN-REPAIR-WITHOUT-EVIDENCE-SPEAKS-E1": {
+      "expect": "green",
+      "greenSince": "GREEN-MAIN-REPAIR-WITHOUT-EVIDENCE-SPEAKS-E1",
+      "reason": "Missing evidence is noted once, never launched, and a failed alert is retried on the next tick."
+    }
+  }
+}

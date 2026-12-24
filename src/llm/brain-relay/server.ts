@@ -44,6 +44,10 @@ export interface RelayAuditRow {
   waitedMs?: number;
   inputTokens?: number | null;
   outputTokens?: number | null;
+  /** absent = the provider did not say */
+  cacheReadInputTokens?: number;
+  /** the conversation had lent its seat during its tool · waitedMs = how long it then waited for one */
+  lent?: true;
   toolCalls?: number;
   parkedEnded?: number;
   /** HQ-side only (never sent to the capsule): the upstream failure, secrets redacted, first 200 chars */
@@ -147,10 +151,12 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
   const clearIdle = (key: string) => { const t = idleTimers.get(key); if (t) clearTimeout(t); idleTimers.delete(key); };
   /** relay session → the backend a turn of it is parked on (a move to another backend ends what is parked on the old one) */
   const lastBackend = new Map<string, string>();
-  /** relay session → the slot its parked turn still holds (a parked session counts against max_sessions until it is continued or
+  /** relay session → the slot its parked turn still holds, or `lent`: its tool runs long and nothing of it runs on HQ, so the slot serves others (a parked session counts against max_sessions until it is continued or
    *  ended — the cap is on live HQ sessions, not only on turns streaming right now) */
-  const parkedLeases = new Map<string, { release: () => void; backend: string; movedWhy: string | null }>();
-  const releaseParked = (key: string) => { const p = parkedLeases.get(key); if (p) { parkedLeases.delete(key); p.release(); } };
+  const parkedLeases = new Map<string, { release?: (o?: { toOwn?: boolean }) => void; /** its seat goes to the body's other conversation now */ handOver?: () => void; capsuleKey: string; backend: string; movedWhy: string | null; lent?: boolean; returning?: boolean; lendTimer?: ReturnType<typeof setTimeout> }>();
+  /** A conversation whose tool runs gives the body's seat to the other one that waits for it, at once: it may be the body's only seat. */
+  const handOverParked = (capsuleKey: string) => { for (const p of parkedLeases.values()) if (p.capsuleKey === capsuleKey && !p.lent && p.handOver && deps.admission.mayHandOver(p.backend, capsuleKey)) return p.handOver(); };
+  const releaseParked = (key: string) => { const p = parkedLeases.get(key); if (p) { parkedLeases.delete(key); if (p.lendTimer) clearTimeout(p.lendTimer); p.release?.(); } };
   const armIdle = (key: string, peer: string, capsule: string) => {
     clearIdle(key);
     const t = setTimeout(() => {
@@ -315,15 +321,37 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     // the conversation comes back to its parked turn: it continues on the slot it holds, where it is parked (no new admission)
     const parked = parkedLeases.get(sessionKey);
     let startId: string | null = asked;
-    if (parked) {
+    const lentOut = parked?.lent === true;
+    let backWaitedMs = 0;
+    const closedToIt = () => !!parked && (pinned ? parked.backend !== asked : !!spot && !spot.backends.includes(parked.backend));
+    const canGoOn = () => { const a = takeAccount(parked!.backend); return !!a && !('wait' in a); };
+    if (parked && lentOut && !closedToIt() && !deps.admission.check(parked.backend) && canGoOn()) {
+      // It lent its seat while its tool ran: it waits for one ahead of every new body. An account that is full is told at once, below, without a seat.
+      if (parked.returning) slot = { ok: false, refusal: 'capsule-busy', detail: 'this conversation is already coming back' };
+      else {
+        parked.returning = true;
+        clearIdle(sessionKey);
+        const coming = deps.admission.admit(parked.backend, capsuleKey, upstream.signal, { returning: true });
+        handOverParked(capsuleKey);
+        const back = await coming;
+        parked.returning = false;
+        if (parkedLeases.get(sessionKey) !== parked) {
+          if (back.ok) back.release();
+          slot = { ok: false, refusal: 'aborted', detail: 'the conversation was closed while it waited for a seat' };
+        } else if (back.ok) { parked.lent = false; parked.release = back.release; backWaitedMs = back.waitedMs; }
+        else if (back.refusal === 'saturated' || back.refusal === 'capsule-busy' || back.refusal === 'aborted') { slot = back; armIdle(sessionKey, peer, capsule); }
+      }
+    }
+    if (parked && !slot) {
+      if (parked.lendTimer) clearTimeout(parked.lendTimer);
       parkedLeases.delete(sessionKey);
       // re-checked on resume: the backend went off / cooled / its payer reached the cap (or lost its route or account) while the turn was parked
       // → the parked session ends and its slot goes back; this turn is admitted afresh below (spill · fallback as for any turn)
       const now_ = deps.admission.check(parked.backend);
-      const wrongBackend = pinned ? parked.backend !== asked : !!spot && !spot.backends.includes(parked.backend);
+      const wrongBackend = closedToIt();
       const taken = !wrongBackend && !now_ ? takeAccount(parked.backend) : null;
       if (wrongBackend || now_ || !taken || 'wait' in taken) {
-        parked.release();
+        parked.release?.();
         clearIdle(sessionKey);
         lastBackend.delete(sessionKey);
         const waitWhy = taken && 'wait' in taken ? taken.wait : null;
@@ -340,7 +368,7 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
           }
         }
       } else {
-        slot = { ok: true, release: parked.release, waitedMs: 0, queuedAt: null };
+        slot = { ok: true, release: parked.release!, waitedMs: backWaitedMs, queuedAt: null };
         backendNow = parked.backend;
         movedWhy = parked.movedWhy;
         routeNow = taken.route;
@@ -359,8 +387,10 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     }
     // The asked brain first. When it has no room (or no open account) the brain door is told so and names the next one; no answer = queue on the asked one.
     for (let id: string | null = startId; !slot && id;) {
-      const r = await deps.admission.admit(id, capsuleKey, upstream.signal, { queue: false });
-      if (!r.ok && (r.refusal === 'capsule-busy' || r.refusal === 'aborted')) { slot = r; break; }
+      const asking = deps.admission.admit(id, capsuleKey, upstream.signal, { queue: false, behindOwn: true });
+      handOverParked(capsuleKey);
+      const r = await asking;
+      if (!r.ok && (r.refusal === 'capsule-busy' || r.refusal === 'aborted' || r.gaveWay)) { slot = r; break; }
       let why: string | null = r.ok ? null : r.refusal;
       if (r.ok) {
         const taken = takeAccount(id);
@@ -402,10 +432,10 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     }
     if (!slot.ok) {
       request.signal.removeEventListener('abort', onGone);
-      deps.record({ ...base, backend: asked, asked, ref: null, outcome: 'refused', code: slot.refusal, ms: now() - started });
+      deps.record({ ...base, backend: asked, asked, ref: null, outcome: 'refused', code: slot.refusal, ms: now() - started, ...(lentOut ? { lent: true as const } : {}) });
       const status = refusalStatus[slot.refusal];
       return json({ error: { code: slot.refusal, status, retryable: pinned && (status === 429 || status === 503), detail: `${slot.detail}${refused.length ? ` · tried ${refused.map(x => `${x.id}:${x.why}`).join(' ')}` : ''}`,
-        ...(waits && (slot.refusal === 'saturated' || refused.some(x => x.why === 'saturated')) ? { retryAfterSec: policy.fullRetrySec, retryForSec: Math.max(policy.queueWaitSec, pinned ? 0 : policy.bodyFullWaitSec) } : {}) } }, status);
+        ...(waits && (slot.refusal === 'saturated' || slot.refusal === 'capsule-busy' || refused.some(x => x.why === 'saturated')) ? { retryAfterSec: policy.fullRetrySec, retryForSec: Math.max(policy.queueWaitSec, pinned ? 0 : policy.bodyFullWaitSec) } : {}) } }, status);
     }
     const lease = slot;
     // the capsule came back: its parked turn continues (a refused ask above left the idle timer running — no orphan)
@@ -450,7 +480,8 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     // abort keeps holding its slot, so the declared cap is never exceeded by a turn still running on HQ.
     let released = false;
     let keepForPark = false;
-    const release = () => { if (!released) { released = true; lease.release(); } };
+    let processFree = false;
+    const release = (o?: { toOwn?: boolean }) => { if (!released) { released = true; lease.release(o); } };
     const end = (outcome: RelayOutcome, code?: string) => {
       if (finished) return;
       finished = true;
@@ -458,14 +489,34 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
       // a failed / timed-out / abandoned turn leaves nothing parked for this session on HQ (its idle timer was cleared on admission)
       if (outcome !== 'ok') { lastBackend.delete(sessionKey); deps.endSession(sessionKey, `The relayed turn ended: ${code ?? outcome}.`); }
       request.signal.removeEventListener('abort', onGone);
-      deps.record({ ...base, backend, ...moved, ...(account ? { account } : {}), ref, outcome, ...(code ? { code } : {}), ms: now() - started, waitedMs: lease.waitedMs,
-        inputTokens: usage.inputTokens ?? null, outputTokens: usage.outputTokens ?? null, toolCalls, ...(upstreamError ? { error: upstreamError } : {}) });
+      deps.record({ ...base, backend, ...moved, ...(account ? { account } : {}), ref, outcome, ...(code ? { code } : {}), ms: now() - started, waitedMs: lease.waitedMs, ...(lentOut ? { lent: true as const } : {}),
+        inputTokens: usage.inputTokens ?? null, outputTokens: usage.outputTokens ?? null,
+        ...(usage.cacheReadInputTokens == null ? {} : { cacheReadInputTokens: usage.cacheReadInputTokens }), toolCalls, ...(upstreamError ? { error: upstreamError } : {}) });
       // a turn that ended on tool calls is parked on HQ — it is ended if the capsule does not come back in time
       if (outcome === 'ok' && toolCalls > 0) {
         lastBackend.set(sessionKey, backend);
         keepForPark = true;
-        parkedLeases.set(sessionKey, { release, backend, movedWhy: backend !== asked ? movedWhy : null });
+        const parked = { release: release as ((o?: { toOwn?: boolean }) => void) | undefined, handOver: undefined as (() => void) | undefined, capsuleKey, backend, movedWhy: backend !== asked ? movedWhy : null, lent: false, lendTimer: undefined as ReturnType<typeof setTimeout> | undefined };
+        parkedLeases.set(sessionKey, parked);
         armIdle(sessionKey, peer, capsule);
+        if (processFree && deps.policy().toolSeatLentMax > 0) {
+          const lendLater = () => {
+            parked.lendTimer = setTimeout(() => lend(), deps.policy().toolSeatKeepSec * 1000);
+            (parked.lendTimer as { unref?: () => void }).unref?.();
+          };
+          const mayLend = () => [...parkedLeases.values()].filter(p => p.lent).length < deps.policy().toolSeatLentMax;
+          const lend = (toOwn = false) => {
+            if (parkedLeases.get(sessionKey) !== parked) return;
+            if (!mayLend()) return lendLater();   // when one comes back
+            parked.lent = true;
+            const giveBack = parked.release;
+            parked.release = undefined;
+            giveBack?.({ toOwn });
+          };
+          parked.handOver = () => { if (!mayLend()) return; if (parked.lendTimer) clearTimeout(parked.lendTimer); lend(true); };
+          lendLater();
+          handOverParked(capsuleKey);
+        }
       }
     };
     const stream = new ReadableStream<Uint8Array>({
@@ -475,6 +526,7 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
         send({ admitted: { backend, ref, waitedMs: lease.waitedMs, ...moved } });
         try {
           const provider = deps.provider(ref, route.provider, picked?.account);
+          processFree = provider.processFreeBetweenTurns === true;
           if (!provider.streamChat) throw Object.assign(new Error(`${provider.name} cannot stream tool calls`), { status: 501 });
           let reply = '';
           for await (const event of provider.streamChat(messages as LLMMessage[], { ...opts, onUsage: (u) => Object.assign(usage, u), onResolvedAccount: (name) => { account = accountMark(name); } }) as AsyncIterable<LLMStreamEvent>) {

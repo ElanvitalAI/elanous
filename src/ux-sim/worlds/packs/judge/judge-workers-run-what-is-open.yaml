@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-WORKERS-RUN-WHAT-IS-OPEN
+    module: src/ux-sim/sim-world/judge/judge-workers-run-what-is-open.ts

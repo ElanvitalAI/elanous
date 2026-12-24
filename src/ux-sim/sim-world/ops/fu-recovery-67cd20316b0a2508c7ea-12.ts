@@ -32,6 +32,8 @@ export async function saturatedMeter(root: string) {
         },
       } }, repo, root);
     deps.vars.seatState = root;
+    // Unknown ordinary jobs now enter the short lane; saturate that lane rather than the old HQ pool.
+    if (deps.tickShort) deps.tickShort = { ...deps.tickShort, max: 1, busyMax: 1 };
     async function fire(graphId: string) {
       registerTrigger(db, { ...decl, graphId }, { now, packageRoot: repo });
       requestFire(db, graphId, now);
@@ -42,7 +44,7 @@ export async function saturatedMeter(root: string) {
     const meter = await fire('stage-meter');
     return {
       starts, occupied: holder.some(e => e.event === 'launched'),
-      capped: control.some(e => e.event === 'deferred' && e.detail?.includes('hq_max=1')),
+      capped: control.some(e => e.event === 'deferred' && e.detail?.includes('short_share: 1/1')),
       launched: meter.some(e => e.event === 'launched'),
       refreshed: statSync(stamp).mtimeMs !== previousMtime,
       stamp: JSON.parse(readFileSync(stamp, 'utf8')),
@@ -58,7 +60,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('meter-admission', result);
     if (result.starts.join(',') !== 'ordinary-holder,stage-meter' || !result.occupied || !result.capped || !result.launched || !result.refreshed ||
         result.stamp.at !== '2026-12-21T07:30:00.000Z' || result.stamp.metrics !== 1)
-      return simWorldFailure(JSON.stringify(result), 'Expected a fresh measurement while ordinary launches remain capped');
+      return simWorldFailure(`Meter expected starts=ordinary-holder,stage-meter, occupied=capped=launched=refreshed=true, at=2026-12-21T07:30:00.000Z, metrics=1; observed ${JSON.stringify(result)}.`);
     return { ok: true };
   },
 }];

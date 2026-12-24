@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-APPROVAL-GATE": {
+      "expect": "green",
+      "reason": "Approval waits for a person and keeps its question and exits.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

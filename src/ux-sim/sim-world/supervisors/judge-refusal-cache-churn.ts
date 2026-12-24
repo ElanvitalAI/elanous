@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runTick, type ButlerPorts } from '../../../judge-butler/body.js';
 import type { CellIn, PrFacts } from '../../../judge-butler/done-when.js';
@@ -121,6 +122,7 @@ const scenario = (cacheOff: boolean): SimWorldScenario => ({
         },
       })),
       prSimSummaries: () => [],
+      simSourceAt: (_head, path) => readFileSync(join(REPO, path), 'utf8'),
       expireHolds: () => [],
       post: () => null,
       answerHand: () => null,
@@ -201,6 +203,16 @@ const scenario = (cacheOff: boolean): SimWorldScenario => ({
         reason: 'Changed review or contract did not re-judge',
         diff: JSON.stringify({ signed: t4.signed, cache: t4.refusalCache }),
       };
+    }
+
+    if (!cacheOff) {
+      // Change only evidence on the still-refused cell; its cached refusal must be invalidated.
+      nowMs += 5 * 60_000;
+      cells.set('C-SELFRUN', { ...cells.get('C-SELFRUN')!, evidence: '#49102 merged; new evidence' });
+      const t5 = await tick('build-bbbb0002');
+      if (t5.refusalCache?.changed !== 1) {
+        return { ok: false, reason: 'Changed evidence did not invalidate the refusal', diff: JSON.stringify(t5.refusalCache) };
+      }
     }
 
     return { ok: true };

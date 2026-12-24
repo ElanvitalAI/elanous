@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RED-SCENES-ELAN-AND-UNION
+    module: src/ux-sim/sim-world/supervisors/red-scenes-elan-and-union.ts

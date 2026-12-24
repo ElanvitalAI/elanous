@@ -5,7 +5,8 @@
 // - SHORT-RUNS-OWN-LANE (#52493) / load brake (#52174) / AUDIT-ACTS-ONE-PROCESS (#52469): prevent organ starvation & write audit rows
 // This scene drives catchTick + watchHeal + meterOnce against the reported 2026-12-21T23:48:33.524Z evidence across all three organs.
 import { readFileSync, utimesSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { openTriggerRegistry, readTriggerDecl, registerTrigger } from '../../../loops/trigger-registry.js';
 import { catchTick } from '../../../kit/director-catch/live.js';
 import { observe } from '../../../kit/bottleneck-doctor/live.js';
 import { readJson, writeJsonAtomic } from '../../../kit/homeostasis/ledger.js';
@@ -33,6 +34,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'Steward-mail and organ tick staleness detection and recovery',
     async run(ctx) {
       const root = ctx.universeRoot;
+      // The watcher deliberately ignores declarations that were never registered on this root.
+      const repo = resolve(import.meta.dir, '../../../..');
+      const db = openTriggerRegistry(root);
+      try {
+        for (const id of ['stage-meter', 'op-landing-auditor'])
+          registerTrigger(db, readTriggerDecl(`graphs/triggers/${id}.yaml`, repo), { now: new Date(LAST_TICK_MS), packageRoot: repo });
+      } finally { db.close(); }
 
       const touch = (rel: string, data: object, atMs: number) => {
         const at = new Date(atMs);
@@ -125,7 +133,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           jobKindZeroSuccess: async () => [],
           gitLog: () => ({ status: 1, stdout: '' }),
           output: { pulls: () => { throw new Error('unavailable'); }, git: () => null },
-          env: {},
+          env: { NODE_ENV: 'test' },
         }),
       });
       const meterTick = readJson<{ at?: string }>(join(root, STAGE_METER_REF));

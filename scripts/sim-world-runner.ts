@@ -70,7 +70,11 @@ setTestStateRoot(root);
 try {
   if (kernelRequest) {
     const { runSimWorldPackInProcess } = await import('../src/ux-sim/sim-world/kernel.js');
-    console.log(JSON.stringify(await runSimWorldPackInProcess(JSON.parse(kernelRequest))));
+    const result = await runSimWorldPackInProcess(JSON.parse(kernelRequest));
+    // A completed pack can leave a worker thread alive in Bun even after its event loop is unreferenced.
+    // Flush the receipt before exiting; all scene cleanup has completed inside the kernel.
+    await new Promise<void>((resolve, reject) => process.stdout.write(`${JSON.stringify(result)}\n`, error => error ? reject(error) : resolve()));
+    process.exit(0);
   } else if (process.env.ELANOUS_SIM_WORLD_NETWORK_PROBE === '1') {
     try {
       await fetch('https://example.com');

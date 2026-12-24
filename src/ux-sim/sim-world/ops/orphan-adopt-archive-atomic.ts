@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadFleetConductorPolicy, nodeRead, nodeRoute, nodeWrite, nodeVerify, nodePlace, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { loadFleetConductorPolicy, nodeRead, runConductorNode, nodeRoute, nodeWrite, nodeVerify, nodePlace, readLedger, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { loadOrphanPolicy } from '../../../kit/orphan-pr/index.js';
 import { runOrphanAdopt } from '../../../kit/orphan-pr/live.js';
 import { loadOwnerBodyPolicy } from '../../../kit/owner-body/index.js';
@@ -23,6 +23,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let head = 'a'.repeat(40);
       let isCrossRepository: boolean | undefined;
       const launched: string[] = [];
+      let asked = 0;
       const ports: ConductorPorts = {
         boards: () => ['0.4.21'], throughput: () => ({ lands: 0, target: 30 }),
         boardList: () => [{ id, title: 'Repair #101', status: 'yellow', priority: 'P1', doneCriterion: 'Repair passes', contract: simCellContract(id) }],
@@ -30,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         accountPin: () => ({ account: null, why: 'sim' }),
         launch: (_host, _batch, goals) => { launched.push(...goals.map(g => g.id)); return { ok: true, detail: 'launched' }; },
         readBatch: () => null, pregateStart: () => ({ ok: false, detail: 'unused' }), pregatePoll: () => null,
-        prView: () => ({ state: 'OPEN', isDraft: false, isCrossRepository, head, branch: 'OP/repair', labels: [], title: '[OP] repair' }),
+        prView: () => { asked++; return { state: 'OPEN', isDraft: false, isCrossRepository, head, branch: 'OP/repair', labels: [], title: '[OP] repair' }; },
         hqLaneText: () => '101|green head=aaaaaaaaaaaa receipt=101-green', prReady: () => false, mail: () => false,
       };
       const d = { dir, now, ports, policy, runId: 'sim' };
@@ -63,9 +64,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let failed = false;
       try { await nodeRead(d); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EISDIR') throw e; failed = true; }
       rmdirSync(temp);
+      // Not on the open list (landed or closed), a draft there, at another head, or a list that could not be read: no question, no grant.
+      // The node is run as the graph runs it: on 12-24 the list was there for the scene and never for the running node.
+      const row = { number: 101, state: 'OPEN', isDraft: false, headRefOid: head, headRefName: 'OP/repair', title: '[OP] repair', labels: [] };
+      const round = (openPrs: NonNullable<ConductorPorts['openPrs']>) => runConductorNode('read', { ...d, ports: { ...ports, openPrs } } as ConductorDeps);
+      const lists: NonNullable<ConductorPorts['openPrs']>[] = [() => [], () => [{ ...row, isDraft: true }], () => [{ ...row, headRefOid: 'b'.repeat(40) }], () => { throw new Error('no list'); }];
+      const before2 = asked;
+      for (const openPrs of lists) await round(openPrs);
+      if (asked !== before2 || readLedger(d).orphanArchives) return { ok: false, diff: `The open list did not answer: ${asked - before2} questions` };
       const disk = readLedger(d);
       const intact = failed && disk.goals[id]?.why === 'old repair' && !disk.orphanArchives;
-      await nodeRead(d);
+      // Listed at this head: GitHub is asked once more, and only its answer gives the grant.
+      await round(() => [row]);
+      if (asked !== before2 + 1) return { ok: false, diff: `${asked - before2} questions for one pull request` };
       const committed = readLedger(d);
       // Re-enter from disk before routing, then again after re-supply. Never remove the replacement.
       const retry = await nodeRead(d);

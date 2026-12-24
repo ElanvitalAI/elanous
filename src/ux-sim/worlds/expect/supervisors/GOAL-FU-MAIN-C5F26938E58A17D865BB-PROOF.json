@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-C5F26938E58A17D865BB-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-C5F26938E58A17D865BB",
+      "reason": "Run the named regression and exercise recovery replacement and open-PR harvest using isolated conductor state."
+    }
+  }
+}

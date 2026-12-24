@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-6984C4B0DF83-PROOF": {
+      "expect": "green",
+      "reason": "Real fleet, desk and receipt collection paths retain their checks.",
+      "greenSince": "MAIN-TYPES-6984C4B0DF83"
+    }
+  }
+}

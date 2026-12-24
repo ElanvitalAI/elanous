@@ -1,5 +1,6 @@
 schema: 1
 world: supervisors
 scenarios:
+  # Stored tick and live driver use synthetic host and worker observations.
   - id: GOAL-M5-CAPTAIN-REELECT-ON-HOST-LOSS-PROOF
     module: src/ux-sim/sim-world/supervisors/m5-captain-reelect-on-host-loss.ts

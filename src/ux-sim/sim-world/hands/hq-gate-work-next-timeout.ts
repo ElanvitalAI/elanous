@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { createWorkerRunner } from '../../../kit/hq-query-gate/worker-client.js';
 import { FALLBACK_HQ_GATE_POLICY } from '../../../kit/hq-query-gate/index.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+import { measureLiveGate } from './hq-gate-work-next-live.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'HQ-GATE-WORK-NEXT-TIMEOUT', title: 'A timed-out walk cannot consume the next caller budget',
@@ -27,6 +28,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await new Promise(resolve => setTimeout(resolve, 850));
       const recovered = await runner.run({ ...query, seat: 'HAND-NORMAL' }, 500);
       if (recovered.kind !== 'answered' || recovered.stdout !== 'ok') return simWorldFailure(`lane failed to recover: ${JSON.stringify(recovered)}`);
+      const liveFailure = await measureLiveGate(ctx.universeRoot);
+      if (liveFailure) return simWorldFailure(liveFailure);
       return { ok: true };
     } finally { runner.close(); }
   },

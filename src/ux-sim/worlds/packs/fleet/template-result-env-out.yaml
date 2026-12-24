@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: TEMPLATE-RESULT-ENV-OUT
+    module: src/ux-sim/sim-world/fleet/template-result-env-out.ts

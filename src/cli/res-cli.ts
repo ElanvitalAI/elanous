@@ -677,8 +677,9 @@ export function registerResCommands(program: Command): void {
       const { onboardHost, elsHostsHumanLine } = await import('../res-graphs/onboard-door.js');
       const r = await leaseRoot(opts);
       const { onboardManagedSpot } = await import('../res-graphs/spot-workers.js');
+      const { liveStore } = await import('../res-graphs/machine-prepare.js');
       const input = { requester: opts.requester, reason: opts.reason };
-      const result = (host ? await onboardManagedSpot(r, host, input) : undefined) ?? onboardHost(r, host, input);
+      const result = (host ? await onboardManagedSpot(r, host, input) : undefined) ?? await onboardHost(r, host, input, { store: h => liveStore(h, 60_000) });   // not-policy: one small file
       if (opts.json) { await writeStdoutJson(JSON.stringify(result, null, 2) + '\n'); }
       else if (result.outcome === 'registered') {
         console.log(`onboard ${result.host} registered · ${result.detection.os}/${result.detection.cpus}c/${result.detection.ramGiB}G · ready.json ⊕ BOARD.md ⊕ pregate pool ⊕ onboard-ledger`);

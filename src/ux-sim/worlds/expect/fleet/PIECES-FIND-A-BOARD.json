@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PIECES-FIND-A-BOARD": {
+      "expect": "green",
+      "greenSince": "2026-12-24 PIECES-FIND-A-BOARD",
+      "reason": "Pieces of a goal that stands on no board go to the current board; the pieces of a cell stay on its board; the open check of a repair makes no row and no letter; every piece owns its rows, so the third copy is not refused; a refusal keeps the words of the door."
+    }
+  }
+}

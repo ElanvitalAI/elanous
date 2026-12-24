@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { recordBrainObservation } from '../../../resource-ledger/resource-ledger.js';
 import { BrainDoor, type DoorFacts, type DoorIo } from '../../../kit/brain-door/index.js';
+import { tailBrainFacts } from '../../../kit/brain-door/ledger.js';
 import { accountPinFor, loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, nodePlace, readLedger, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { missionBrainFor, type MissionBodies } from '../../../kit/fleet-conductor/mission-brain.js';
 import { gatewayMission } from '../../../kit/fleet-conductor/spot-repair.js';
+import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import type { MissionLaunch } from '../../../kit/fleet-conductor/mission-door.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -29,15 +30,16 @@ export function makeDoor(root: string, nowMs: number, endMs: number): BrainDoor 
       'claude:all models': { state: 'even', endMs, ratio: 0.9 },
     },
   };
-  const io: DoorIo = { ledgerPath: ledger, now: () => nowMs, buildFacts: () => ({ ...facts, routerUses: {}, routerRoutes: {} }), gradeSteps: () => [], append: f => { recordBrainObservation(f, ledger); } };
+  const io: DoorIo = { ledgerPath: ledger, now: () => nowMs, buildFacts: () => ({ ...facts, routerUses: {}, routerRoutes: {} }), gradeSteps: () => [], append: f => { mkdirSync(root, { recursive: true }); appendFileSync(ledger, `${JSON.stringify(f)}\n`); } };
   const door = new BrainDoor(io);
-  for (const p of ['agy', 'claude']) door.signin('hq', p, true, 'sim');
+  for (const p of ['agy', 'claude']) assert.equal(door.signin('hq', p, true, 'sim'), null);
+  assert.equal(tailBrainFacts(ledger, null).book.size, 2, `brain facts ${ledger}: ${readFileSync(ledger, 'utf8')}`);
   return door;
 }
 
 type MissionResult = ReturnType<NonNullable<ConductorPorts['readMission']>>;
 
-function runConductorWorld(
+async function runConductorWorld(
   root: string,
   hosts: readonly string[],
   probe: MissionBodies['probe'],
@@ -48,7 +50,7 @@ function runConductorWorld(
   ship = false,
   gateway = false,
   notice = false,
-): { firstBrain: string; secondBrain: string; triedBrains: string[] | undefined; triedHosts: string[]; statusAfterSecondPlace: string; brainWait: unknown } {
+): Promise<{ firstBrain: string; secondBrain: string; triedBrains: string[] | undefined; triedHosts: string[]; statusAfterSecondPlace: string; brainWait: unknown }> {
   const policy = loadFleetConductorPolicy();
   const now = new Date('2026-12-22T01:30:00Z');
   const endMs = Date.parse('2026-12-26T21:58:00Z');
@@ -95,7 +97,7 @@ function runConductorWorld(
   const d: ConductorDeps = { now, dir, policy: { ...policy, yield: { ...policy.yield, explorationShare: 0, forcedCapsule: false, missionRelay: true } }, ports, runId: 'sim-run' };
 
   const place1 = nodePlace(d);
-  assert.equal(place1.outcome, 'placed', JSON.stringify(place1));
+  assert.equal(place1.outcome, 'placed', `${goalId}: ${JSON.stringify(place1)}`);
   const firstBrain = capsule ? launchedCapsules[0]! : launchedMissions[0]!;
 
   // Unreachable read must not be treated as fine/done.
@@ -119,7 +121,13 @@ function runConductorWorld(
     : null;
   const harvest = nodeHarvest(d, notice ? hosts[0] : undefined);
   if (receiptBrain && !notice) assert.deepEqual(new Set(harvest.failures as string[]), new Set([goalId, `${goalId}-peer`]));
-  assert.equal(readLedger(d).goals[goalId]!.status, 'autopsy'); // durable before processing
+  if (ship && !notice) {
+    assert.equal(readLedger(d).goals[goalId]!.status, 'ship');
+    await nodeShipRound(d);
+    assert.equal(readLedger(d).goals[goalId]!.status, 'verified');
+  }
+  // The ship round processes its own autopsy; other failures remain durable until the next tick.
+  if (!ship || notice) assert.equal(readLedger(d).goals[goalId]!.status, 'autopsy');
   nodeAutopsy(d);
   const once = readLedger(d);
   nodeAutopsy({ ...d }); // a fresh conductor tick after the durable result
@@ -159,7 +167,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const baseRoot = mkdtempSync(join(ctx.universeRoot, 'failed-goal-next-brain-'));
 
     // 1. Brain A ends without a commit -> next batch launches on Brain B.
-    const s1 = runConductorWorld(
+    const s1 = await runConductorWorld(
       join(baseRoot, 's1'), [hostA], () => null,
       'G-NO-COMMIT', { status: 'done', id: 'sim-mission', summary: 'HQ relay mission: nothing to ship' },
     );
@@ -169,7 +177,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(s1.statusAfterSecondPlace, 'placed');
 
     // 2. Brain B is unavailable -> goal does not wait; next batch launches on Brain A.
-    const s2 = runConductorWorld(
+    const s2 = await runConductorWorld(
       join(baseRoot, 's2'), [hostA], (_h, agent) => agent === 'claude' ? 'binary not installed' : null,
       'G-NO-OTHER', { status: 'done', id: 'sim-mission', summary: 'HQ relay mission: nothing to ship' },
     );
@@ -180,7 +188,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(s2.brainWait, undefined);
 
     // 3. Server/host fault (ENOSPC) -> triedBrains is not recorded; next batch on another host still uses Brain A.
-    const s3 = runConductorWorld(
+    const s3 = await runConductorWorld(
       join(baseRoot, 's3'), [hostA, hostB], () => null,
       'G-SERVER-FAULT', { status: 'failed', id: 'sim-mission', summary: 'ENOSPC: no space left on device' },
     );
@@ -191,7 +199,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(s3.statusAfterSecondPlace, 'placed');
 
     // 4. Capsule path: Brain A ends without a commit -> next capsule batch avoids Brain A and uses Brain B.
-    const s4 = runConductorWorld(
+    const s4 = await runConductorWorld(
       join(baseRoot, 's4'), [hostA], () => null,
       'G-CAPSULE-NO-COMMIT', { status: 'failed', id: 'sim-mission', summary: 'repair: no commit reached' },
       true, 'claude-acp',
@@ -202,17 +210,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(s4.statusAfterSecondPlace, 'placed');
 
     // A branch receipt reaches HQ, which finds that it has no new commit.
-    const s5 = runConductorWorld(join(baseRoot, 's5'), [hostA], () => null, 'G-SHIP-EMPTY',
+    const s5 = await runConductorWorld(join(baseRoot, 's5'), [hostA], () => null, 'G-SHIP-EMPTY',
       { status: 'done', id: 'sim-mission', summary: 'CAPSULE_SHIP G-SHIP-EMPTY branch=fixture/work' }, true, undefined, true);
     assert.deepEqual(s5.triedBrains, ['agy']);
     assert.notEqual(s5.secondBrain, s5.firstBrain);
 
-    const s6 = runConductorWorld(join(baseRoot, 's6'), [hostA], () => null, 'G-GATEWAY',
+    const s6 = await runConductorWorld(join(baseRoot, 's6'), [hostA], () => null, 'G-GATEWAY',
       { status: 'failed', id: 'sim-mission', summary: 'repair: no commit reached' }, false, undefined, false, true);
     assert.equal(s6.firstBrain, 'agy');
     assert.deepEqual(s6.triedBrains, ['agy']);
     assert.equal(s6.secondBrain, 'claude');
-    const s7 = runConductorWorld(join(baseRoot, 's7'), [hostA], () => null, 'G-NOTICE-SHIP',
+    const s7 = await runConductorWorld(join(baseRoot, 's7'), [hostA], () => null, 'G-NOTICE-SHIP',
       { status: 'done', id: 'sim-mission', summary: 'CAPSULE_SHIP G-NOTICE-SHIP branch=fixture/work' }, true, 'claude-acp', true, false, true);
     assert.deepEqual(s7.triedBrains, ['claude']);
     assert.equal(s7.secondBrain, s7.firstBrain);

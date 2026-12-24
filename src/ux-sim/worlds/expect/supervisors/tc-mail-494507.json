@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494507": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-494507",
+      "reason": "The existing hourly health proof passes, an isolated hand board discovers it, and E4 resumes on a supplied scene or changed head."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-51732-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-51732",
+      "reason": "A failed config write retains tracking and retry removes the managed section and markers."
+    }
+  }
+}

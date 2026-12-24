@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/GREEN-SIGN-ORDER-NEW-EVIDENCE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Changed sign orders reach the real round while identical retries fold."
+    }
+  }
+}

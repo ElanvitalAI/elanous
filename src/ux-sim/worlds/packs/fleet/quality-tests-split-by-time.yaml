@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: QUALITY-TESTS-SPLIT-BY-TIME
+    module: src/ux-sim/sim-world/fleet/quality-tests-split-by-time.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-JUDGE-SIGNS-REST-W3": {
+      "expect": "green",
+      "reason": "The board refuses unsigned contract green and the original judge signing scene passes.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

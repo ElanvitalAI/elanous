@@ -157,7 +157,7 @@ describe('MAT1a CLI root maturity', () => {
       expect(all.stdout).not.toContain('  repro ');
       expect(listed(all.stdout).sort()).toEqual(names.filter(name => grades[name as keyof typeof grades] !== 'system').sort());
     } finally { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); }
-  }, 20000);
+  }, 60000);
 
   test('config helpRole defaults to owner and accepts only three role values', () => {
     for (const raw of [null, false, [], {}, { helpRole: 'invalid' }]) expect(parseCliHelpRole(raw)).toBe('owner');

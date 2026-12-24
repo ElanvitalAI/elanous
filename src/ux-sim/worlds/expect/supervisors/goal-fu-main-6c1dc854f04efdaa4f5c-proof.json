@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-6C1DC854F04EFDAA4F5C-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-6C1DC854F04EFDAA4F5C proof",
+      "reason": "Run the focused Telegram test and exercise fleet retry and open-PR harvest paths."
+    }
+  }
+}

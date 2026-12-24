@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HAND-IDLE-PULL-SAYS-ITS-MODEL
+    module: src/ux-sim/sim-world/ops/HAND-IDLE-PULL-SAYS-ITS-MODEL.ts

@@ -1,4 +1,5 @@
 import { stageSyntheticMacUpdate } from './desktop-mac-update.fixture.js';
+import { fixtureVerifier } from './desktop-win-feed-key.fixture.js';
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,6 +12,13 @@ import type { CommandRunner, GraphContext } from './node-verdict.js';
 
 function sha256Hex(content: string | Buffer): string {
   return createHash('sha256').update(content).digest('hex');
+}
+
+/** The signature tool answers for the file: only the bytes of the signing step are signed. */
+function signedOnly(root: string, signed = (bytes: string) => bytes.startsWith('signed-authenticode-exe-')) {
+  const ca = join(root, 'ca.pem');
+  writeFileSync(ca, 'fixture');
+  return fixtureVerifier('Fixture Publisher', ca, signed);
 }
 
 async function createUploadFixture(root: string, version = '0.4.17') {
@@ -43,7 +51,7 @@ async function createUploadFixture(root: string, version = '0.4.17') {
   const signedNotice = 'Windows: the installer is Authenticode signed with an RFC 3161 timestamp via Azure Artifact Signing.\n';
 
   writeFileSync(join(unsignedDir, dmgName), dmgBytes);
-  writeFileSync(join(unsignedDir, exeName), unsignedExeBytes);
+  writeFileSync(join(unsignedDir, exeName + '.unsigned'), unsignedExeBytes);
   writeFileSync(join(unsignedDir, noticeName), unsignedNotice);
 
   writeFileSync(join(signedDir, dmgName), dmgBytes);
@@ -52,7 +60,7 @@ async function createUploadFixture(root: string, version = '0.4.17') {
 
   const unsignedAssets = [
     { name: dmgName, sha256: sha256Hex(dmgBytes) },
-    { name: exeName, sha256: sha256Hex(unsignedExeBytes) },
+    { name: exeName + '.unsigned', sha256: sha256Hex(unsignedExeBytes) },
     { name: noticeName, sha256: sha256Hex(unsignedNotice) },
   ];
   const signedAssets = [
@@ -147,7 +155,7 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
           },
         };
 
-        const result = await runDesktopAssetsUpload(context, gh.run);
+        const result = await runDesktopAssetsUpload(context, gh.run, signedOnly(root));
         expect(result.outcome).toBe('ok');
         expect(result.signed).toBe(true);
         expect(result.assetsDir).toBe(fx.signedDir);
@@ -241,7 +249,7 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
           outputs: item.outputs(fx),
         };
 
-        const result = await runDesktopAssetsUpload(context, gh.run);
+        const result = await runDesktopAssetsUpload(context, gh.run, signedOnly(root));
         expect(result.outcome).toBe('ok');
         expect(result.signed).toBe(false);
         expect(result.uploadReason).toBe(item.expectedReason);
@@ -253,6 +261,18 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
         rmSync(root, { recursive: true, force: true });
       }
     }
+  });
+
+  test('an installer whose own signature does not hold is not uploaded, whatever the signing receipt says', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'desktop-upload-unsigned-'));
+    try {
+      const fx = await createUploadFixture(root);
+      const gh = createFakeGhRunner();
+      const context: GraphContext = { graphId: 'release-loop', nodeId: 'desktop-assets-upload', runId: 'upload-unsigned', input: { version: fx.version, previousVersion: '0.4.16' },
+        outputs: { ...fx.baseOutputs, 'desktop-win-sign': fx.signedSignOutput, 'approve-win-signed-upload': { outcome: 'approved' } } };
+      await expect(runDesktopAssetsUpload(context, gh.run, signedOnly(root, () => false))).rejects.toThrow('Installer verification');
+      expect(gh.uploadedFiles).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   test('real runGraph pauses at approve-win-signed-upload HITL and routes approved vs rejected into desktop-assets-upload', async () => {
@@ -286,7 +306,7 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
             return { exitCode: 0, stdout: JSON.stringify(fx.signedSignOutput) + '\n', stderr: '' };
           }
           if (ctx.nodeId === 'desktop-assets-upload') {
-            const uploaded = await runDesktopAssetsUpload(ctx, gh.run);
+            const uploaded = await runDesktopAssetsUpload(ctx, gh.run, signedOnly(root));
             return { exitCode: 0, stdout: JSON.stringify(uploaded) + '\n', stderr: '' };
           }
           return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', summary: 'fixture' }) + '\n', stderr: '' };
@@ -344,7 +364,7 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
             'desktop-build': () => fx.baseOutputs['desktop-build'],
             'desktop-win-sign': () => signed ? fx.signedSignOutput
               : { ...failure, version: fx.version, commit: fx.commit, assetsDir: fx.unsignedDir, assets: fx.unsignedAssets },
-            'desktop-assets-upload': () => runDesktopAssetsUpload(ctx, gh.run),
+            'desktop-assets-upload': () => runDesktopAssetsUpload(ctx, gh.run, signedOnly(root)),
             'desktop-win-verdict': () => runDesktopWinVerdict(ctx),
           };
           const output = await (outputs[ctx.graphId === 'pod-reuse-prep' ? 'pod-reuse-prep' : ctx.nodeId!]

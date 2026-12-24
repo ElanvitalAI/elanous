@@ -1,10 +1,12 @@
+import type { PageWaitProgress } from './browser-page-wait.js';
 // VIEW-BROWSER-AGENT-TAB A1 — the built-in browser agent session as a world actor (rewritten from #43727/#43788 on main's
 // actor door #43722). Ordered events with replay · Continue / Stop / Take over through the control inbox · steps and cursor
 // are refused while a consent card waits or the person holds the tab · a stalled session routes decide → stop → verify →
 // handoff (graphs/browser-session-stall.yaml). Not wired to the pane yet (A2).
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, watch } from 'node:fs';
-import { parse } from 'yaml';
+import { mkdirSync, watch } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { nextNode } from '../graph-runner/runner-routing.js';
 import {
   drainControlInbox, enqueueControlMemo, enqueueSoftStop, resolveControlInboxDir, type ControlInboxOptions,
@@ -19,7 +21,7 @@ let stallGraphCache: StallGraph | undefined;
 /** graphs/browser-session-stall.yaml — read once; a missing or malformed graph means no automatic recovery (logged). */
 function stallGraph(): StallGraph | undefined {
   if (stallGraphCache) return stallGraphCache;
-  const graph = parse(readFileSync(new URL('../../graphs/browser-session-stall.yaml', import.meta.url), 'utf8')) as Partial<StallGraph> | null;
+  const graph = readGraphFile(fileURLToPath(new URL('../../graphs/browser-session-stall.yaml', import.meta.url))) as Partial<StallGraph> | null;
   if (!graph || typeof graph.entry_node !== 'string' || !Array.isArray(graph.edges)) return undefined;
   return (stallGraphCache = graph as StallGraph);
 }
@@ -41,13 +43,14 @@ function watchInbox(spaceId: string, onReady: () => void, opts: ControlInboxOpti
 
 export type BrowserCommand = 'continue' | 'stop' | 'hand-to-person';
 export type BrowserEventKind = 'step' | 'cursor' | 'waiting-for-consent' | 'error' | 'stopped' | 'ended' | 'idle'
-  | 'consent-resolved' | 'handed-to-person' | 'continued';
+  | 'consent-resolved' | 'handed-to-person' | 'continued' | 'page-wait';
 export interface BrowserActorEvent {
   session: string;
   seq: number;
   at: number;
   kind: BrowserEventKind;
   detail?: string;
+  pageWait?: PageWaitProgress;
 }
 
 interface BrowserActorOptions {
@@ -141,14 +144,14 @@ export class BrowserSessionActor {
 
   private now(): number { return this.options.now?.() ?? Date.now(); }
 
-  publish(kind: BrowserEventKind, detail?: string, adapt?: () => void): boolean {
+  publish(kind: BrowserEventKind, detail?: string, adapt?: () => void, pageWait?: PageWaitProgress): boolean {
     if (!this.running) return false;
-    const progress = kind === 'step' || kind === 'cursor';
+    const progress = kind === 'step' || kind === 'cursor' || kind === 'page-wait';
     if (progress && !this.mayProceed) return false;
     if (kind === 'waiting-for-consent') this.waitingForConsent = true;
     else if ((kind === 'idle' || kind === 'error' || kind === 'consent-resolved') && !this.consentCard && this.dialogConsents === 0) this.waitingForConsent = false;
     if (progress) this.ensureRegistered();
-    const event = { session: this.session, seq: this.events.length + 1, at: this.now(), kind, detail };
+    const event = { session: this.session, seq: this.events.length + 1, at: this.now(), kind, detail, ...(pageWait ? { pageWait } : {}) };
     this.events.push(event);
     if (progress) actorStateQuietly(this.id, 'working', this.by);
     else if (kind === 'waiting-for-consent') actorStateQuietly(this.id, 'needs-approval', this.by);

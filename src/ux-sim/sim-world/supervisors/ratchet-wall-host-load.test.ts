@@ -62,3 +62,28 @@ for (const budget of [180, 10]) {
     }
   }, 15000);
 }
+
+test('a wall timeout with an existing fail line keeps the measured failure', () => {
+  const home = mkdtempSync(join(tmpdir(), 'ratchet-fail-wall-'));
+  try {
+    gate(home);
+    const timeout = join(home, '.bun/bin/timeout');
+    writeFileSync(timeout, '#!/bin/bash\nif [[ "$*" == *test:deterministic* ]]; then\n echo "(fail) ratchet > assertion [10ms]"; exit 124\nfi\n', { mode: 0o755 });
+    const worker = join(import.meta.dir, '../../../../seat-state/OP/tools/enqueue-ratchet-remote.sh');
+    const result = Bun.spawnSync(['bash', worker, '7', 'a'.repeat(40), 'b'.repeat(40), join(home, 'bundle'), '900', '1', '180', '1200'], { env: { HOME: home } });
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout.toString()).toContain('RATCHET_TEST (fail) ratchet > assertion [10ms]');
+    expect(result.stdout.toString()).toContain('RATCHET_PREFLIGHT result=failed');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('two suite timeouts stop the dispatcher after one different-host retry', () => {
+  const tried: string[] = [];
+  const rc = dispatchRatchet({ pr: '7', head: 'a'.repeat(40), main: 'b'.repeat(40), repo: '/fake', worker: '/fake', hosts: ['first', 'second', 'third'] }, {
+    createBundle: () => '/fake/bundle', removeLocal() {}, copy: () => true, now: () => 0,
+    probe: () => ({ status: 0, stdout: '134217728 134217728 0 0' }),
+    ssh: host => { tried.push(host); return { status: 2, stdout: 'RATCHET_PREFLIGHT result=unmeasured reason=wall-timeout-900s exitCode=124', stderr: '' }; },
+  }, loadLandChecksPolicy());
+  expect(rc).toBe(2);
+  expect(tried).toEqual(['first', 'second']);
+});

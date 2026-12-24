@@ -2,7 +2,36 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
+import type { CollectorDeps } from '../../judge-butler/collector.js';
+import type { PrFacts } from '../../judge-butler/done-when.js';
 import { assessSimEvidence, gitSceneSourceAt, loadSimEvidencePolicy, readSimSummaries, scenesNamed, simSceneIndex, type SceneSourceAt } from '../requirement-judge/sim-evidence.js';
+
+/** Join only measured, landed suppliers in this view; never mutate or persist an input row. */
+export function joinSceneCovers(out: Map<number, PrFacts>, d: CollectorDeps,
+  run: (fn: () => void) => void = fn => fn(), check: () => void = () => {}): Map<number, PrFacts> {
+  const supplies = new Map<number, SceneCover[]>();
+  for (const [pr, row] of out) {
+    if (!row.merged || !d.merged.has(pr) || !row.landedHead || row.carried || row.diffReadFailed || !row.body || !row.diffScenes) continue;
+    for (const cover of sceneCovers(pr, row.landedHead, row.body, row.diffScenes)) {
+      const group = supplies.get(cover.target) ?? [];
+      group.push(cover); supplies.set(cover.target, group);
+    }
+  }
+  for (const [target, group] of supplies) {
+    const prior = out.get(target);
+    if (!prior?.landedHead || prior.carried || prior.reviewCoreClear || !d.contractReview) continue;
+    run(() => {
+      check();
+      const review = d.contractReview!(target, prior.landedHead!, group);
+      check();
+      if (review.reviewCoreClear) {
+        const { reviewSceneAbsent: _absent, ...facts } = prior;
+        out.set(target, { ...facts, ...review });
+      }
+    });
+  }
+  return out;
+}
 
 export interface ReviewFinding {
   readonly text: string;

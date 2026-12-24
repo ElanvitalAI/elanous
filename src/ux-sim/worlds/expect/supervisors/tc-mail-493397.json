@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-493397": {
+      "expect": "green",
+      "reason": "Partial evidence: synthetic TC intake preserves and files the incident once; host approval, diagnosis, and ownership remain unverified.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

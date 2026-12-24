@@ -305,10 +305,11 @@ describe('tickLand', () => {
   test('incident card names the single notified writer or repair owner across retries', async () => {
     const incident = loadIncidentPolicy()!;
     const policy = loadRepairCellPolicy();
-    for (const [body, author, expected] of [
-      ['작성: UX', 'MK', 'UX'],
-      ['', 'MK', 'MK'],
-      ['', incident.ownerFallback, policy.cell.owner],
+    // OP remains the incident owner; COS intake forwards its land-graph mail to TRAIN-MANAGER.
+    for (const [body, author, owner, recipient] of [
+      ['작성: UX', 'MK', 'UX', 'UX'],
+      ['', 'MK', 'MK', 'MK'],
+      ['', 'DSP', 'OP', 'TRAIN-MANAGER'],
     ] as const) {
       const root = mkdtempSync(join(tmpdir(), 'lg-recipient-'));
       try {
@@ -319,8 +320,8 @@ describe('tickLand', () => {
           land: async () => ({ rc: 10, text: 'STOP tsc-preflight rc=1' }), post: to => { posts.push(to); } });
         await tickLand(d);
         await tickLand(d);
-        expect(readLedger(root).filter(r => r.event === 'card').map(r => r.to)).toEqual([[expected]]);
-        expect(posts).toEqual([expected]);
+        expect(readLedger(root).filter(r => r.event === 'card').map(r => r.to)).toEqual([[owner]]);
+        expect(posts).toEqual([recipient]);
       } finally { rmSync(root, { recursive: true, force: true }); }
     }
   });

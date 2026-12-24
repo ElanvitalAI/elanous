@@ -12,6 +12,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { paidPlansOpen } from './paid-plans.js';
 import type { MembershipResolver } from '../plugins/smart-router/consumer.js';
 
 /**
@@ -61,8 +62,9 @@ export function createMemberTierStore(options: MemberTierStoreOptions = {}): Mem
  * 원천이 모르면 env 폴백(ELANOUS_ROUTER_TIER · 기존 envMembershipResolver 계약 유지),
  * env 도 없으면 free(fail-closed).
  */
-export function memberTierResolver(store: MemberTierStore, env: NodeJS.ProcessEnv = process.env): MembershipResolver & { tierSource: string } {
+export function memberTierResolver(store: MemberTierStore, env: NodeJS.ProcessEnv = process.env, paidOpen = paidPlansOpen()): MembershipResolver & { tierSource: string } {
   return {
+    paidOpen,
     currentTier: () => store.currentTier() ?? env.ELANOUS_ROUTER_TIER ?? 'free',
     /** 진입점 게이트 판정 출력에 실리는 등급 출처 표기(full-wire authorizeRouterFeatureAtEntry). */
     tierSource: 'member-tier-store',

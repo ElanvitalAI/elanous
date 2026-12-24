@@ -2,8 +2,9 @@
 // once, and the landing train left all three out for 45 minutes: 30 times «no capable host» in half an hour.
 // Real: runShard, the pool's eligibility, the bench in the world ledger, the shipped policies. Replaced: the remote runner's words, and
 // the clock (the ledger rows are moved back in time).
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { setOpsValue } from '../../../kit/ops-values/live.js';
 import { resetResourceFactsCache } from '../../../kit/resource-facts/facts.js';
 import { createTrainCheck } from '../../../land-graph/train/check.js';
@@ -33,9 +34,9 @@ async function world(root: string) {
   policy.check.tscHosts = HOSTS.join(' '); policy.check.shards = ['tsc'];
   let first = '';
   /** the first host asked (or `every` host) refuses in these words; the check is bound to the host whose slot it holds, as on the real train */
-  const says = (out: Words, every = false) => runShard(paths, policy, 'tsc', { host: HOSTS[0]!, spot: false }, 'commit', 'main', [], undefined, undefined, {
+  const says = (out: Words, every = false, gate?: { entered: (host: string) => void; wait: Promise<void> }) => runShard(paths, policy, 'tsc', { host: HOSTS[0]!, spot: false }, 'commit', 'main', [], undefined, undefined, {
     slotReserve: { acquire: async (hosts: readonly string[]) => ({ ok: true, host: hosts[0]!, id: 'slot', release: () => {}, confirmStarted: () => {} }) } as never,
-    execute: async (_cmd, args, o) => { const host = (o?.env?.LAND_TSC_HOSTS ?? args[args.indexOf('--hosts') + 1]!).split(' ')[0]!; first ||= host; return every || host === first ? { rc: 2, out: out(host) } : { rc: 0, out: '' }; } });
+    execute: async (_cmd, args, o) => { const host = (o?.env?.LAND_TSC_HOSTS ?? args[args.indexOf('--hosts') + 1]!).split(' ')[0]!; first ||= host; if (gate) { gate.entered(host); await gate.wait; } return every || host === first ? { rc: 2, out: out(host) } : { rc: 0, out: '' }; } });
   /** the rows so far happened this many minutes earlier */
   const pass = (min: number) => writeFileSync(paths.ledgerFile, readFileSync(paths.ledgerFile, 'utf8').trim().split('\n').map(l => { const r = JSON.parse(l); return JSON.stringify({ ...r, at: new Date(Date.parse(r.at) - min * 60_000).toISOString() }); }).join('\n') + '\n');
   const taken = async () => { const shards = livePorts(policy, paths).shards!; return shards.capable!('tsc', await shards.pool()).map(h => h.host).includes(first); };
@@ -56,7 +57,15 @@ async function world(root: string) {
     const rows = readFileSync(paths.ledgerFile, 'utf8').split('\n').filter(l => l.includes('"train.shard-attempt"')).join('\n'), twice = `${rows}\n${rows}`;
     return [rows.length > 0, benchedColdHosts(twice, 'tsc', policy.check.hostUnmeasuredBench, Date.now()).size, repeatedUnmeasuredHosts(twice, 'tsc', []).size].join();
   };
-  return { says, cold, pass, taken, unwell, root, end: () => { for (const [k, v] of saved) if (v === undefined) delete process.env[k]; else process.env[k] = v; resetResourceFactsCache(); } };
+  const takenAt = async (elapsedMs: number) => {
+    const rows = readFileSync(paths.ledgerFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const refusal = rows.find(r => r.event === 'train.shard-resource-refusal' && r.host === first);
+    if (!refusal) return { error: 'no refusal recorded' };
+    const clock = Date.now;
+    try { Date.now = () => Date.parse(refusal.at) + elapsedMs; return await taken(); }
+    finally { Date.now = clock; }
+  };
+  return { says, cold, pass, taken, takenAt, unwell, root, first: () => first, end: () => { for (const [k, v] of saved) if (v === undefined) delete process.env[k]; else process.env[k] = v; resetResourceFactsCache(); } };
 }
 type W = Awaited<ReturnType<typeof world>>;
 const after = async (x: W, out: Words, ...mins: number[]) => { await x.says(out); const seen: boolean[] = [await x.taken()]; let was = 0; for (const m of mins) { x.pass(m - was); was = m; seen.push(await x.taken()); } return seen.join(); };
@@ -69,9 +78,16 @@ const CASES: Record<string, (x: W) => Promise<unknown>> = {
   // edge: the runner did not say why
   'UNSAID': async x => { const r = await after(x, UNSAID, 4, 44, 46); return r === 'false,false,false,true' || r; },
   // edge: a full slot said after a memory refusal does not shorten that one
-  'MEMORY-THEN-FULL': async x => { await x.says(MEMORY); const row = readFileSync(join(x.root, 'train'), 'utf8'); x.pass(10); const old = readFileSync(join(x.root, 'train'), 'utf8');
-    const full = row.trim().split('\n').map(l => JSON.parse(l)).filter(r => r.event === 'train.shard-resource-refusal').map(r => JSON.stringify({ ...r, slotsFull: true })).join('\n');
-    writeFileSync(join(x.root, 'train'), `${old}${full}\n`); x.pass(4); const r = await x.taken(); return (full.length > 0 && r === false) || { full, r }; },
+  'MEMORY-THEN-FULL': async x => {
+    let release!: () => void, entered!: (host: string) => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<string>(resolve => { entered = resolve; });
+    const full = x.says(FULL, false, { entered, wait });
+    const fullHost = await started;
+    const memory = await x.says(MEMORY); x.pass(10); release();
+    const fullResult = await full; x.pass(4); const eligible = await x.taken();
+    return (memory.verdict === 'unmeasured' && fullResult.verdict === 'unmeasured' && memory.measuredHost === fullHost && fullResult.measuredHost === fullHost && eligible === false) || { fullHost, memory, fullResult, eligible };
+  },
   // edge: the operator's value wins over the shipped one
   'LEDGER-VALUE': async x => { const w = await setOpsValue({ key: 'land-train-check.yaml#check.host_unmeasured_bench.slot_full_min', value: '10', by: 'GUARDIAN', why: 'sim' }, { stateRoot: x.root });
     const r = await after(x, FULL, 4, 11); return (w.ok && r === 'false,false,true') || { w, r }; },
@@ -81,10 +97,39 @@ const CASES: Record<string, (x: W) => Promise<unknown>> = {
   'COLD': async x => { const full = await x.cold(FULL), memory = await x.cold(MEMORY); return (full === 'true,0,0' && memory === 'true,1,1') || { full, memory }; },
 };
 export const CASE_NAMES = Object.keys(CASES);
-export async function redOf(name: string, root: string): Promise<string | null> {
-  const x = await world(mkdtempSync(join(root, 'bench-')));
-  try { const r = await CASES[name]!(x); return r === true ? null : JSON.stringify(r); } finally { x.end(); }
+const EXPECTED: Record<string, string> = {
+  FULL: 'eligibility false,false,true at 0, 2, 4 minutes',
+  MEMORY: 'eligibility false,false,false,true at 0, 4, 44, 46 minutes',
+  UNSAID: 'eligibility false,false,false,true at 0, 4, 44, 46 minutes',
+  'MEMORY-THEN-FULL': 'eligibility false four minutes after the full refusal',
+  'LEDGER-VALUE': 'successful override and eligibility false,false,true at 0, 4, 11 minutes',
+  HEALTH: 'zero unwell hosts for full slots and more than zero for memory',
+  COLD: 'true,0,0 for full slots and true,1,1 for memory',
+};
+export async function redOf(name: string, _root: string): Promise<string | null> {
+  // The sim universe can be inside ~/.elanous, where the test ledger guard correctly refuses writes.
+  // Use a fresh OS temp directory outside that production tree, even when TMPDIR points inside it.
+  const root = mkdtempSync(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'slot-bench-world-'));
+  let x: W | undefined;
+  try { x = await world(root); const r = await CASES[name]!(x); return r === true ? null : `${name} has the wrong result: expected ${EXPECTED[name]}, observed ${JSON.stringify(r)}.`; }
+  finally { x?.end(); rmSync(root, { recursive: true, force: true }); }
 }
+// Separate worlds keep each wrong input independent and make the returned verdict part of the proof.
+export async function rowRed(row: 'E1-MEMORY' | 'E1-UNSAID' | 'U1'): Promise<string | null> {
+  const root = mkdtempSync(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'slot-bench-row-'));
+  let x: W | undefined;
+  try {
+    x = await world(root);
+    const result = await x.says(row === 'U1' ? FULL : row === 'E1-MEMORY' ? MEMORY : UNSAID, true);
+    const before = await x.takenAt(row === 'U1' ? 179_999 : 4 * 60_000);
+    const at = await x.takenAt(row === 'U1' ? 180_000 : 45 * 60_000);
+    const observed = { verdict: result.verdict, host: result.measuredHost, slotsFull: !!result.slotsFull, before, at };
+    const expected = { verdict: 'unmeasured', host: x.first(), slotsFull: row === 'U1', before: false, at: true };
+    return HOSTS.includes(x.first()) && JSON.stringify(observed) === JSON.stringify(expected) ? null
+      : `${row} has the wrong real train response: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`;
+  } finally { x?.end(); rmSync(root, { recursive: true, force: true }); }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = CASE_NAMES.map(name => ({
   id: `TRAIN-SLOT-FULL-SHORT-BENCH-${name}`, title: `A check host that was only full comes back in minutes: ${name}`,
   async run(ctx) { const red = await redOf(name, ctx.universeRoot); return red ? simWorldFailure(red) : { ok: true }; },

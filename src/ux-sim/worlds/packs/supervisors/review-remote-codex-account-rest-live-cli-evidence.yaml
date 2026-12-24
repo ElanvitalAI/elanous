@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-REMOTE-CODEX-ACCOUNT-REST-LIVE-CLI-EVIDENCE
+    module: src/ux-sim/sim-world/supervisors/review-remote-codex-account-rest-live-cli-evidence.ts

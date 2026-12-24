@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PREGATE-FOCUSED-ON-MERGE-TREE-PROOF": {
+      "expect": "green",
+      "greenSince": "PREGATE-FOCUSED-ON-MERGE-TREE",
+      "reason": "Focused and changed-tsc share the merged tree; conflict is RED and plain-main failure is recorded as baseline."
+    }
+  }
+}

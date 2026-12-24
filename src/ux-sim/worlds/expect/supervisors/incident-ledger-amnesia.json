@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INCIDENT-LEDGER-AMNESIA": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Flood counter and old incident clock survive rotation; resolved incidents stay resolved."
+    }
+  }
+}

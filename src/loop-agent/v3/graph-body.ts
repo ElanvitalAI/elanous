@@ -16,9 +16,9 @@
 //   kpi_rollup reads it) ⊕ the heartbeat loop:<body id> / 판단 근거 = the graph's `body:` numbers (the body reads them through
 //   pv()) / 수복과 인계 = a breach lasting escalate_after_min → one card to the trigger owner (loop.owner) · an unreadable graph
 //   or a missing body throws here → the trigger's goal deadline → the registry's exception card to the same owner.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { parseCard, type AgentCard } from '../card.js';
 import { DEFAULT_TICK_GRAPH, type TickGraph, type TickReport } from '../runtime.js';
 import { createWorkerWatchBody, liveWorkerWatchDeps, parseWorkersTarget, type WorkersTarget, type WorkerWatchDeps } from './worker-watch-kind.js';
@@ -48,7 +48,7 @@ export function readGraphBody(graphId: string, dir = triggersRoot()): GraphBody 
   if (!ID_RE.test(graphId)) throw new Error(`graph body: ${JSON.stringify(graphId)} is not a graph id`);
   const file = join(dir, `${graphId}.yaml`);
   if (!existsSync(file)) throw new Error(`graph body ${graphId}: no ${file}`);
-  const doc = parse(readFileSync(file, 'utf8')) as unknown;
+  const doc = readGraphFile(file) as unknown;
   if (!isObj(doc) || doc.graph_id !== graphId) throw new Error(`graph body ${graphId}: graph_id ≠ file name`);
   const loop = isObj(doc.loop) ? doc.loop : {};
   if (loop.from_agent !== undefined) throw new Error(`graph body ${graphId}: a from_agent shim is a loop agent, not a graph body`);

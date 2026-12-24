@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-LEAVING-GOES": {
+      "expect": "green",
+      "reason": "A leaving spot is returned for uncovered demand, or its work is kept before removal; unreadable repositories require verified bounded archiving.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

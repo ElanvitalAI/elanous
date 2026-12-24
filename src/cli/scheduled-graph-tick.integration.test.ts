@@ -26,6 +26,7 @@ function fixture(mode: 'live' | 'shadow' = 'live', time = '2026-11-27T09:00:00Z'
       readJson: () => ({ ok: true }), readLines: () => [], cells: async () => [], idleSeats: async () => [],
       landedCount: async () => 0, handsUpCount: async () => 0, publishedVersions: async () => [], installedVersion: async () => null },
     planOptions: { seatState: root, repo: root, instanceRoot: root, cli: 'synthetic' },
+    cutCommit: () => ({ sha: 'a'.repeat(40), tip: 'a'.repeat(40), behind: 0 }),
   };
   return { root, d, mail, starts };
 }

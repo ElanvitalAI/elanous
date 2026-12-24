@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-FCCEC746B2FE4DB5E756-PROOF": {
+      "expect": "green",
+      "reason": "Run the real focused recovery group, then simulate a failed capsule, pinned retry, and open PR harvest using the real conductor nodes.",
+      "greenSince": "FU-MAIN-FCCEC746B2FE4DB5E756"
+    }
+  }
+}

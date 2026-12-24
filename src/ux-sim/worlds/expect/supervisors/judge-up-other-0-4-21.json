@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-UP-OTHER-0-4-21": {
+      "expect": "green",
+      "greenSince": "2026-12-24 JUDGE-UP-OTHER-0-4-21",
+      "reason": "The judge refuses incomplete review evidence as other and signs after a same-head review is recorded through the review ledger."
+    }
+  }
+}

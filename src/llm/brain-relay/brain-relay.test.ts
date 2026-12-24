@@ -29,6 +29,15 @@ describe('policy', () => {
     expect(r.policy.fallbackProvider).toBe('openrouter');
     for (const b of Object.values(r.policy.backends)) expect(b.maxSessions).toBeGreaterThan(0);
   });
+  test('tool seat policy reads defaults, overrides and invalid values', () => {
+    const defaults = parseRelayPolicy({ hq_relay: { backends: {} } });
+    expect([defaults.policy.toolSeatKeepSec, defaults.policy.toolSeatLentMax]).toEqual([60, 16]);
+    const configured = parseRelayPolicy({ hq_relay: { backends: {}, tool_seat_keep_sec: 25, tool_seat_lent_max: 4 } });
+    expect([configured.policy.toolSeatKeepSec, configured.policy.toolSeatLentMax]).toEqual([25, 4]);
+    const invalid = parseRelayPolicy({ hq_relay: { backends: {}, tool_seat_keep_sec: -1, tool_seat_lent_max: -1 } });
+    expect(invalid.errors.join(' ')).toContain('hq_relay.tool_seat_keep_sec');
+    expect(invalid.errors.join(' ')).toContain('hq_relay.tool_seat_lent_max');
+  });
   test('absent block = off · bad keys named · order names only declared backends', () => {
     expect(parseRelayPolicy({ version: 1 }).policy.enabled).toBe(false);
     const r = parseRelayPolicy({ hq_relay: { order: ['claude', 'ghost'], backends: { claude: { route: 'claude-acp', payer: 'claude', max_sessions: -1 } }, queue_wait_sec: 'x' } }, 'm.yaml');
@@ -104,10 +113,10 @@ describe('fleet pin (SPOT · acp-hq-relay)', () => {
     const acc = loadFleetConductorPolicy().placement.account;
     expect(acc.preemptible).toEqual({ provider: 'acp-hq-relay', fallbackProvider: 'openrouter', providerEnv: 'ELANOUS_LLM_PROVIDER', modelEnv: 'ELANOUS_LLM_MODEL' });
   });
-  test('relay up = hq:<backend> ⊕ URL ⊕ fallback model — no credential name in the env', () => {
+  test('relay up = hq:<backend> ⊕ URL, and no spare that costs credits — no credential name in the env', () => {
     const acc = loadFleetConductorPolicy().placement.account;
     const pin = accountPinFor(true, acc, pick, { url: 'http://100.64.0.9:7841', backend: 'claude', why: 'up' });
-    expect(pin.env).toEqual({ ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'vendor/sim-or-model' });
+    expect(pin.env).toEqual({ ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841' });
     expect(Object.keys(pin.env!).some(k => /TOKEN|KEY|AUTH|CODEX_HOME|CLAUDE_CONFIG/.test(k))).toBe(false);
     expect(pin.account).toBeNull();
   });

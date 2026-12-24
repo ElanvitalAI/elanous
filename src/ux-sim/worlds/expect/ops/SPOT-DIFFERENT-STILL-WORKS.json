@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-DIFFERENT-STILL-WORKS": {
+      "expect": "green",
+      "reason": "A new machine that stops at one step is put right there, or keeps the work it can do; a late measurement never ends it.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

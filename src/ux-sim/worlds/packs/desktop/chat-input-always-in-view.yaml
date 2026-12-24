@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-INPUT-ALWAYS-IN-VIEW
+    module: src/ux-sim/sim-world/desktop/chat-input-always-in-view.ts
+    packages: [apps/pwa]

@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ASKED-GOAL-REACH-THE-BODY
+    module: src/ux-sim/sim-world/fleet/asked-goal-terms.ts
+  - id: ASKED-GOAL-COMMIT-COMES-BACK
+    module: src/ux-sim/sim-world/fleet/asked-goal-terms.ts
+  - id: ASKED-GOAL-STOP-ONE
+    module: src/ux-sim/sim-world/fleet/asked-goal-terms.ts
+  - id: ASKED-GOAL-ONE-BODY-ONLY
+    module: src/ux-sim/sim-world/fleet/asked-goal-terms.ts
+  - id: ASKED-GOAL-REFUSED-AT-ONCE
+    module: src/ux-sim/sim-world/fleet/asked-goal-terms.ts

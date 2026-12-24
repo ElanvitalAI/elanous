@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "desktop/WIN-DOCTOR-RUST-STATES": {
+      "expect": "green",
+      "greenSince": "SC-986",
+      "reason": "The read-only doctor identifies Rust states through made-up Windows probe answers (synthetic, not recorded on a Windows PC)."
+    },
     "desktop/WIN-DOCTOR-RUST": {
       "expect": "green",
       "greenSince": "2026-12-16 WIN-DOCTOR-RUST",

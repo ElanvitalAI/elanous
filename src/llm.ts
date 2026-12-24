@@ -3726,6 +3726,7 @@ export const PROVIDERS: Record<string, LLMProvider> = {
   openai: OpenAIProvider,
   'openai-codex': {
     name: 'openai-codex',
+    processFreeBetweenTurns: true,
     get defaultModel() { return CODEX_DEFAULT_MODEL; },
     available: () => makeCodexProvider({ provider: 'openai-codex' }).available(),
     streamChat: (messages, opts = {}) => makeCodexProvider({ provider: 'openai-codex' }).streamChat!(messages, opts),
@@ -3914,9 +3915,9 @@ export function decideProviderForConfig(
 function grantRelayProvider(): LLMProvider {
   const relay = readRelayBrain();
   if (!relay) throw new Error('Grant relay seat expired or removed');
-  return makeOpenAICompatProvider('openrouter', relay.model, `${relay.apiBase}/chat/completions`,
+  return Object.assign(makeOpenAICompatProvider('openrouter', relay.model, `${relay.apiBase}/chat/completions`,
     { provider: 'openrouter', apiKey: relay.token },
-    { model: () => relay.model, redirect: 'error', omitDefaultTemperature: true, omitMaxTokens: true });
+    { model: () => relay.model, redirect: 'error', omitDefaultTemperature: true, omitMaxTokens: true }), { classRelay: true as const });
 }
 
 function decideConfiguredProvider(userConfig: UserConfig, model?: string): ProviderDecision {
@@ -4825,6 +4826,14 @@ async function consumeProviderText(
   const firstTokenMs = resolveFirstTokenTimeoutMs(opts, opts.model ?? provider.defaultModel, idleMs);
   const startedAt = Date.now();
   let receivedToken = false;
+  // CHAT-STOP-WHILE-WRITING — the caller's stop ends the wait here, also when a brain goes on writing after its signal.
+  let onStop: (() => void) | undefined;
+  const stopped = opts.signal ? new Promise<never>((_resolve, reject) => {
+    onStop = () => reject(new DOMException('The answer was stopped.', 'AbortError'));
+    if (opts.signal!.aborted) onStop();
+    else opts.signal!.addEventListener('abort', onStop, { once: true });
+  }) : undefined;
+  stopped?.catch(() => undefined); // a stop between two waits is read by the next one
 
   try { while (true) {
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -4848,13 +4857,17 @@ async function consumeProviderText(
           provider: provider.name, model: opts.model ?? provider.defaultModel,
           sessionId: opts.sessionId, requestedBy: opts.usageSite ?? 'stream-llm',
           selectionSource: opts.llmCallSelectionSource ?? (opts.sessionId ? 'session' : 'config'),
+          ...(opts.llmCallPassedOver ? { passedOver: opts.llmCallPassedOver } : {}),
         }, () => iterator.next()).then((result) => ({ idle: false as const, result })),
         new Promise<{ idle: true }>((resolve) => {
           idleTimer = setTimeout(() => resolve({ idle: true }), waitMs);
         }),
+        ...(stopped ? [stopped] : []),
       ]);
     } catch (error) {
-      await closeIterator();
+      // return() may wait behind a pending next(): a stopped answer does not wait for it.
+      if (opts.signal?.aborted) void closeIterator();
+      else await closeIterator();
       return { ok: false, full, error };
     } finally {
       if (idleTimer !== undefined) clearTimeout(idleTimer);
@@ -4897,6 +4910,7 @@ async function consumeProviderText(
     }
   } } finally {
     opts.signal?.removeEventListener('abort', forwardAbort);
+    if (onStop) opts.signal?.removeEventListener('abort', onStop);
   }
 }
 
@@ -4931,6 +4945,14 @@ function requestMaxTokens(provider: LLMProvider, model: string, opts: LLMOpts): 
   // Source: OpenRouter/OpenGateway and Codex omit a default wire cap to leave room for reasoning; explicit caps still pass through.
   if (['openrouter', 'opengateway', 'openai-codex'].includes(provider.name)) return opts.maxTokens;
   return resolveRequestMaxTokens(model, opts.usageRole, opts.maxTokens);
+}
+
+/** PAID-CALL-SAYS-WHO-AND-WHY — the providers this call left behind and why ({} = none was tried before). */
+function passedOverOf(said: string | undefined, blocked: readonly ProviderFallbackAttempt[], attempted: ReadonlySet<string>, active: string): { passedOver?: string } {
+  const reasons = new Map(blocked.map(b => [b.provider, `${b.provider}: failed (${b.category})`]));
+  const left = [...attempted].filter(name => name !== active).map(name => reasons.get(name) ?? `${name}: left before this call`);
+  const all = [...(said ? [said] : []), ...left].join(' · ');
+  return all ? { passedOver: all } : {};
 }
 
 type StreamLLMOpts = LLMOpts & {
@@ -5064,7 +5086,8 @@ async function streamLLMCore(
     }, ...(maxTokens !== undefined ? { maxTokens } : {}),
       llmCallSelectionSource: opts.llmCallSelectionSource ?? (modelOverride === undefined && attemptedProviders.size > 1 ? 'fallback'
         : opts.preferExplicitProvider || opts.initialProvider || opts.sessionId ? 'session'
-        : opts.provider || opts.model ? 'explicit' : 'config') as import('./session-runtime/llm-call-gateway.js').LlmCallSelectionSource };
+        : opts.provider || opts.model ? 'explicit' : 'config') as import('./session-runtime/llm-call-gateway.js').LlmCallSelectionSource,
+      llmCallPassedOver: passedOverOf(opts.llmCallPassedOver, blockedProviders, attemptedProviders, activeProvider.name).passedOver };
     debug.log('llm.router', 'streamLLM', {
       provider: activeProvider.name,
       model: activeModel,
@@ -5156,6 +5179,11 @@ async function streamLLMCore(
         provider: activeProvider.name, model: activeModel,
         durationMs: Date.now() - started, message: sanitizeProviderFailureReason(err.message),
       }, { level: 'error' });
+      throw err;
+    }
+    if (opts.signal?.aborted) {
+      // Stopped by the caller: no other brain takes the question over.
+      debug.log('llm.stream', 'stopped', { provider: activeProvider.name, model: activeModel, textChars: full.length });
       throw err;
     }
     if (err instanceof OverloadFailoverError && !opts.provider && !testFakeLlmDefaultSelected()) {
@@ -9592,6 +9620,7 @@ export async function streamLLMWithTools(
       let idleTimer: ReturnType<typeof setTimeout> | undefined;
       let step: { idle: true } | { idle: false; r: IteratorResult<LLMStreamEvent, void> } | { urgent: true };
       let offUrgent: (() => void) | undefined;
+      let offStop: (() => void) | undefined;
       // Validate before entering the provider stream's catch/fallback boundary.
       // An incompatible request is deterministic and must not be retried elsewhere.
       if (getModelFamily(activeModel) === 'claude') assertNoTopLevelToolSchemaCombinators(turnOpts.tools, { provider: activeProvider.name, model: activeModel });
@@ -9696,6 +9725,15 @@ export async function streamLLMWithTools(
             if (urgentSteerVersion(opts.sessionId!) !== urgentAtRoundStart) resolve({ urgent: true });
           })
           : null;
+        // CHAT-STOP-WHILE-WRITING — the person's Stop ends the wait here, also when a brain goes on writing after its signal.
+        const stopped = opts.signal ? new Promise<never>((_resolve, reject) => {
+          const onStop = () => reject(new DOMException('The answer was stopped.', 'AbortError'));
+          if (opts.signal!.aborted) onStop();
+          else {
+            opts.signal!.addEventListener('abort', onStop, { once: true });
+            offStop = () => opts.signal!.removeEventListener('abort', onStop);
+          }
+        }) : null;
         step = await Promise.race([
           withLlmCallContext({
             provider: activeProvider.name, model: activeModel, sessionId: opts.sessionId,
@@ -9703,10 +9741,13 @@ export async function streamLLMWithTools(
             requestedBy: opts.usageSite ?? 'stream-llm-with-tools',
             selectionSource: opts.llmCallSelectionSource ?? (activeProvider.name !== provider.name ? 'fallback'
               : opts.initialProvider || opts.sessionId ? 'session' : opts.provider || opts.model ? 'explicit' : 'config'),
+            ...passedOverOf(opts.llmCallPassedOver, blockedProviders, attemptedProviders, activeProvider.name),
           }, () => streamIter!.next()).then((r) => ({ idle: false as const, r })),
           new Promise<{ idle: true }>((res) => { idleTimer = setTimeout(() => res({ idle: true }), waitMs); }),
           ...(urgent ? [urgent] : []),
+          ...(stopped ? [stopped] : []),
         ]);
+        offStop?.();
         offUrgent?.();
         offUrgent = undefined;
         if ('urgent' in step) {
@@ -9733,6 +9774,7 @@ export async function streamLLMWithTools(
         await recordChildFirstLlmResponse({ status: 'ok' });
       } catch (err) {
         offUrgent?.();
+        offStop?.();
         const status = Number.isSafeInteger((err as { status?: unknown })?.status) ? (err as { status: number }).status
           : Number.isSafeInteger((err as { statusCode?: unknown })?.statusCode) ? (err as { statusCode: number }).statusCode : undefined;
         await recordChildFirstLlmResponse({ status: 'error', ...(status === undefined ? {} : { httpStatus: status }), error: err });
@@ -9748,6 +9790,12 @@ export async function streamLLMWithTools(
           turnUsageSeen = true;
         }
         if (err instanceof SpendPolicyStopError) throw err;
+        if (opts.signal?.aborted) {
+          // Stopped by the person: no retry and no other brain. return() is detached: it may wait behind a pending next().
+          debug.log('llm.stream', 'stopped', { provider: activeProvider.name, model: activeModel, turn, textChars: turnText.length });
+          try { void Promise.resolve(streamIter?.return?.(undefined)).catch(() => {}); } catch { /* detached cleanup */ }
+          throw err;
+        }
         // The failed attempt has already settled its quota signal. Re-select without replaying dispatched tools.
         if (gateToolRequests && policyEnforcedThisAttempt && !opts.signal?.aborted && pendingCalls.length === 0 && !streamEmittedImage
           && (await import('./oauth/llm-call-gate.js')).llmSignalFromError(err)) {
@@ -13207,6 +13255,7 @@ function makeCodexProvider(cfg: UCLLMConfig): LLMProvider {
   let lastInput: ResponsesInputItem[] | undefined;
   return {
     name: 'openai-codex',
+    processFreeBetweenTurns: true,
     defaultModel: model,
     available: () => hasOAuth || !!apiKey,
     async *streamChat(messages, opts = {}) {

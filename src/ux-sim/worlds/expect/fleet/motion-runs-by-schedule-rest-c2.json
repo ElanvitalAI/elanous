@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MOTION-RUNS-BY-SCHEDULE-REST-C2": {
+      "expect": "green",
+      "reason": "Saved scheduled limit remains visible after a run update",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

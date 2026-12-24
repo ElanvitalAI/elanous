@@ -39,6 +39,17 @@ describe('CHILD-HARNESS-PREGATE-FROM-HOST-2: host receipt and failure assertions
     expect(parent.RES_ADMITTED_HOSTS).toBe('outer-worker');
   });
 
+  test('a failed worker transfer does not count the origin preflight as a worker invocation', async () => {
+    const universeRoot = mkdtempSync(join(tmpdir(), 'child-pregate-scp-'));
+    tempRoots.push(universeRoot);
+    const recorder = { event: () => {} } as unknown as SimWorldScenarioContext['recorder'];
+    const result = await runChildHarnessPregateScene({ universeRoot, seed: 1, recorder, failScp: true });
+    expect(result.ok, result.ok ? undefined : result.diff ?? result.reason).toBe(true);
+    expect(result.observation?.sshFailure.gateStatus).toBe('RECEIPT_SYNC_RED');
+    expect(result.observation?.sshFailure.workerInvoked).toBe(false);
+    expect(result.observation?.sshFailure.greenReceiptExists).toBe(false);
+  });
+
   for (const [seed, expectedFailure] of [
     [1, 'host-unreachable'],
     [2, 'host-refused'],

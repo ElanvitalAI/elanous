@@ -93,7 +93,7 @@ test('proposals are frame-scoped and never write the board', async () => {
   expect(response.status).toBe(200);
   const body = await response.json() as { edits: unknown; contrast: { passes: boolean } };
   expect(body.edits).toEqual([{ layerId: 'btn', property: 'radius', before: 4, after: 16 }]);
-  expect(body.contrast.passes).toBe(false);
+  expect(body.contrast.passes).toBe(true); // no colour chosen: the canvas paints dark text on white
   expect(readFileSync(file, 'utf8')).toBe(before);
   answer = '{"edits":[{"layerId":"other","property":"radius","value":16}]}';
   const refused = await call('POST', path, deps, { action: 'propose-edit', frameId: 'f1', say: 'Round the button' });

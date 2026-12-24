@@ -18,7 +18,7 @@ loop:
     KPI world_guide_age_min.
   owner: OP
   trigger:
-    cron: '*/10 * * * *'
+    cron: '8-59/10 * * * *'
   goal:
     kind: file-mtime
     path: '{stateRoot}/loop-agents/guardian/world-guide.json'

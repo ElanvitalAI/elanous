@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-492004": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-492004 partial evidence",
+      "reason": "The requested ledger test passes, its proof scenario is registered in the supervisors pack, the exact synthetic request is deduplicated, and E4 reopens on a new head or supplied scene. Canonical board registration and downstream mail intake are not established."
+    }
+  }
+}

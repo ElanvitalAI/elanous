@@ -360,3 +360,29 @@ describe('SIM-WORLD-KERNEL', () => {
     expect(() => loadSimWorldPack('supervisors', emptyPacks)).toThrow(/empty/u);
   });
 });
+
+test('SIM-RUN-ALL-GREEN: host load lowers world concurrency and overload still starts one', async () => {
+  const { packs, run } = fixture({});
+  const worlds = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta'];
+  for (const world of worlds) writeFileSync(join(packs, `sim-world-${world}.yaml`),
+    `schema: 1\nworld: ${world}\nscenarios:\n  - { id: K01, module: ${EXAMPLE} }\n`);
+  for (const [id, capacity, expected] of [
+    ['idle', { cpus: 8, load: 0 }, 4],
+    ['busy', { cpus: 8, load: 6 }, 2],
+    ['over', { cpus: 8, load: 10 }, 1],
+    ['unknown', { cpus: 8, load: NaN }, 1],
+    ['invalid', { cpus: 0, load: 0 }, 1],
+  ] as const) {
+    let active = 0, peak = 0, calls = 0;
+    const seen: string[] = [];
+    const result = await run(id, { isolate: 'sandbox', worlds, hostCapacity: () => capacity, runPack: async (request) => {
+      seen.push(request.world);
+      calls++; active++; peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      active--; return { rows: [], events: [] };
+    } });
+    expect([peak, calls, result.worlds.length]).toEqual([expected, 6, 6]);
+    expect(seen.sort()).toEqual(['alpha', 'beta', 'delta', 'epsilon', 'gamma', 'zeta']);
+    expect(result.events.some((event) => event.kind === 'world-concurrency' && event.detail.includes(`workers ${expected} · policy 4`))).toBe(true);
+  }
+});

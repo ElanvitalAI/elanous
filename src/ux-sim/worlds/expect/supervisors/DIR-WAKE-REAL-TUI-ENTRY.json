@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/DIR-WAKE-REAL-TUI-ENTRY":{"expect":"green","greenSince":"SC-985","reason":"The shipped coordinator TUI restores a wake, opens idle mail, and a passive TUI leaves the saved wake untouched."}}}

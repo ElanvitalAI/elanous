@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: TERMINAL-KEEPS-ITS-SCREEN
+    module: src/ux-sim/sim-world/desktop/TERMINAL-KEEPS-ITS-SCREEN.ts

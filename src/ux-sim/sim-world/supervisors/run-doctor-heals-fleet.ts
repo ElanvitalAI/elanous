@@ -4,12 +4,15 @@ import { join } from 'node:path';
 import { failures } from '../../../kit/failure-inbox/index.js';
 import { takeGoalQueue } from '../../../kit/fleet-conductor/goal-queue.js';
 import type { Row } from '../../../kit/fleet-conductor/external-goal.js';
+import { loadFleetConductorPolicy, nodeHarvest, readLedger, takesSlot, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { loadJobKinds } from '../../../kit/gate-desk/live.js';
 import { fileDeskStore } from '../../../kit/gate-desk/index.js';
 import { createBody, liveDeps, type RunDoctorDeps } from '../../../loop-agent/bodies/run-doctor.js';
 import { loadCard } from '../../../loop-agent/card.js';
 import { agentHome, fileAgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent, type AgentBody } from '../../../loop-agent/runtime.js';
+import { readRunTable, writeRuns } from '../../../kit/run-table/index.js';
+import { noHqBatchResult } from '../worker/fleet-decompose.js';
 import type { SimWorldScenario } from '../types.js';
 
 const NOW = Date.parse('2026-12-23T10:43:00Z'); // the day the doctor looked at 149 fleet failures and acted on none
@@ -139,6 +142,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     d.deps.failedRuns = () => { d.clock.ms += 81_000; return []; };
     const report = await d.tick();
     assert.deepEqual(report.acted, ['run-relaunch:goal:SILENT']);
+    return report.acted;
+  }),
+  scene('RUN-DOCTOR-SEES-AN-ANSWER-NOT-TAKEN', 'A finished body whose answer HQ cannot take gives its seat back and is named, and a long quiet body is left alone', async root => {
+    // 12-24: four bodies had answered, the board did not take their pieces, and they stood as working for up to 4 hours.
+    const PARENT = 'ENT-LEDGER-UNIFY', dir = agentHome(root, 'fleet-conductor'), answer = (await noHqBatchResult(() => 0.5)).batch;
+    const goal = (id: string, batch: string) => ({ id, version: '0.4.26', kind: 'implement', world: 'ops', priority: 'P0', title: id, done: 'x', route: 'goal', why: '', goal: `Build ${id}`, status: 'placed', attempts: 0, at: ago(300), triedHosts: [], batch, host: batch });
+    const batch = (id: string, goalId: string) => ({ id, host: id, goals: [goalId], at: ago(300), state: 'placed', account: null, executionPath: 'capsule', hostClass: 'fixed' });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [PARENT]: goal(PARENT, 'answered'), LONG: goal('LONG', 'long') }, batches: { answered: batch('answered', PARENT), long: batch('long', 'LONG') }, pregates: {} }));
+    // The door gives no word at all, so the conductor asks again each round. LONG runs since five hours and says nothing.
+    const ports = { readBatch: (_host: string, id: string) => id === 'answered' ? answer : null, cellAdd: () => false, cellRefusal: () => null, boardPredecessors: () => true, crossStatus: () => new Map([[PARENT, 'open'], ['LONG', 'open']]), mail: () => true } as unknown as ConductorPorts;
+    const harvest = (min: number) => nodeHarvest({ dir, now: new Date(Date.parse(ago(min))), runId: 'sim', policy: loadFleetConductorPolicy(), ports });
+    harvest(30);
+    const d = doctor(root), first = readLedger({ dir }).batches;
+    assert.deepEqual([first.answered!.splitPendingAt, takesSlot(first.answered!), takesSlot(first.long!)], [ago(30), false, true]);
+    assert.deepEqual((await d.tick(Date.parse(ago(27)))).acted, [], 'a new one is still the conductor\'s own');
+    harvest(5);
+    const report = await d.tick(), l = readLedger({ dir });
+    assert.deepEqual([report.acted, l.batches.answered!.splitPendingAt], [[`run-escalate:goal:${PARENT}`], ago(30)]);
+    assert.deepEqual([l.goals.LONG!.status, l.batches.long!.state, l.batches.long!.splitPending], ['placed', 'placed', undefined]);
+    assert.deepEqual(failures(root).filter(r => r.ref?.startsWith('fleet-cause:')).map(r => [r.signature, r.count]), [['answer-not-taken', 1]]);
+    writeRuns(dir, l as never, new Date(NOW));
+    assert.deepEqual(Object.fromEntries(readRunTable(root, new Date(NOW)).runs.map(r => [r.goal, r.step])), { [PARENT]: 'answered, HQ has not taken it', LONG: 'working' });
+    assert.deepEqual((await d.tick(Date.parse(ago(-5)))).acted, []);   // one record, not one per look
+    // The silence has an end: three hours after the answer the goal leaves with its reason, and the long body still runs.
+    harvest(-140); assert.equal(readLedger({ dir }).goals[PARENT]!.status, 'placed');
+    harvest(-160); const end = readLedger({ dir });
+    assert.deepEqual([end.goals[PARENT]!.status === 'placed', end.batches.answered!.state, end.batches.answered!.splitPendingAt, end.goals.LONG!.status], [false, 'harvested', undefined, 'placed'], JSON.stringify(end.goals[PARENT]));
+    assert.match(end.goals[PARENT]!.summary!, /split not registered at HQ/);
     return report.acted;
   }),
 ];

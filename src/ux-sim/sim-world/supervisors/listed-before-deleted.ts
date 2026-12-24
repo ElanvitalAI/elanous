@@ -20,14 +20,14 @@ function folder(home: string, name: string): string {
   for (const f of [...files, dir]) utimesSync(f, old, old);
   return dir;
 }
-/** What `eln hand workspace gc --worktrees` does with the list: open it, run, save it. */
+/** What `eln hand workspace gc --worktrees` does with the list: open it, run, and save it when the pass deletes. */
 function gc(home: string, afterMin: number, o: { apply: boolean; line?: number; busy?: string[] }) {
   const root = join(home, 'hands'), now = new Date(NOW + afterMin * MIN); mkdirSync(root, { recursive: true });
   const list = openDeletionList(join(home, 'listed.json'), now, WAIT);
   const r = runHandWtAge({ root, homeDir: home, apply: o.apply, policy, list, ...(o.line ? { fleetBelowMb: o.line * GB } : {}) }, {
     now: () => now, freeMb: () => 36 * GB, busyPaths: () => o.busy ?? [], git: () => ({ status: 0, stdout: '' }),
     removeDir: path => { rmSync(path, { recursive: true, force: true }); return true; } });
-  list.save();
+  if (o.apply) list.save();
   return r;
 }
 
@@ -41,21 +41,21 @@ const scenes: Record<string, (dir: string) => void> = {
     assert.deepEqual([gc(home, 5 + WAIT - 1, { apply: true, line: 60 }).removed, existsSync(dir)], [[], true]);
     assert.deepEqual([gc(home, 5 + WAIT, { apply: true, line: 60 }).removed, existsSync(dir)], [[dir], false]);
   },
-  'a preview names what it shows, so the pass after the wait deletes exactly that': home => {
+  'the pass after the wait deletes exactly what the pass before it named': home => {
     const dir = folder(home, 'fc-20261222-2');
-    assert.deepEqual(gc(home, 0, { apply: false, line: 60 }).removed, [dir]);
-    const later = folder(home, 'fc-20261222-3');   // finished after the preview
+    assert.deepEqual(gc(home, 0, { apply: true, line: 60 }).waiting, [dir]);
+    const later = folder(home, 'fc-20261222-3');   // finished after that pass
     assert.deepEqual([gc(home, WAIT, { apply: true, line: 60 }).removed, existsSync(later)], [[dir], true]);
   },
   'another folder under a listed name was never listed': home => {
     const dir = folder(home, 'fc-20261222-4');
-    gc(home, 0, { apply: false, line: 60 });
+    gc(home, 0, { apply: true, line: 60 });
     renameSync(dir, join(home, 'moved')); folder(home, 'fc-20261222-4');
     assert.deepEqual([gc(home, WAIT, { apply: true, line: 60 }).removed, existsSync(dir)], [[], true]);
   },
   'a listed folder that works again is left, and an unreadable list deletes nothing': home => {
     const dir = folder(home, 'fc-20261222-5');
-    gc(home, 0, { apply: false, line: 60 });
+    gc(home, 0, { apply: true, line: 60 });
     assert.deepEqual(gc(home, WAIT, { apply: true, line: 60, busy: [dir] }).removed, []);
     writeFileSync(join(home, 'listed.json'), '{ half a fi');
     assert.deepEqual([gc(home, WAIT, { apply: true, line: 60 }).removed, existsSync(dir)], [[], true]);
@@ -76,7 +76,7 @@ const scenes: Record<string, (dir: string) => void> = {
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'LISTED-BEFORE-DELETED', title: 'A clean-up deletes only what an earlier list named',
+  id: 'LISTED-BEFORE-DELETED', title: 'A clean-up deletes only what an earlier pass named',
   async run(ctx) {
     try {
       for (const [i, [name, scene]] of Object.entries(scenes).entries()) {

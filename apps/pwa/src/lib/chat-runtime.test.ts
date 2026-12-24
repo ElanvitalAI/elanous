@@ -627,6 +627,22 @@ function chunkUpdate(sessionId: string, update: Record<string, unknown>): AcpFra
 }
 
 describe('runChatTurnAcp — CV-1b chat self-turn ACP path', () => {
+  it('keeps progress running and counts the eventual result on the local turn', async () => {
+    const handle = makeProgrammableAcp();
+    handle.programNext('session/prompt', [
+      chunkUpdate('sess-progress', { sessionUpdate: 'tool_call', toolCallId: 'search', title: 'OmniSearch' }),
+      chunkUpdate('sess-progress', { sessionUpdate: 'tool_call_update', toolCallId: 'search', status: 'in_progress' }),
+      chunkUpdate('sess-progress', { sessionUpdate: 'tool_call_update', toolCallId: 'search', status: 'completed', rawOutput: {
+        metadata: { perEngine: { firecrawl: { hits: 1 } } },
+      } }),
+    ], { stopReason: 'end_turn' });
+    const states: string[] = [];
+    const { message } = await runChatTurnAcp(handle.acp, 'search', makeAcpCtx('sess-progress'), {
+      onPartialBlocks: blocks => { const tool = blocks.find(b => b.kind === 'tool_use'); if (tool?.kind === 'tool_use') states.push(tool.status); },
+    });
+    expect(states).toEqual(['running', 'running', 'done']);
+    expect(message.sourceUsage).toEqual({ firecrawl: 1, grok: 0, market: 0 });
+  });
   it('carries actual tool-result source counts to the final webchat message once per call', async () => {
     const handle = makeProgrammableAcp();
     handle.programNext('session/prompt', [
@@ -742,7 +758,7 @@ describe('runChatTurnAcp — CV-1b chat self-turn ACP path', () => {
     expect(handle.sentRpcs).toHaveLength(1);
     expect(handle.sentRpcs[0]).toEqual({
       method: 'session/prompt',
-      params: { sessionId: 'sess-A', prompt: [{ type: 'text', text: 'hello' }] },
+      params: { sessionId: 'sess-A', prompt: [{ type: 'text', text: 'hello' }], _meta: { elanous: { chatWidgets: true } } },
     });
     expect(partials).toEqual(['Hello ', 'Hello world']);
     expect(result.message.text).toBe('Hello world');
@@ -867,6 +883,7 @@ describe('runChatTurnAcp — CV-1b chat self-turn ACP path', () => {
     expect(handle.sentRpcs[0]!.params).toEqual({
       sessionId: 'sess-E',
       prompt: userContent,
+      _meta: { elanous: { chatWidgets: true } },
     });
   });
 
@@ -913,6 +930,31 @@ describe('runChatTurnAcp — CV-1b chat self-turn ACP path', () => {
 });
 
 describe('runAcpForeignTurnObserver — CV-1 cross-surface mirror', () => {
+  it('starts an attached turn with the server snapshot and appends later text', () => {
+    const { acp, emit } = makeMockAcp();
+    let latest: ChatBlock[] = [];
+    const dispose = runAcpForeignTurnObserver(acp, 'sess-reload', {
+      onPlaceholder: () => 'ph-reload',
+      onPartialBlocks: (_id, blocks) => { latest = blocks; },
+    });
+    emit(chunkUpdate('sess-reload', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' }, _meta: { elanousTurn: { phase: 'begin', text: 'half answer' } } }));
+    expect(latest).toEqual([{ kind: 'text', text: 'half answer' }]);
+    emit(chunkUpdate('sess-reload', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' continues' } }));
+    expect(latest).toEqual([{ kind: 'text', text: 'half answer continues' }]);
+    dispose();
+  });
+  it('shows schedule proposals from another chat surface', () => {
+    const { acp, emit } = makeMockAcp();
+    let latest: ChatBlock[] = [];
+    const dispose = runAcpForeignTurnObserver(acp, 'schedule-foreign', {
+      onPlaceholder: () => 'p', onPartialBlocks: (_id, blocks) => { latest = blocks; },
+    });
+    const proposal = { id: 'abc', title: 'Daily report', action: { kind: 'prompt', text: 'Report' }, rule: '0 9 * * *', timezone: 'Asia/Seoul', humanRule: 'Every day 09:00 KST', actionSummary: 'Report', nextRuns: ['2026-12-25T00:00:00.000Z'] };
+    emit(chunkUpdate('schedule-foreign', { sessionUpdate: 'tool_call', toolCallId: 's1', title: 'propose_schedule' }));
+    emit(chunkUpdate('schedule-foreign', { sessionUpdate: 'tool_call_update', toolCallId: 's1', title: 'Done', status: 'completed', rawOutput: { proposal } }));
+    expect(latest.find(block => block.kind === 'schedule')).toEqual({ kind: 'schedule', proposal });
+    dispose();
+  });
   it('waits for the explicit webterm turn end despite a long quiet gap', async () => {
     const { acp, emit } = makeMockAcp();
     const finalized: string[] = [];
@@ -1022,6 +1064,15 @@ describe('runAcpForeignTurnObserver — CV-1 cross-surface mirror', () => {
     expect(completed).toEqual([{ id: 'ph-close', reason: 'error' }]);
     dispose();
     expect(completed).toHaveLength(1);
+  });
+  it('shows the line an Automation sends, and not a line another window typed', () => {
+    const { acp, emit } = makeMockAcp();
+    const lines: string[] = [];
+    const dispose = runAcpForeignTurnObserver(acp, 'sess-auto', { onPlaceholder: () => 'p-auto', onPartialBlocks: () => {}, onAutomationLine: (text) => { lines.push(text); } });
+    emit(chunkUpdate('sess-auto', { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'typed elsewhere' } }));
+    emit(chunkUpdate('sess-auto', { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '자동 실행: 정리' }, _meta: { elanousAutomation: true } }));
+    expect(lines).toEqual(['자동 실행: 정리']);
+    dispose();
   });
   it('keeps an app_deploy receipt when the completion title changes', () => {
     const { acp, emit } = makeMockAcp();
@@ -1179,6 +1230,19 @@ describe('runAcpForeignTurnObserver — CV-1 cross-surface mirror', () => {
       },
     });
     expect(placeholders).toEqual(['ph-0', 'ph-1']);
+    dispose();
+  });
+
+  it('keeps a running tool running across progress updates', () => {
+    const { acp, emit } = makeMockAcp();
+    let blocks: ChatBlock[] = [];
+    const dispose = runAcpForeignTurnObserver(acp, 'sess-progress', {
+      onPlaceholder: () => 'p1', onPartialBlocks: (_id, next) => { blocks = next; },
+    });
+    emit(chunkUpdate('sess-progress', { sessionUpdate: 'tool_call', toolCallId: 'a', title: 'Agent' }));
+    emit(chunkUpdate('sess-progress', { sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'in_progress', title: 'Working' }));
+    expect(blocks[0]).toMatchObject({ id: 'a', status: 'running' });
+    expect((blocks[0] as Extract<ChatBlock, { kind: 'tool_use' }>).endedAt).toBeUndefined();
     dispose();
   });
 

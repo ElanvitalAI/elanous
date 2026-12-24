@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withFileLockSync } from '../storage/file-lock.js';
-import type { CarriedWait, UpdateResultRow } from './update-all.js';
+import type { BuildCounts, CarriedWait, UpdateResultRow } from './update-all.js';
 import { appendAuditSafe, AUDIT_KEEP } from '../kit/audit-ledger/index.js';
 
 export interface UpdateAllWaveHistory {
@@ -56,6 +56,8 @@ export interface UpdateWave {
   readonly schema: typeof WAVE_SCHEMA;
   /** The desired build this wave moves seats to (set by the enumerate node). */
   desired: string | null;
+  startBuildCounts?: BuildCounts;
+  endBuildCounts?: BuildCounts;
   installed: string | null;
   actor: string | null;
   actorBasis: string | null;
@@ -64,6 +66,8 @@ export interface UpdateWave {
   phase: WavePhase;
   reason: string | null;
   backgroundId?: string;
+  expectedDesired?: string;
+  installWait?: { desired: string; since: string };
   waveId?: string;
   startedAt: string;
   updatedAt: string;

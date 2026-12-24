@@ -8,6 +8,9 @@ regression_reasons: [verify/focused-red, verify/tsc-red, pr/head-mismatch, launc
 environment_reasons: [place/no-room, place/not-eligible, host/disk, host/fetch-lock, host/unreachable, brain/relay-unreachable, brain/account-gate,
   brain/tier-unavailable, verify/wall-timeout, pr/open-failed, harvest/connection-closed, harvest/lease-expired,
   canary/next-install-due]
+# CANARY-FAIL-REACHES-ITS-OWNER: a failure outside this list goes to the failure inbox as a fault of ours (RECOVERY); one inside goes to the host's
+# owner (HEAL). `tell` gets one line per install once every probe has its result: how many passed, and why the others did not.
+tell: [DIRECTOR]
 pass: { stage: S10, reason: ok }
 goals:
   - { kind: implement, task: Create the probe file. }

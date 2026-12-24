@@ -16,7 +16,7 @@ const fact = (seed: number): HostFact => ({ host: `sim-win-${seed}`, roles: ['re
 const answer = (patch: Record<string, string> = {}) => Object.entries({ os: 'Windows', arch: 'AMD64', bun: '1.3.4',
   node: `v${policy.nodeMinMajor}.0.0`, git: 'git version 2.49.0.windows.1', repo: 'C:/Users/sim/source/checkout',
   head_epoch: String(epoch), disk_free_kb: '104857600.00', mem_total_kb: '16777216.00', epoch: String(epoch),
-  codex: 'ok', claude: 'ok', agy: 'ok', defender: 'ok', long_paths: 'ok', ...patch }).map(([k, v]) => `${k}=${v}`).join('\r\n');
+  codex: 'ok', claude: 'ok', agy: 'ok', pty_spawn: 'ok', defender: 'ok', long_paths: 'ok', ...patch }).map(([k, v]) => `${k}=${v}`).join('\r\n');
 const psBody = (script: string) => Buffer.from(readinessArgv(script).at(-1)!, 'base64').toString('utf16le');
 const isPS = (script: string) => readinessArgv(script)[0] === 'cmd' && psBody(script).includes('Emit os Windows');
 async function measure(ctx: SimWorldScenarioContext, patch: Record<string, string> = {}, untagged = false, mutate = false) {
@@ -43,6 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     const sync = sweepHostSync(good.deps, good.host, (_h, script) => ({ status: 0, stdout: isPS(script) ? answer() : '', stderr: '', startMs: now.getTime(), endMs: now.getTime() }));
     const body = psBody(good.calls[0]!);
     const ok = r.outcome === 'ready' && sync.outcome === 'ready' && good.calls.length === 1 && isPS(good.calls[0]!)
+      && body.includes('Emit pty_spawn $pty') && body.includes('require("node-pty").spawn("cmd.exe"')
       && body.includes('InvariantCulture') && body.includes(bundledGitPolicy().root) && body.includes(bundledGitPolicy().git_rel) && body.includes('LongPathsEnabled')
       && !!readinessBlocks(good.host, 'review', { ...policy, windows: { ...policy.windows!, purposes: ['mission'] } }, null)
       && ['review', 'mission'].every(p => blocked(p) === null) && ['pregate', 'tsc', 'test-run'].every(p => !!blocked(p))
@@ -52,10 +53,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   } },
   { id: 'WIN-READINESS-HAZARDS', title: 'L2: Windows Defender, long paths and stale checkout refuse admission', async run(ctx) {
     const healthy = await measure(ctx);
+    const badPty = await measure(ctx, { pty_spawn: 'failed' });
     const bad = await measure(ctx, { defender: 'scan-enabled', long_paths: 'disabled', head_epoch: String(epoch - (policy.maxRepoLagH + 1) * 3600) });
     const failed = bad.report.results[0]!.failed;
     ctx.recorder.event('windows-hazards', { failed });
-    return outcome(healthy.report.results[0]?.outcome === 'ready' && ['defender', 'long_paths', 'repo_fresh'].every(id => failed.includes(id))
+    return outcome(healthy.report.results[0]?.outcome === 'ready' && badPty.report.results[0]?.failed.includes('pty_spawn') === true && ['defender', 'long_paths', 'repo_fresh'].every(id => failed.includes(id))
       && !!readinessBlocks(bad.host, 'review', policy, null), { healthy: healthy.report.results[0]?.outcome, failed });
   } },
   { id: 'WIN-READINESS-TAG-TRANSITION', title: 'L2: untagged discovery and onboarding invalidate admission until fresh tagged probe', async run(ctx) {

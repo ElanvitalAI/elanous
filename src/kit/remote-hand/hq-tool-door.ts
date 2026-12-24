@@ -93,7 +93,7 @@ export async function runHqToolDoor(runtimeId: string, input: { argsB64: string;
     const { latestState, readLocalLlmPolicyEvents, foldOverrides } = require('../resource-facts/llm-decide.js') as typeof import('../resource-facts/llm-decide.js');
     const { events, warning } = readLocalLlmPolicyEvents();
     const state = latestState(events);
-    const overrides = foldOverrides(events, state, new Date()).active;
+    const overrides = foldOverrides(events, state, new Date((deps.now ?? Date.now)())).active;
     return { answer: warning ? { ok: false, error: warning } : { ok: true, result: overrides.length ? { state, overrides } : state }, exit: 0 };
   }
   if (runtimeId === HQ_ACCOUNT_PACE) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-AA905C03C00B52C5BFC4-82": {
+      "expect": "green",
+      "reason": "Only comparable shard attempts trigger a host incident.",
+      "greenSince": "2026-12-21 FU-RECOVERY-AA905C03C00B52C5BFC4-82"
+    }
+  }
+}

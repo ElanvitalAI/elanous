@@ -30,7 +30,7 @@ function dockerInstructions(docker: string) {
 }
 
 export function checkPublicBuild(docker: string, policySource: string): void {
-  const { cudaImage, binarySource, dinoRepo, dinoSecret, dinoLicense } = parse(policySource).publicBuild;
+  const { cudaImage, binarySource, dinoRepo, dinoSecret } = parse(policySource).publicBuild;
   const instructions = dockerInstructions(docker);
   const bases = instructions.filter(item => item.instruction === "FROM");
   const image = (item: typeof bases[number] | undefined) => item?.words.find(word => !word.startsWith("--"));
@@ -44,14 +44,12 @@ export function checkPublicBuild(docker: string, policySource: string): void {
     && item.words.includes("HF_HUB_OFFLINE=1"))) {
     throw new Error("Final stage must load the official DINOv3 checkpoint offline");
   }
-  const fetch = instructions.find(item => item.instruction === "RUN"
-    && item.words.includes(`--mount=type=secret,id=${dinoSecret},required=true`));
-  if (!fetch?.body.includes(`/run/secrets/${dinoSecret}`) || !fetch.body.includes(dinoLicense)
-    || !fetch.body.includes("snapshot_download(") || !fetch.body.includes('snapshot / "LICENSE.md"')
-    || !instructions.some(item => item.instruction === "ENV" && item.words.includes(`DINOV3_REPO=${dinoRepo}`))
-    || !finalStage.some(item => item.instruction === "COPY" && item.words.slice(-2).join(" ") === "/licenses /licenses")) {
-    throw new Error("Official DINOv3 needs a required build secret and an accompanying contract");
+  // Gated weights must not be downloaded at build time or copied from the donor.
+  if (instructions.some(item => item.body.includes(`id=${dinoSecret}`) || item.body.includes("DOWNLOAD_DINO"))
+    || !finalStage.some(item => item.instruction === "COPY" && item.body.includes("runpod-image/stage.py"))) {
+    throw new Error("Official DINOv3 must be staged from the user's account at runtime, not baked into the image");
   }
+
 }
 
 export function buildParts(docker: string, ...pythonFiles: string[]): Set<string> {
@@ -174,7 +172,7 @@ import stat
 import subprocess
 import sys
 
-cache, dino, license_path = sys.argv[1:]
+cache, dino = sys.argv[1:]
 result = []
 python = json.loads(subprocess.check_output(
     [sys.executable, "-m", "pip", "list", "--format=json"], text=True))
@@ -198,7 +196,6 @@ def sha256(file):
     return digest.hexdigest()
 
 root = Path(cache)
-dino_license = None
 referenced_blobs = set()
 for repo in sorted(root.glob("models--*--*")):
     name = repo.name.removeprefix("models--").replace("--", "/")
@@ -214,16 +211,14 @@ for repo in sorted(root.glob("models--*--*")):
             path = file.relative_to(snap).as_posix()
             digest = sha256(file)
             result.append(f"snapshot:{name}@{snap.name}/{path}#sha256:{digest}")
-            if name == dino and snap.name == revision and path == "LICENSE.md":
-                dino_license = digest
+            if name == dino:
+                raise SystemExit("DINOv3 must not be baked into the image")
     if not (repo / "snapshots" / revision).is_dir():
         raise SystemExit(f"Unresolved default model revision: {name}")
 
 actual_blobs = {p for p in root.glob("*/blobs/*") if p.is_file()}
 if actual_blobs != referenced_blobs:
     raise SystemExit("Model cache contains unreferenced blobs")
-if dino_license is None or dino_license != sha256(Path(license_path)):
-    raise SystemExit("Bundled DINOv3 contract differs from the official cached snapshot")
 
 # Scan the merged filesystem. lstat also detects symlink names without following them.
 for parent, dirs, files in os.walk("/"):
@@ -247,13 +242,13 @@ if (import.meta.main) {
   const parts = buildParts(dockerfile, read("uv_bake.py"), read("handler.py"), read("forbidden_parts.py"));
   compareParts(parts, staticAuditKeys(audit));
   if (image) {
-    const { modelCache, dinoRepo, dinoLicense } = parse(policy).publicBuild;
+    const { modelCache, dinoRepo } = parse(policy).publicBuild;
     const inspection = Bun.spawnSync(["docker", "image", "inspect", "--format={{.Id}}", image]);
     if (inspection.exitCode !== 0) throw new Error(inspection.stderr.toString());
     const imageId = inspection.stdout.toString().trim();
     const inventory = Bun.spawnSync([
       "docker", "run", "--rm", "--pull=never", "--network=none",
-      "--entrypoint=/opt/venv/bin/python", imageId, "-c", imageInventory, modelCache, dinoRepo, dinoLicense,
+      "--entrypoint=/opt/venv/bin/python", imageId, "-c", imageInventory, modelCache, dinoRepo,
     ], { stderr: "inherit" });
     if (inventory.exitCode !== 0) throw new Error("Could not inventory the worker image");
     const artifacts: string[] = JSON.parse(inventory.stdout.toString());

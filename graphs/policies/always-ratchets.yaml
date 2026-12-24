@@ -9,7 +9,7 @@ tests:
   - test/rules-contract.test.ts
   - scripts/ci-isolation-hardcode-gate.test.ts
   - src/self-implement/l8-merge-queue.test.ts
-  - scripts/ratchets/*.test.ts
+  - scripts/ratchets/*.test.ts # Includes one-box-list.test.ts and old-graph-form.test.ts: new old-form graphs are refused.
   - src/instance/*ratchet*.test.ts
   - src/self-implement/graph-engine-map.test.ts
   - src/self-implement/elanous-tui-spawn-identity.test.ts

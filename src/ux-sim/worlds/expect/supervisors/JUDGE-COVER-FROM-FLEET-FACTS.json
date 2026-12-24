@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-COVER-FROM-FLEET-FACTS": {
+      "expect": "green",
+      "greenSince": "2026-12-23 SC-1023",
+      "reason": "Headquarters and fleet facts agree only for a landed, bound, green and readable repair."
+    }
+  }
+}

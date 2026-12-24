@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GRID-GREEN-MEASURE-RUNS
+    module: src/ux-sim/sim-world/fleet/GRID-GREEN-MEASURE-RUNS.ts

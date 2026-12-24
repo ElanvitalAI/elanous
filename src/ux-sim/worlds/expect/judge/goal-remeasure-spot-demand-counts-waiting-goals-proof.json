@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GOAL-REMEASURE-SPOT-DEMAND-COUNTS-WAITING-GOALS-PROOF": {
+      "expect": "green",
+      "reason": "Waiting goals beyond free seats remain demand after a time-limited refill.",
+      "greenSince": "2026-12-24 REMEASURE-SPOT-DEMAND-COUNTS-WAITING-GOALS"
+    }
+  }
+}

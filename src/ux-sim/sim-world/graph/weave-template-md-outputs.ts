@@ -56,7 +56,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const root = ctx.universeRoot;
     const { graphPath, checks } = await installMdOutputsTemplate(root);
-    const installed = assertInstalledGraphProvider(graphPath, dirname(dirname(graphPath)), root);
+    let installed: ReturnType<typeof assertInstalledGraphProvider>;
+    try { installed = assertInstalledGraphProvider(graphPath, dirname(dirname(graphPath)), root); }
+    catch (error) {
+      const failure = `C1 the template was put into an empty workspace: expected installed, observed ${JSON.stringify(String(error))}`;
+      return { ok: false, reason: failure, diff: failure };
+    }
     const receipt = await readFile(new URL('./weave-template-md-outputs.fixture.yaml', import.meta.url), 'utf8');
     const { url } = parse(receipt) as { url: string };
     const input = { title: `Cover ${ctx.seed}`, markdown: [
@@ -82,7 +87,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const stopped = await simCli(['graph', 'run', graphPath, '--json', '--input', JSON.stringify(input)], {
       allowPaths: [['graph', 'run']], stateRoot: root,
     });
-    if (stopped.exitCode !== 0) return { ok: false, diff: stopped.stderr, reason: 'Installed graph CLI run failed' };
+    if (stopped.exitCode !== 0) {
+      const rendered = output(published, 'render')?.result;
+      const seen = [!!rendered?.pdf, !!rendered?.web];
+      const failures: string[] = [];
+      if (!seen[0] || !seen[1]) failures.push(`U1 kinds of output made from the sample text: expected 2, observed ${seen.filter(Boolean).length}`);
+      if (!seen[0]) failures.push('C1 a PDF file written: expected true, observed false');
+      if (!seen[1]) failures.push('C1 a web page written: expected true, observed false');
+      failures.push(`whole result: expected CLI exit 0, observed ${stopped.exitCode} ${JSON.stringify(stopped.stderr)}`);
+      return { ok: false, reason: failures[0], diff: failures.join('. ') };
+    }
     const parked = JSON.parse(stopped.stdout) as GraphRunState;
     // approved, but no publisher is configured on this host → the publish refusal waits for a person
     const unprovided = await decided(parked.runId, 'approved', createMdOutputsRegistry(root), parked);
@@ -90,8 +104,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const artifacts = async (state: GraphRunState) => {
       const value = output(state, 'render')?.result;
       const [pdf, web] = await Promise.all([
-        value?.pdf ? readFile(value.pdf) : undefined,
-        value?.web ? readFile(value.web) : undefined,
+        value?.pdf ? readFile(value.pdf).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; }) : undefined,
+        value?.web ? readFile(value.web).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; }) : undefined,
       ]);
       const body = web?.toString();
       return { pdf: pdf?.subarray(0, 5).toString() === '%PDF-' && await inspectPdf(pdf, url),
@@ -122,7 +136,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       stopped: { status: 'awaiting-approval', path: ['render', 'approve-publish', 'publish', 'publisher-needed'], pdf: rendered, web: true, refusal: 'unprovided' },
     };
     ctx.recorder.event('graph.md-outputs', { actual, expected });
-    return JSON.stringify(actual) === JSON.stringify(expected)
-      ? { ok: true } : { ok: false, reason: 'S16 run mismatch', diff: JSON.stringify({ actual, expected }) };
+    const failures: string[] = [];
+    const equal = (part: string, want: unknown, got: unknown) => {
+      if (JSON.stringify(want) !== JSON.stringify(got))
+        failures.push(`${part}: expected ${JSON.stringify(want)}, observed ${JSON.stringify(got)}`);
+    };
+    equal('C1 graph file found after the template was put in', expected.installed, actual.installed);
+    equal('C1 the PDF file in the run output', expected.success.pdf, actual.success.pdf);
+    equal('C1 a web page in the run output', expected.success.web, actual.success.web);
+    equal('U1 kinds of output made from the sample text', 2, Number(!!actual.success.pdf) + Number(actual.success.web));
+    equal('U1 files the fake provider received', expected.success.uploaded, actual.success.uploaded);
+    equal('U1 address the fake provider gave back', expected.success.url, actual.success.url);
+    equal('whole result', [expected.success.uploaded, expected.success.url], [actual.success.uploaded, actual.success.url]);
+    equal('C1 address after the upload', expected.success.url, actual.success.url);
+    equal('whole result', expected, actual);
+    return failures.length ? { ok: false, reason: failures[0], diff: failures.join('. ') } : { ok: true };
   },
 }];

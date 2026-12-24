@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: COREFIX-52243
+    module: src/ux-sim/sim-world/land/corefix-52243.ts

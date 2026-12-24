@@ -2,13 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { graphDocument } from '../graph-v2/graph-document.js';
 import { policiesDir } from '../kit/ops-values/reader.js';
 import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../self-implement/graph-yaml.js';
 import { argAdjustmentPolicy, withArgNodeAdjustments, type ArgNodeAdjustment } from './arg-node-adjustment.js';
 import type { InProcessHandler } from './in-process-registry.js';
 import { runGraph } from './runner.js';
 
-export interface ArgVariantAbPolicy { readonly minTrials: number; readonly maxTrials: number; readonly tieBand: number; readonly minThroughputRatio: number; readonly trialTimeoutMs: number }
+export interface ArgVariantAbPolicy { readonly minTrials: number; readonly maxTrials: number; readonly tieBand: number; readonly minThroughputRatio: number; readonly trialTimeoutMs: number; readonly preWork?: { readonly graph: string; readonly entry: string; readonly work: string; readonly terminals: readonly string[] } }
 export interface ArgVariantTrialResult { readonly seed: number; readonly ok: boolean; readonly status: string; readonly throughput: number; readonly path: readonly string[]; readonly error?: string }
 export type ArgVariantAbVerdict = 'b-better' | 'a-better' | 'tie' | 'b-regressed' | 'invalid';
 export interface ArgVariantAbComparison {
@@ -46,26 +47,41 @@ export function loadArgVariantAbPolicy(policyPath = join(policiesDir(), 'arg-nod
     return v;
   };
   const minTrials = clamp(Math.floor(finite('min_trials')), 1, 10);
+  const p = ab.pre_work as Record<string, unknown> | undefined;
+  if (p !== undefined && (!p || typeof p !== 'object' || typeof p.graph !== 'string' || !p.graph || typeof p.entry !== 'string' || !p.entry || typeof p.work !== 'string' || !p.work || !Array.isArray(p.terminals) || !p.terminals.length || p.terminals.some(x => typeof x !== 'string' || !x))) throw new Error('Invalid ARG variant A/B pre_work policy');
   return { minTrials, maxTrials: clamp(Math.floor(finite('max_trials')), minTrials, 20), tieBand: clamp(finite('tie_band'), 0, 1),
-    minThroughputRatio: clamp(finite('min_throughput_ratio'), 1, 100), trialTimeoutMs: clamp(Math.floor(finite('trial_timeout_ms')), 10, 2 ** 31 - 1) };
+    minThroughputRatio: clamp(finite('min_throughput_ratio'), 1, 100), trialTimeoutMs: clamp(Math.floor(finite('trial_timeout_ms')), 10, 2 ** 31 - 1),
+    ...(p ? { preWork: { graph: p.graph as string, entry: p.entry as string, work: p.work as string, terminals: p.terminals as string[] } } : {}) };
 }
 
 /** Pure paired comparison of baseline (A) vs candidate variant (B) trials against policy thresholds. */
 export function compareArgVariantRuns(
   baseline: readonly ArgVariantTrialResult[], candidate: readonly ArgVariantTrialResult[],
-  policy: Pick<ArgVariantAbPolicy, 'tieBand' | 'minThroughputRatio'>,
+  policy: Pick<ArgVariantAbPolicy, 'tieBand' | 'minThroughputRatio'> & Partial<Pick<ArgVariantAbPolicy, 'minTrials' | 'preWork'>>,
+  graphId?: string,
 ): { comparison: ArgVariantAbComparison; verdict: ArgVariantAbVerdict; promote: boolean; rationale: string } {
   const empty: ArgVariantAbComparison = { runs: 0, passA: 0, passB: 0, bNewFailures: [], throughputBefore: 0,
     throughputAfter: 0, throughputRatio: null, tieBand: policy.tieBand, minThroughputRatio: policy.minThroughputRatio };
   if (baseline.length === 0 || baseline.length !== candidate.length)
     return { comparison: empty, verdict: 'invalid', promote: false, rationale: 'Paired A/B trials are missing or mismatched' };
   const bySeedB = new Map(candidate.map(row => [row.seed, row]));
+  if (bySeedB.size !== candidate.length || new Set(baseline.map(row => row.seed)).size !== baseline.length)
+    return { comparison: empty, verdict: 'invalid', promote: false, rationale: 'Duplicate paired trial seed' };
   let passA = 0, passB = 0, throughputBefore = 0, throughputAfter = 0;
+  let runs = 0;
   const bNewFailures: number[] = [];
   for (const rowA of baseline) {
     const rowB = bySeedB.get(rowA.seed);
-    if (!rowB || !Number.isFinite(rowA.throughput) || !Number.isFinite(rowB.throughput) || rowA.throughput < 0 || rowB.throughput < 0)
+    if (!rowB || rowA.error || rowA.status === 'timeout' || (!rowA.ok && (rowB.error || rowB.status === 'timeout')) ||
+        !Number.isFinite(rowA.throughput) || !Number.isFinite(rowB.throughput) || rowA.throughput < 0 || rowB.throughput < 0)
       return { comparison: empty, verdict: 'invalid', promote: false, rationale: 'Invalid paired trial seed or throughput measurement' };
+    if (policy.preWork && graphId === policy.preWork.graph) {
+      const pre = policy.preWork;
+      const beforeWork = (row: ArgVariantTrialResult) => !row.error && row.status === 'failed' && row.path[0] === pre.entry &&
+        pre.terminals.includes(row.path.at(-1) ?? '') && !row.path.includes(pre.work);
+      if (beforeWork(rowA) || beforeWork(rowB)) continue;
+    }
+    runs++;
     if (rowA.ok) passA += 1;
     if (rowB.ok) passB += 1;
     if (rowA.ok && !rowB.ok) bNewFailures.push(rowA.seed);
@@ -73,8 +89,9 @@ export function compareArgVariantRuns(
     throughputAfter += rowB.throughput;
   }
   const throughputRatio = throughputBefore > 0 ? round(throughputAfter / throughputBefore) : null;
-  const comparison: ArgVariantAbComparison = { runs: baseline.length, passA, passB, bNewFailures, throughputBefore,
+  const comparison: ArgVariantAbComparison = { runs, passA, passB, bNewFailures, throughputBefore,
     throughputAfter, throughputRatio, tieBand: policy.tieBand, minThroughputRatio: policy.minThroughputRatio };
+  if (runs < (policy.minTrials ?? 1)) return { comparison, verdict: 'invalid', promote: false, rationale: 'Too few eligible paired trials' };
   if (bNewFailures.length > 0) return { comparison, verdict: 'b-regressed', promote: false, rationale: 'Candidate variant B failed a trial that baseline A passed' };
   if (passB < passA) return { comparison, verdict: 'b-regressed', promote: false, rationale: 'Candidate variant B completed fewer trials than baseline A' };
   if (throughputRatio !== null && throughputRatio < 1 - policy.tieBand) return { comparison, verdict: 'b-regressed', promote: false, rationale: 'Candidate variant B throughput regressed beyond the tie band' };
@@ -86,8 +103,8 @@ export function compareArgVariantRuns(
   return { comparison, verdict: 'tie', promote: false, rationale: 'Candidate variant B throughput stayed within the tie band' };
 }
 
-function materializeCandidateYaml(sourceYaml: string, adjusted: GraphTemplateSpec, edits: readonly ArgNodeAdjustment[]): string {
-  const doc = parseYaml(sourceYaml) as Record<string, unknown>;
+function materializeCandidateYaml(sourceYaml: string, file: string, adjusted: GraphTemplateSpec, edits: readonly ArgNodeAdjustment[]): string {
+  const doc = graphDocument(sourceYaml, file) as Record<string, unknown>;
   const byId = new Map((Array.isArray(doc.nodes) ? (doc.nodes as Record<string, unknown>[]) : []).map(n => [String(n.node_id ?? ''), n]));
   const cloneSources = new Map(edits.map(e => [e.nodeId, e.sourceNodeId]));
   return stringifyYaml({
@@ -151,7 +168,7 @@ export async function runArgVariantAb(request: ArgVariantAbRequest): Promise<{ r
   catch (error) { return record([], [], emptyComparison, 'invalid', false, error instanceof Error ? error.message : String(error)); }
   const runDir = join(abRoot, abId), candidateDir = join(runDir, 'candidate'), candidatePath = join(candidateDir, 'graph.yaml');
   mkdirSync(candidateDir, { recursive: true });
-  writeFileSync(candidatePath, materializeCandidateYaml(sourceYaml, adjusted, request.edits));
+  writeFileSync(candidatePath, materializeCandidateYaml(sourceYaml, request.targetGraphPath, adjusted, request.edits));
   const siblingRecipes = join(dirname(request.targetGraphPath), 'recipes.yaml');
   if (existsSync(siblingRecipes)) copyFileSync(siblingRecipes, join(candidateDir, 'recipes.yaml'));
   else writeFileSync(join(candidateDir, 'recipes.yaml'), '{}\n');
@@ -160,7 +177,7 @@ export async function runArgVariantAb(request: ArgVariantAbRequest): Promise<{ r
     const baselineDir = join(runDir, 'baseline');
     mkdirSync(baselineDir, { recursive: true });
     baselinePath = join(baselineDir, 'graph.yaml');
-    writeFileSync(baselinePath, materializeCandidateYaml(sourceYaml, request.baselineGraph, []));
+    writeFileSync(baselinePath, materializeCandidateYaml(sourceYaml, request.targetGraphPath, request.baselineGraph, []));
     copyFileSync(join(candidateDir, 'recipes.yaml'), join(baselineDir, 'recipes.yaml'));
   }
   const baseline: ArgVariantTrialResult[] = [], candidate: ArgVariantTrialResult[] = [];
@@ -168,6 +185,6 @@ export async function runArgVariantAb(request: ArgVariantAbRequest): Promise<{ r
     baseline.push(await runOneTrial(baselinePath, 'a', seed, join(runDir, `trial-${seed}`, 'a'), policy.trialTimeoutMs, request.createTrialHandlers));
     candidate.push(await runOneTrial(candidatePath, 'b', seed, join(runDir, `trial-${seed}`, 'b'), policy.trialTimeoutMs, request.createTrialHandlers));
   }
-  const { comparison, verdict, promote, rationale } = compareArgVariantRuns(baseline, candidate, policy);
+  const { comparison, verdict, promote, rationale } = compareArgVariantRuns(baseline, candidate, policy, graphId);
   return record(baseline, candidate, comparison, verdict, promote, rationale);
 }

@@ -92,7 +92,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ],
       resetStep: (body, step) => { resetCalls.push({ id: body.id, step }); },
       queuePatrol: { queueFile, trainLedger, verifyReplay: sha => sha === simReplaySha },
-      alert: (to, body, key) => { alerts.push({ to, body, key }); },
+      alert: (to, body, key) => { alerts.push({ to, body, key }); return 1; },
     });
 
     const receipt = readQueueTreatmentEvents(stateRoot).find(r => r.outcome === 'success');
@@ -159,7 +159,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         observed: [baseBody('fleet-cap', 'capsule')],
         resetStep: () => {},
         queuePatrol: { queueFile, trainLedger, verifyReplay: sha => sha === simReplaySha },
-        alert: (to, body, key) => { alerts.push({ to, body, key }); },
+        alert: (to, body, key) => { alerts.push({ to, body, key }); return 1; },
       });
       if (attempt.immune.refused[0]?.reason !== 'requeue-unverified') {
         return simWorldFailure(`Expected failed write ${i} during storm setup, got ${JSON.stringify(attempt.immune)}`);
@@ -179,7 +179,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       observed: [baseBody('fleet-cap', 'capsule')],
       resetStep: () => {},
       queuePatrol: { queueFile, trainLedger, verifyReplay: sha => sha === simReplaySha },
-      alert: (to, body, key) => { alerts.push({ to, body, key }); },
+      alert: (to, body, key) => { alerts.push({ to, body, key }); return 1; },
     });
     const tregCases = readCases(stateRoot, 'immune-queue').filter(c => c.meta.reason === 'repeat-limit');
     if (tregStopped.immune.refused[0]?.reason !== 'repeat-limit' || tregStopped.tregStops !== 1 || tregCases.length !== 1 || readFileSync(queueFile, 'utf8') !== '') {
@@ -204,7 +204,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       observed: [baseBody('fleet-cap', 'capsule')],
       resetStep: () => {},
       queuePatrol: { queueFile, trainLedger, verifyReplay: sha => sha === simReplaySha },
-      alert: (to, body, key) => { alerts.push({ to, body, key }); },
+      alert: (to, body, key) => { alerts.push({ to, body, key }); return 1; },
     });
     if (grade(stormStart + 300) !== 'signal-only' || demoted.immune.refused[0]?.reason !== 'memory-not-auto' || readFileSync(queueFile, 'utf8') !== '') {
       return simWorldFailure(`E1 false-positive demotion failed: ${JSON.stringify({ grade: grade(stormStart + 300), demoted })}`);
@@ -224,7 +224,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       resetStep: (body, step) => {
         if (body.id === 'broken-body' && step === 'clean_worktree') throw new Error('worktree cleanup failed');
       },
-      alert: (to, body, key) => { alerts.push({ to, body, key }); },
+      alert: (to, body, key) => { alerts.push({ to, body, key }); return 1; },
     });
     const ledgerLines = readFileSync(hscBodyLineageLedgerPath(stateRoot), 'utf8').trim().split('\n').filter(Boolean);
     const brokenAfter = failedCycle.bodies.find(b => b.id === 'broken-body');

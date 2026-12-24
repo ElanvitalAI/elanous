@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3CBE6FAA84A802CA1D28-PROOF": {
+      "expect": "green",
+      "reason": "Run both named recovery tests and simulate failed capsule retry and open PR harvest through the conductor.",
+      "greenSince": "FU-MAIN-3CBE6FAA84A802CA1D28"
+    }
+  }
+}

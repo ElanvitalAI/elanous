@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51507": {
+      "expect": "green",
+      "greenSince": "COREFIX-51507",
+      "reason": "Dotted host identifiers have independent operator holds and releases."
+    }
+  }
+}

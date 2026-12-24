@@ -14,7 +14,7 @@ import { GrantStore } from './store.js';
 const KEY = 'msy_SIMKEY0123456789abcdefINSTRUCTORSECRET';
 const RELAY = 'http://relay.test';
 // 출처: 내부 문서 `COMPUTE-GRANT` §9j sim fixture — the shipped image-to-3d-meshy job (30 credits ≈ $0.60 · v1 image-to-3d · GLB)
-const policy = parseGrantPolicy({ relay: { redeem_per_peer_per_min: 50 }, jobs: { 'image-to-3d-meshy': { provider: 'meshy', meshy_task: 'image-to-3d', image: 'meshy-7.5', max_seconds: 120, usd_per_run: 0.6, max_body_bytes: 5596504, output_fields: ['taskId', 'modelUrl', 'thumbnailUrl', 'format'] } } });
+const policy = parseGrantPolicy({ relay: { redeem_per_peer_per_min: 50 }, jobs: { 'image-to-3d-meshy': { provider: 'meshy', meshy_task: 'image-to-3d', image: 'meshy-7.5', meshy_max_faces: 300_000, meshy_pbr: true, meshy_texture_resolution: '4k', max_seconds: 120, usd_per_run: 0.6, max_body_bytes: 5596504, output_fields: ['taskId', 'modelUrl', 'thumbnailUrl', 'format'] } } });
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(400, 7)]);
 const GLB = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(60, 1)]);
 
@@ -56,7 +56,7 @@ describe('gen3d seat path — photo → relay (Meshy image → 3D) → GLB next 
     const r = await runGen3dOnSeat({ seatsPath: w.seatsPath, imagePath: w.photo, job: 'image-to-3d-meshy', outDir: w.work, fetch: w.device, now: w.now });
     expect(r).toMatchObject({ ok: true, job: 'image-to-3d-meshy', left: '$0.60', glbPath: join(w.work, 'booth photo.glb') });
     expect(readFileSync((r as { glbPath: string }).glbPath).subarray(0, 4).toString()).toBe('glTF');
-    expect(w.created[0]!.body).toMatchObject({ ai_model: 'meshy-7.5', should_texture: true, target_formats: ['glb'] });
+    expect(w.created[0]!.body).toMatchObject({ ai_model: 'meshy-7.5', should_texture: true, enable_pbr: true, texture_resolution: '4k', target_formats: ['glb'], should_remesh: true, target_polycount: 300_000 });
     expect(String(w.created[0]!.body.image_url).startsWith('data:image/jpeg;base64,/9j/')).toBe(true);
     expect(w.created[0]!.auth).toBe(`Bearer ${KEY}`);
     // the provider's signed link is fetched without the seat token (it goes only to the seat's own relay)

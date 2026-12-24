@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-BACK-ASKS-BEFORE-IT-COPIES": {
+      "expect": "green",
+      "reason": "The chat interaction test checks cancellation, confirmation, the first message, and an active answer.",
+      "greenSince": "2026-12-24"
+    },
+    "desktop/CHAT-BACK-TO-MESSAGE": {
+      "expect": "green",
+      "reason": "The real session fork returns the selected draft and preserves the source; input wiring and file reporting remain.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

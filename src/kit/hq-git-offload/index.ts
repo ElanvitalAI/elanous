@@ -136,7 +136,7 @@ function splitRev(positional: string): { neg: string; sep: string; parts: string
 }
 
 const gitResolve: Resolve = (cwd, revs) => {
-  const r = spawnSync('git', ['-C', cwd, 'rev-parse', ...revs.map((x) => `${x}^{commit}`)], { encoding: 'utf8', timeout: 20_000 });
+  const r = spawnSync('git', ['-C', cwd, 'rev-parse', ...revs.map((x) => `${x}^{commit}`)], { encoding: 'utf8', timeout: 20_000, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } }); // «is it here?» must not download it
   if (r.status !== 0) return null;
   const out = String(r.stdout).split('\n').map((l) => l.trim()).filter(Boolean);
   return out.length === revs.length && out.every((s) => SHA40.test(s)) ? out : null;

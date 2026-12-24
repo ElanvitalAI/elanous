@@ -10,15 +10,23 @@ export const systemOwns = (pr: number, sharePct: number): boolean => pr % 100 < 
 /** SYSTEM-LANDS-NAMED-KINDS: inside its share the system lands only the kinds of change named in `land-train.yaml#system_lands.named`.
  *  What is not named waits for a person, so a rule the system does not know yet is never skipped in silence. */
 export interface SystemLands { kinds: [name: string, path: RegExp][]; named: readonly string[]; /** SYSTEM-LANDS-LEFT: how many more PRs the system may land */ left: number;
+  /** SYSTEM-LANDINGS-RUN-LOW: the owner of landing is told when less than this percent of a count is left, and at none. 0 = never */ warnLeftPct?: number;
+  /** HAND-BACK: minutes after which a PR the hand line has ready is its own again */ handBackMin?: number;
+  /** READ-HEAD-LANDS-BY-SYSTEM: a head DIRECTOR read lands, except with a file one of these names */ read?: { keeps: readonly RegExp[] };
+  /** REVIEWED-PATHS-LAND-BY-SYSTEM: product files on a review-first path that need the review of this head and no person, except a file one of `keeps` names */
+  reviewed?: { paths: RegExp; keeps: RegExp };
   /** FLEET-PRS-LAND-BY-THEMSELVES: the kinds a PR of the fleet may bring besides, and how many of those landings are left (`open` = how many were opened) */ fleet?: { kinds: readonly string[]; open: number; left: number }; }
-/** The kinds of one PR. A file no kind claims is `other`. `less-tests` = a file of kind `tests` lost at least one line. */
-export function kindsOf(files: readonly { path: string; removed: string }[], kinds: SystemLands['kinds']): string[] {
-  const out = new Set<string>();
+/** The kinds of one PR. A file no kind claims is `other`. `less-tests` = a file of kind `tests` lost a line, and those files together check less now.
+ *  LESS-TESTS-MEANS-FEWER-CHECKS: a lost line was enough before, so a line written anew with the same meaning waited for a person (12-24 07:27: three green
+ *  repairs, no landing). `weaker` reads those files together: a check moved from one to another is not lost. Absent = a lost line is enough, as before. */
+export function kindsOf(files: readonly { path: string; removed: string }[], kinds: SystemLands['kinds'], weaker: (paths: string[]) => boolean = () => true): string[] {
+  const out = new Set<string>(), tests: string[] = []; let cut = false;
   for (const f of files) {
     const kind = kinds.find(([, path]) => path.test(f.path))?.[0] ?? 'other';
     out.add(kind);
-    if (kind === 'tests' && f.removed !== '0') out.add('less-tests');
+    if (kind === 'tests') { tests.push(f.path); cut ||= f.removed !== '0'; }
   }
+  if (cut && weaker(tests)) out.add('less-tests');
   return [...out].sort();
 }
 
@@ -59,6 +67,7 @@ export const PERSON_WHY = 'person: the system may not land ';
 /** The operator opened a counted number of landings and they are used up. */
 export const LEFT_WHY = 'count: no landings are left for the system';
 const FLEET_LEFT_WHY = `${LEFT_WHY} (fleet)`;
+export const LEFT_KEY = 'land-train.yaml#system_lands.left';
 export const FLEET_LEFT_KEY = 'land-train.yaml#system_lands.fleet.left';
 /** The park reason of a head that passed its check and is not the system's to land. */
 export const judgedWhy = (why: string): boolean => why.startsWith(SHADOW_WHY) || why.startsWith(PERSON_WHY) || why.startsWith(LEFT_WHY);

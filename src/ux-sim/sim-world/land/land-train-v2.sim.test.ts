@@ -69,3 +69,19 @@ test('shard placement reads replacement policies without rebuilding the checker'
   expect((await check('next-candidate', 'base', [], false)).verdict).toBe('green');
   expect(hosts).toEqual(['wk-a']);
 });
+
+test('sim clock overlaps checks and schedules retries at their completion time', async () => {
+  const { createSimClock } = await import('./land-train-v2.js');
+  const clock = createSimClock();
+  const finishes: string[] = [];
+  const first = clock.timed(() => { finishes.push(`first:${clock.now()}`); }).then(() =>
+    clock.timed(() => { finishes.push(`retry:${clock.now()}`); }, 5));
+  const second = clock.timed(() => { finishes.push(`second:${clock.now()}`); }, 10);
+  await Promise.all([first, second]);
+  expect(finishes).toEqual(['second:10', 'first:300000', 'retry:300005']);
+  expect(clock.now()).toBe(300005);
+  const empty = createSimClock();
+  expect(empty.now()).toBe(0);
+  await Promise.all([empty.timed(() => undefined, 0), empty.timed(() => undefined, 0)]);
+  expect(empty.now()).toBe(0);
+});

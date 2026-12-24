@@ -1,4 +1,4 @@
-// CUT-TURN-REFS-EXPIRE — Expired cut-turn refs are listed with unmerged status and never deleted while switch is off
+// CUT-TURN-REFS-EXPIRE — Expired cut-turn refs are listed with unmerged status and never deleted where no forge keeps their commit
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ function git(cwd: string, ...args: string[]): string {
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'CUT-TURN-REFS-EXPIRE',
-    title: 'Expired cut-turn refs are listed with unmerged status and never deleted while switch is off',
+    title: 'Expired cut-turn refs are listed with unmerged status and never deleted where no forge keeps their commit',
     async run(ctx) {
       const home = join(ctx.universeRoot, 'cut-turn-refs-expire');
       const policy = loadGitHygienePolicy();
@@ -67,9 +67,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       const C1 =
         policy.cut_turn_refs.prefix === 'refs/elanous/cut-turn/' &&
-        policy.cut_turn_refs.ttl_days === 7 &&
-        policy.cut_turn_refs.delete === false &&
-        row1?.status === 'ok' &&
+        policy.cut_turn_refs.ttl_days === 5 &&
+        policy.cut_turn_refs.delete === true && // no forge remote here: nothing is confirmed, so nothing goes
+        row1?.unconfirmed === 2 &&
+        row1.status === 'ok' &&
         (row1.deleted?.length ?? -1) === 0 &&
         expired.length === 3 &&
         mergedEntry?.unmerged === false &&

@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-REPAIR-CONTRACT-NO-NEW-SCENE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-REPAIR-CONTRACT-NO-NEW-SCENE"
+    },
+    "supervisors/MAIN-REPAIR-GREEN-NEEDS-A-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-REPAIR-GREEN-NEEDS-A-RUN"
+    },
+    "supervisors/MAIN-REPAIR-SIGNED-ONLY-BY-THE-RECORD": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-REPAIR-SIGNED-ONLY-BY-THE-RECORD"
+    },
+    "supervisors/MAIN-REPAIR-CLOSED-IS-NOT-A-GREEN-CELL": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-REPAIR-CLOSED-IS-NOT-A-GREEN-CELL"
+    },
+    "supervisors/MAIN-REPAIR-OLD-GOAL-KEEPS-ITS-CONTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-REPAIR-OLD-GOAL-KEEPS-ITS-CONTRACT"
+    },
+    "supervisors/MAIN-REPAIR-LANDING-NEEDS-RECORD": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "An unmeasured test cannot authorize landing."
+    }
+  }
+}

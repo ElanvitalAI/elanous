@@ -17,6 +17,13 @@ import { parse } from 'yaml';
 import { runGhCliWithResultAsync } from '../git-fs/gh-cli.js';
 import { hqHostOf, readHqDeclaration } from '../hq/declaration.js';
 import { resourceFacts } from '../kit/resource-facts/index.js';
+import { policiesDir } from '../kit/ops-values/reader.js';
+import { debug } from '../debug/log.js';
+import { gitAt } from '../git-fs/smart-run.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { cancel, launchKey, submit, type DeskStore, type JobKinds } from '../kit/gate-desk/index.js';
+import { liveDeskStore, loadJobKinds } from '../kit/gate-desk/live.js';
+import { REHOME_BY, REHOME_KIND } from '../land-graph/receipt-rehome.js';
 
 export interface CapsulePregatePolicy {
   readonly enabled: boolean;
@@ -246,5 +253,89 @@ export async function capsulePregateAfterDone(checkout: string, headSha: string,
     return await runCapsulePregate({ pr, checkout, policy, env, hostname: host, hqHost, home: homedir(), ...holdOpts }, deps.ports ?? realCapsulePregatePorts);
   } catch (error) {
     return { state: 'skipped', line: `capsule pregate skipped: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}` };
+  }
+}
+interface PregateBirthPolicy {
+  readonly repository: string;
+  readonly identityKeep: number;
+}
+
+export function loadPregateBirthPolicy(): PregateBirthPolicy {
+  const path = join(policiesDir(), 'pregate-light.yaml');
+  const birth = parse(readFileSync(path, 'utf8'))?.birth;
+  if (typeof birth?.repository !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(birth.repository)
+    || !Number.isSafeInteger(birth.identity_keep) || birth.identity_keep <= 0) {
+    throw new Error('invalid pregate-light birth policy');
+  }
+  return { repository: birth.repository, identityKeep: birth.identity_keep };
+}
+
+export interface PregateBirthPr {
+  readonly number: number;
+  readonly state: string;
+  readonly isDraft: boolean;
+  readonly headRefOid: string;
+}
+
+export function admitPregateBirth(pr: PregateBirthPr, enqueue: typeof submitPregateBirth): void {
+  if (pr.state === 'OPEN' && pr.isDraft === false && Number.isSafeInteger(pr.number) && pr.number > 0
+    && /^[a-f0-9]{40}$/.test(pr.headRefOid)) enqueue(pr.number, pr.headRefOid);
+}
+
+/** Use the land receipt-supply requester so the existing collector reaps completed jobs. */
+export function submitPregateBirth(
+  pr: number, head: string,
+  deps: { store: DeskStore; kinds: JobKinds; policy?: PregateBirthPolicy } = {
+    store: liveDeskStore(effectiveInstanceRoot()), kinds: loadJobKinds(),
+  },
+): void {
+  const { store, kinds } = deps;
+  const policy = deps.policy ?? loadPregateBirthPolicy();
+  const kind = kinds.kinds.get(REHOME_KIND);
+  if (!kind) throw new Error(`missing desk kind ${REHOME_KIND}`);
+  const params = { pr: String(pr), head };
+  const key = launchKey(kind, params);
+  // Serialize head changes for this PR. Persist identity past the desk's terminal-job GC.
+  const by = 'pr-birth-pregate';
+  store.withLock(`${by}-${pr}`, () => {
+    const now = Date.now();
+    // Serialize the shared identity book separately, including writers for other PRs.
+    store.withLock(by, () => {
+      const marks = store.collected(by);
+      if (marks[key] !== undefined) return;
+      submit(store, kinds, { kind: REHOME_KIND, by: REHOME_BY, params }, now);
+      for (const job of store.list()) {
+        if (job.kind === REHOME_KIND && job.params.pr === params.pr && job.params.head !== head && job.status === 'queued') {
+          cancel(store, job.key, now);
+        }
+      }
+      const kept = Object.entries({ ...marks, [key]: now }).sort((a, b) => b[1] - a[1]).slice(0, policy.identityKeep);
+      store.setCollected(by, Object.fromEntries(kept));
+    });
+  });
+}
+
+/** A hand that used gh directly still reaches the desk when its turn ends. */
+export async function pregateHandTurnEnd(checkout: string, deps: {
+  readPr?: (checkout: string) => Promise<PregateBirthPr | null>;
+  enqueue?: typeof submitPregateBirth;
+} = {}): Promise<void> {
+  try {
+    const readPr = deps.readPr ?? (async (cwd: string) => {
+      const policy = loadPregateBirthPolicy();
+      const git = gitAt(cwd);
+      const revision = git(['rev-parse', '--verify', 'HEAD']);
+      const head = revision.stdout.trim();
+      if (revision.status !== 0 || !/^[a-f0-9]{40}$/.test(head)) return null;
+      const result = await runGhCliWithResultAsync([
+        'api', `repos/${policy.repository}/commits/${head}/pulls`, '--jq',
+        '[.[] | select(.state == "open" and .head.sha == "' + head + '") | {number, state: "OPEN", isDraft: .draft, headRefOid: .head.sha}][0]',
+      ]);
+      return result.ok ? JSON.parse(result.stdout.toString('utf8') || 'null') as PregateBirthPr | null : null;
+    });
+    const pr = await readPr(checkout);
+    if (pr) admitPregateBirth(pr, deps.enqueue ?? submitPregateBirth);
+  } catch (error) {
+    debug.log('pregate.birth', 'hand-enqueue-failed', { error: String(error) }, { level: 'warn' });
   }
 }

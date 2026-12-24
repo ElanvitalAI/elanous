@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SCALE-PASS-SAYS-WHY-NOTHING
+    module: src/ux-sim/sim-world/supervisors/scale-pass-says-why-nothing.ts

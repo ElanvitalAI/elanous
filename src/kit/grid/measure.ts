@@ -116,7 +116,19 @@ export async function measure(input: MeasureInput): Promise<Map<string, Shown>> 
   const once = async (what: string): Promise<Shown> => { const had = seen.get(what), s = had ?? await show(what); seen.set(what, s); return s; };
   const kept = async (): Promise<Shown> => {
     if (!old.length) return { state: 'green', by: 'no test and no scene that was there has changed' };
-    const other = old.filter(f => !TEST.test(f) && !((all: string[]) => all.length && all.every(s => shownBy.get(f)?.has(s)))(scenesOf(f))); if (other.length) return { state: 'said', by: `changed and to be read: ${other.slice(0, 4).join(', ')}` };
+    const other = old.filter(f => !TEST.test(f) && !((all: string[]) => all.length && all.every(s => shownBy.get(f)?.has(s)))(scenesOf(f))); 
+    if (other.length) {
+      // A reader has no command: whether they run is seen here, whether they still ask for as much is for the reader. A shared file may hold many scenes.
+      const all = [...new Set(other.flatMap(scenesOf))], ran = all.length <= 6 ? all : [], before: string[] = [];
+      for (const what of ran) {
+        if ((await once(what)).state !== 'red') continue;
+        // Red before this work too: it is not what the change did, and the reader is told.
+        if (!stoodAt(refs[0], what)) return (await once(what));
+        stand(refs[0]); if ((await ask(what)).green) return (await once(what)); before.push(what);
+      }
+      const green = ran.filter(w => !before.includes(w));
+      return { state: 'said', by: `changed and to be read: ${other.slice(0, 4).join(', ')}${green.length ? `. Run on this commit and green: ${green.join(', ')}` : ''}${before.length ? `. Red on this commit, and red before this work too: ${before.join(', ')}` : ''}` };
+    }
     for (const f of old.filter(o => TEST.test(o))) { const s = await once(f); if (s.state !== 'green' && !s.half) return s; }
     const half = old.filter(f => halfBy.has(f)); if (half.length) return { state: 'said', half: true, by: `lines that stood in ${half.slice(0, 4).join(', ')} were changed; is each test and scene as strict as before?` };
     return { state: 'green', by: `${old.length} changed tests or scenes ask for as much as before` };

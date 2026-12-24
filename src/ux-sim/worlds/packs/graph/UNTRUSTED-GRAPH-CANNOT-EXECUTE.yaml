@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: UNTRUSTED-GRAPH-CANNOT-EXECUTE
+    module: src/ux-sim/sim-world/graph/UNTRUSTED-GRAPH-CANNOT-EXECUTE.ts

@@ -31,13 +31,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       wait: async () => { await Promise.resolve(); }, stop: () => parked,
     }, policy);
     const queuedBefore = readFileSync(file, 'utf8');
+    const recovered = lastTimedParks(readFileSync(ledgerFile, 'utf8')).get(101);
     await serveQueue({ ...common, recentTimedParks: () => lastTimedParks(readFileSync(ledgerFile, 'utf8')),
       runTrain: async () => { departures.push(clock); return { ...emptyTrainResult(), status: 'done', landed: [{ pr: 101, head, train: 1 }] }; },
       wait: async () => { clock += 1000; }, stop: () => departures.length > 0 || clock > 12000,
     }, policy);
     const remaining = queue.read();
-    ctx.recorder.event('timed-park-restart', { queuedBefore, departures, remaining });
-    return queuedBefore.includes('101|') && queuedBefore.includes('parked:') && departures.join(',') === '10000' && remaining.length === 0
-      ? { ok: true } : { ok: false, diff: `queued=${queuedBefore} departures=${departures} remaining=${JSON.stringify(remaining)}` };
+    ctx.recorder.event('timed-park-restart', { queuedBefore, recovered, departures, remaining });
+    const failures: string[] = [];
+    if (!queuedBefore.includes('101|') || !queuedBefore.includes('parked:')) failures.push(`parked queue: expected PR 101 with parked marker, observed ${JSON.stringify(queuedBefore)}`);
+    if (recovered?.head !== head || recovered.why !== 'transient' || recovered.until !== 10000) failures.push(`recorded park: expected PR 101 head=${head} why=transient until=10000, observed ${JSON.stringify(recovered)}`);
+    if (departures.join(',') !== '10000') failures.push(`departure time: expected 10000, observed ${JSON.stringify(departures)}`);
+    if (remaining.length !== 0) failures.push(`remaining queue: expected [], observed ${JSON.stringify(remaining)}`);
+    return failures.length === 0 ? { ok: true } : { ok: false, diff: failures.join('\u2028') };
   },
 }];

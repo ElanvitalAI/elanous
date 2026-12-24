@@ -9,6 +9,7 @@ import { wakeSpotWorkers } from '../../../kit/gate-desk/spot-wake.js';
 import { loadIncidentPolicy, raise, readIncidents } from '../../../kit/incident/index.js';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers } from '../../../loops/trigger-registry.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
+import { runSpotNode } from '../../../res-graphs/spot-workers.js';
 import type { SimWorldScenario } from '../types.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
@@ -51,7 +52,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const world = spotWorld(root, { now, deskRows, quotaAvailable: () => fail ? 0 : 100,
         askOp(key, detail) {
           const result = raise(io, { key, owner: 'OP', by: 'GUARDIAN', detail }, now);
-          notices.push(...result.notices.filter(n => n.to === 'OP').map(n => n.key));
+          ok(result.outcome !== 'refused', result.error);
+          notices.push(...result.notices.filter(n => n.to === 'GUARDIAN').map(n => n.key));
         } });
       const db = openTriggerRegistry(root);
       try {
@@ -69,19 +71,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           runGraph: async (decl, _, runId) => { equal(decl.graphId, graph); paths.push(await world.walk(graph)); return { status: 'done', runId }; } });
         deepStrictEqual(paths.map(p => p.slice(0, 3)), [['facts', 'guard', 'launch']]);
         const report = () => JSON.parse(readFileSync(join(world.root, 'spot-workers/last.json'), 'utf8')).escalations;
+        if (!fail) {
+          deepStrictEqual(report(), []); // The launch report precedes onboarding; it must not call pending supply a failure.
+          deepStrictEqual(readIncidents(io), []);
+          await runSpotNode('report', world.deps(), ['report']);
+        }
         equal(report()[0].verdict, fail ? 'supply-failed' : 'supplied');
         if (fail) {
           ok(world.events().some(e => e.kind === 'offer-skip' && String(e.why).includes('quota')));
           write(ledger, Array.from({ length: 6 }, (_, i) => pair(i - 5)).flat());
           world.tick(1);
           await world.walk(graph);
-          equal(notices.length, 1);
+          equal(notices.length, 1, JSON.stringify(notices));
           match(notices[0]!, /capacity-refusal-supply-failed:capability:userns:/);
         } else {
           ok(Object.values(world.registry).some(r => Array.isArray(r.tags) && r.tags.includes(tag)));
         }
         const cards = readIncidents(io).map(c => c.owner);
-        deepStrictEqual(cards, fail ? ['OP'] : []);
+        deepStrictEqual(cards, fail ? ['GUARDIAN'] : []);
+        if (fail) equal(readIncidents(io)[0]?.meta.coordinator, 'OP');
         ctx.recorder.event('guardian.supply', { paths, report: report(), cards, notices });
         for (const infra of [3, 1]) {
           write(join(root, 'land-graph/ledger.jsonl'), Array.from({ length: 4 }, (_, i) =>

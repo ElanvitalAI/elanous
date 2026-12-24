@@ -267,7 +267,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           const out = await wake(
             ctx, `fc-wake-${engine}-s${seed}`, engine,
             [withCriterion(yellow(cell, `#${pr}`), CRIT)], [declared(pr, cell)], [], undefined, side([]),
-            { ownChange: () => own, ports: { runSimScene: () => rerunFail, simSummaries: () => [] } },
+            { ownChange: () => own, ports: { runSimScene: () => rerunFail, simSummaries: () => [], simSourceAt: () => readFileSync(new URL('./judge-criterion.ts', import.meta.url), 'utf8') } },
           );
           if (out.signed.length || !out.refused[cell]) {
             return fail('false-sign-after-fail', `seed ${seed} ${engine}: signed=${JSON.stringify(out.signed)} refused=${JSON.stringify(out.refused)}`);

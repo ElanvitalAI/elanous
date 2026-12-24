@@ -1,7 +1,8 @@
-import { expect, spyOn, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, expect, spyOn, test } from 'bun:test';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
+import { _setCliBinSearchForTesting } from '../storage/cli-bin.js';
 import * as checklist from '../release-loop/checklist.js';
 import * as currentVersion from '../ops-dashboard/current-version.js';
 import * as greenTriage from '../release-loop/green-triage.js';
@@ -27,8 +28,31 @@ test('LAND-REPAIR-40408-EDGE: a GREEN lane without merged-PR evidence remains su
 const now = new Date('2026-11-27T00:00:00.000Z');
 const candidates = [{ id: 'CELL-A', mergedPrs: [40301] }, { id: 'CELL-B', mergedPrs: [40302] }];
 
+const originalPath = process.env.PATH;
+afterEach(() => {
+  _setCliBinSearchForTesting(null);
+  if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
+});
+
+// The snapshot has unrelated live GH probes; keep them offline rather than relying on host state.
+function isolateGh(root: string): () => void {
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const gh = join(bin, 'gh');
+  writeFileSync(gh, '#!/bin/sh\nexit 1\n');
+  chmodSync(gh, 0o755);
+  const previous = process.env.PATH;
+  process.env.PATH = `${bin}${delimiter}${previous ?? ''}`;
+  _setCliBinSearchForTesting(name => name === 'gh' ? [gh] : []);
+  return () => {
+    _setCliBinSearchForTesting(null);
+    if (previous === undefined) delete process.env.PATH; else process.env.PATH = previous;
+  };
+}
+
 test('LAND-REPAIR-40408: live snapshot preserves HOLD filtering and fail-open behavior', async () => {
   const root = mkdtempSync(join(tmpdir(), 'land-repair-40408-'));
+  const restoreGh = isolateGh(root);
   const spies = [
     spyOn(checklist, 'listChecklist').mockReturnValue({ items: [] } as unknown as ReturnType<typeof checklist.listChecklist>),
     spyOn(currentVersion, 'resolveCurrentVersion').mockReturnValue({ version: '0.3.38', source: 'board', theme: null, rosterCount: null, schedule: null, published: false }),
@@ -49,12 +73,14 @@ test('LAND-REPAIR-40408: live snapshot preserves HOLD filtering and fail-open be
     expect(failed.unmeasured).toContain('holds');
   } finally {
     for (const spy of spies) spy.mockRestore();
+    restoreGh();
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
 
 test('LAND-REPAIR-40408-EDGE: live snapshot does not apply an old-head verdict or infer a missing verdict', async () => {
   const root = mkdtempSync(join(tmpdir(), 'land-repair-verdict-'));
+  const restoreGh = isolateGh(root);
   const stateRoot = join(root, 'state');
   const seatState = join(root, 'seat');
   const spies = [
@@ -74,6 +100,7 @@ test('LAND-REPAIR-40408-EDGE: live snapshot does not apply an old-head verdict o
     expect(snapshot.judgeVerdicts?.evaluated[0]?.reason).toContain('이전 HEAD 판정 비적용');
   } finally {
     for (const spy of spies) spy.mockRestore();
+    restoreGh();
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-WIDE-SEARCH-WATCH-LIVES": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Orphaned HQ-wide grep/ugrep/rg/find >90s killed (single PID) with index hint to launching seat, output-receiver search spared & notified, narrow/<90s untouched, and 2-missed-period alert fires."
+    }
+  }
+}

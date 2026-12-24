@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-BROWSER-WEAVE-PLAY-BREAKPOINT-INPUT-NO-EDIT": {
+      "expect": "green",
+      "reason": "Continuing unchanged adds no Play intervention row.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

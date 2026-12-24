@@ -74,8 +74,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const deadPid = runDiedBatch(join(ctx.universeRoot, 'dead-pid'), 'dead-pid');
     ctx.recorder.event('fleet.harvest', { prelaunch, deadPid });
 
-    // the dead-PID hold lasts infra_failure.host_cooldown_min (60) from the sim clock 00:00Z
-    const heldThrough = '2026-12-07T01:00:00.000Z';
+    // the dead-PID hold lasts infra_failure.host_cooldown_min (20) from the sim clock 00:00Z
+    const heldThrough = '2026-12-07T00:20:00.000Z';
     const goals = [{ status: 'verified', attempts: 0 }, { status: 'verified', attempts: 2 }];
     const checks: [boolean, string][] = [
       [prelaunch.state === 'refused' && deadPid.state === 'refused', 'harvest did not release the placed batches'],

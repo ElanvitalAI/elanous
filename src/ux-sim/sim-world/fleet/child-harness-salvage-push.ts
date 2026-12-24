@@ -124,6 +124,8 @@ async function runSeedTrial(
   };
 
   const driver = createChildHarnessFleetDriver(host, {
+    // This synthetic repository has its own history, not the caller's dispatched universe.
+    env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_UNIVERSE_PATCH_HASH: undefined },
     afterDone: null,
     rulesGatePolicy: null,
     shipToHqPolicy: null,

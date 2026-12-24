@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-START-ON-CONFLICT": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The repair owner routes a conflicting head through the real smart-merge desk and graph before a repair, and refuses an unreadable mergeability result."
+    }
+  }
+}

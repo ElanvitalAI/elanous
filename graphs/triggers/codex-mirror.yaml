@@ -19,7 +19,7 @@ loop:
     a quiet run (outcome none). Live by default — safety = the selector is GUARDIAN's registry ⊕ a one-line revert PR (no shadow).
   owner: GUARDIAN
   trigger:
-    cron: '*/30 * * * *'
+    cron: '14-59/30 * * * *'
   goal:
     kind: file-mtime
     path: '{stateRoot}/host-registry/codex-mirror/run.json'

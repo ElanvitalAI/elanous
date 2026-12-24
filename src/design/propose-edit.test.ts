@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { DesignBoard } from './design-model';
-import { parseProposal, proposeEdit } from './propose-edit';
+import { layerPaint } from './layer-style-edit';
+import { applyProposedEdits, parseProposal, proposeEdit } from './propose-edit';
 
 const board = {
   themeTokens: { ink: '#777777', surface: '#888888' },
@@ -21,6 +22,20 @@ describe('design edit proposals', () => {
     expect(parseProposal('?', board, 'one').ok).toBe(false);
     expect(parseProposal('{"edits":[{"layerId":"button","property":"borderRadius","value":16}]}', board, 'one').ok).toBe(false);
     expect(parseProposal('{"edits":[{"layerId":"button","property":"radius","value":-1}]}', board, 'one').ok).toBe(false);
+  });
+  test('the text colour is its own property, a colour name is understood, and only that layer changes', () => {
+    for (const value of ['blue', 'Blue', '파랑', '#2563EB']) {
+      const got = parseProposal(`\`\`\`json\n{"edits":[{"layerId":"button","property":"color","value":"${value}"}]}\n\`\`\``, board, 'one');
+      expect(got).toEqual({ ok: true, edits: [{ layerId: 'button', property: 'color', before: null, after: '#2563EB' }] });
+      if (!got.ok) throw new Error(got.why);
+      const next = applyProposedEdits(board, 'one', got.edits, '2026-12-24T00:00:00.000Z');
+      if (!next.ok) throw new Error(next.why);
+      const layer = next.board.frames[0]!.layers[0]!;
+      expect(layer.style).toEqual({ radius: 4, color: '#2563EB' });
+      expect([layerPaint(next.board, layer).color, layerPaint(next.board, layer).fill]).toEqual(['#2563EB', '#888888']);
+      expect(next.board.frames[1]).toEqual(board.frames[1]!);
+    }
+    expect(parseProposal('{"edits":[{"layerId":"button","property":"color","value":"bluish"}]}', board, 'one').ok).toBe(false);
   });
   test('warns for insufficient contrast', async () => {
     const result = await proposeEdit({ board, frameId: 'one', say: 'Round the button' }, async () => '{"edits":[{"layerId":"button","property":"radius","value":16}]}');

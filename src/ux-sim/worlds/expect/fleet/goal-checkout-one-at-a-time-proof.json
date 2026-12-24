@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-CHECKOUT-ONE-AT-A-TIME-PROOF": {
+      "expect": "green",
+      "reason": "Concurrent real mission checkouts serialize on one host and recover a stale lock.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

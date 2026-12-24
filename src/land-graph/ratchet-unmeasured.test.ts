@@ -66,3 +66,11 @@ describe('ratchet preflight unmeasured is not a ratchet refusal', () => {
     expect(failed.targets.map(t => t.pr)).toEqual([]);
   });
 });
+
+test('suite SIGTERM without failures is unmeasured; a measured failure is not', () => {
+  const timeout = 'RATCHET_TEST error: script "test:deterministic" was terminated by signal SIGTERM (Polite quit request)\nSTOP preflight rc=1';
+  expect(classifyLandExit(6, timeout)).toBe('ratchet-unmeasured');
+  expect(classifyLandExit(6, `RATCHET_TEST (fail) test > assertion [10ms]\n${timeout}`)).toBe('ratchet-preflight');
+  expect(classifyLandExit(6, 'STOP preflight rc=1\nexitCode=124')).toBe('ratchet-unmeasured');
+  expect(classifyLandExit(6, 'STOP preflight rc=1')).toBe('ratchet-preflight');
+});

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-13C33194ECF3822CE1F3-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-13C33194ECF3822CE1F3",
+      "reason": "The org-code batch tests pass and an isolated restoration of the old 409 expectation fails on the actual 429 response."
+    }
+  }
+}

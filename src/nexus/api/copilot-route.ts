@@ -7,12 +7,13 @@
 //   GET  /v1/copilot/runs/<run>/events?after=N  the run's events with seq > N (the view follows by seq) · active · error
 //   GET  /v1/copilot/runs/<run>/preview?seq=N   the preview copy of the `artifact-landed` event N (inside the run's folder only)
 //   POST /v1/copilot/runs/<run>/cancel        stops a run this daemon started
+//   POST /v1/copilot/runs/<run>/answer        {card, note} or {card, later:true} — a question this daemon's run asks in the chat (ask-here.ts)
 //   GET  /v1/copilot/practice                 the Practice tracks (graphs/policies/copilot-practice.yaml · KD-PRACTICE-SIMPLE-TRACKS)
 //   POST /v1/copilot/runs {practice, dir}     seeds that track's files into the folder (never overwrites) and runs it with its checks
 //   POST /v1/copilot/draft {goal, projectId?|dir?}  COPILOT-ABSORB — the conductor's clarify once, no run: {kind:'goal', doneWhen,
 //                                             deliverable, questions} or {kind:'chat', why} (the entry line is a chat line)
 //   POST /v1/copilot/runs {goal, projectId|dir, doneWhen, deliverable?}  runs the goal with the checks the person accepted (a preset)
-// Answering a Needs-you card is the existing decision door: POST /v1/decisions/<card>/decide {choice:"answer", note} — the
+// Answering a Needs-you card is the existing decision door: POST /v1/decisions/<card>/decide {choice:"a", note} — the
 // conductor's live port polls that card (live.ts askHuman), so there is one answer path for the PWA, Telegram and the CLI.
 //
 // 세 얼굴: 관측 = every start · end · failure is a debug line (`copilot.api`) and the run's own ledger / 판단 근거 = a failed
@@ -26,6 +27,7 @@ import { copilotEventsPath, readCopilotEvents, type CopilotCheck, type CopilotEv
 import { loadCopilotPractice, seedPractice, type CopilotPracticeTrack } from '../../copilot/practice.js';
 import type { DraftAnswer } from '../../copilot/entry.js';
 import { draftDoneWhen, noFolderWorld } from '../../copilot/entry-draft.js';
+import { ASK_CARD, answerHere, askHere } from '../../copilot/ask-here.js';
 import { parseCheck } from '../../copilot/goal.js';
 import type { OrganEventStore } from '../../work-canvas/organ-event-store.js';
 import { jsonResponse } from './json-response.js';
@@ -73,8 +75,8 @@ export function liveCopilotStart(stateRoot: string): CopilotRouteDeps['start'] {
     const policy = loadCopilotPolicy();
     // COPILOT-ABSORB ④ — the machine's profile (elan-captain.yaml): a Codex-only machine thinks with the captain's codex routes and
     // hands parts to the Codex body only; any other machine runs as before
-    const { profiled, profile } = await liveCopilotProfiled({ goal: input.goal, workdir: input.workdir, mode: input.mode, ...(input.preset ? { preset: input.preset } : {}) },
-      liveCopilotPorts({ policy, stateRoot, signal }), policy.clarify, signal);
+    const { profiled, profile } = await liveCopilotProfiled({ goal: input.goal, workdir: input.workdir, mode: input.mode, ...(input.preset ? { preset: input.preset } : {}), ...(input.project ? { project: input.project } : {}) },
+      liveCopilotPorts({ policy, stateRoot, signal, askHere: askHere(input.runId) }), policy.clarify, signal);
     debug.log('copilot.api', 'profile', { run: input.runId, profile: profile.profile, captain: profile.captainRoutes, bodies: profile.bodies });
     // COPILOT-ABSORB ② — the run is one Elan organ: its lines go to the daemon's organ store (the chat's Elan stage · Work view).
     const onEvent = await copilotOrganSink(stateRoot, input);
@@ -152,6 +154,7 @@ function runSummary(stateRoot: string, run: string) {
     goal: goal?.type === 'goal' ? goal.goal : null,
     workdir: goal?.type === 'goal' ? goal.workdir : null,
     mode: goal?.type === 'goal' ? goal.mode : null,
+    project: goal?.type === 'goal' ? goal.project ?? null : null,
     startedAt: events[0]?.at ?? null,
     verdict: done?.type === 'done' ? done.verdict : null,
     lastSeq: events.at(-1)?.seq ?? 0,
@@ -262,7 +265,7 @@ export async function handleCopilot(req: Request, deps: CopilotRouteDeps): Promi
     return jsonResponse({ run: runId }, 202);
   }
 
-  const m = /^\/v1\/copilot\/runs\/([^/]+)\/(events|preview|cancel)$/.exec(pathname);
+  const m = /^\/v1\/copilot\/runs\/([^/]+)\/(events|preview|cancel|answer)$/.exec(pathname);
   if (!m) return jsonResponse({ error: 'not-found' }, 404);
   const run = decodeURIComponent(m[1]!);
   if (!RUN_ID.test(run)) return jsonResponse({ error: 'bad-run' }, 400);
@@ -274,6 +277,17 @@ export async function handleCopilot(req: Request, deps: CopilotRouteDeps): Promi
     state.controller.abort();
     debug.log('copilot.api', 'cancel', { run });
     return jsonResponse({ cancelled: true });
+  }
+  if (m[2] === 'answer' && req.method === 'POST') {
+    const body = await readBody(req);
+    const card = typeof body?.card === 'string' ? body.card : '';
+    const note = typeof body?.note === 'string' ? body.note.trim() : '';
+    const later = body?.later === true;
+    if (ASK_CARD.exec(card)?.[1] !== run) return jsonResponse({ error: 'bad-card' }, 400);
+    if (!later && (!note || note.length > (await import('../../copilot/goal.js')).loadCopilotPolicy().human.answerMaxChars)) return jsonResponse({ error: 'answer-required', message: 'Type an answer first.' }, 400);
+    if (!answerHere(card, later ? null : note)) return jsonResponse({ error: 'not-asking' }, 409);
+    debug.log('copilot.api', 'answered', { run, card, later });
+    return jsonResponse({ ok: true });
   }
   if (req.method !== 'GET') return jsonResponse({ error: 'method-not-allowed' }, 405);
   if (!existsSync(path) && !state) return jsonResponse({ error: 'run-not-found' }, 404);

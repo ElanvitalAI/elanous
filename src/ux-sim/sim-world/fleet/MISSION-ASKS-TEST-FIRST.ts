@@ -54,6 +54,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { asked, status: now.status, reply, row, outcome, file: now.status === 'completed' ? readFileSync(out, 'utf8') : null };
     };
 
+    // The recovery cell itself must close only on the measured green test, without a PR.
+    const cellId = 'FU-MAIN-8AE57491DCF96266723E';
+    const cell = await go(cellId, 'src/green.test.ts');
+    const expected = [0, 'completed', 'done', `test green ${head} 1 pass 0 fail`, 'closed-with-evidence', `CHILD_RESULT ${cellId} pr=none test-green ${head} 1 pass 0 fail`];
+    const observed = [cell.asked, cell.status, cell.row.status, cell.row.greenReceipt, cell.outcome?.class, cell.reply?.split('\n').at(-1)];
+    assert.ok(JSON.stringify(observed) === JSON.stringify(expected), `the green recovery cell did not close with test evidence and no PR: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+
     // C1: The test is green on main. No brain is asked, nothing is committed, and the goal is done with what the run measured.
     const green = await go('GREEN-A', 'src/green.test.ts');
     assert.deepEqual([green.asked, green.status], [0, 'completed']);

@@ -53,7 +53,7 @@ export type ElsRequest =
   | { readonly op: 'build'; readonly pane: string; readonly sha: string; readonly version?: string; readonly stamp?: string }
   /** ELS-SIDEBAR-INCREMENTAL: `sinceRev` — the last listing rev this caller saw. When the listing is byte-identical the
    * server answers `{unchanged: true, rev}` and omits the body (a 1 s poll loop pays one tiny round trip, not a re-render). */
-  | { readonly op: 'ls'; readonly sinceRev?: string }
+  | { readonly op: 'ls'; readonly sinceRev?: string; /** only «when was a person last active in the open view of each pane» */ readonly people?: true }
   | { readonly op: 'where' }
   | { readonly op: 'side-panel'; readonly command: SideCommand }
   | { readonly op: 'subscribe' }

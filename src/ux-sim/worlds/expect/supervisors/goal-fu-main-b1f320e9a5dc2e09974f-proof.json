@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B1F320E9A5DC2E09974F-PROOF": {
+      "expect": "green",
+      "reason": "Run the reported tests and exercise failed-capsule retry and simulated open-PR harvest through the real conductor nodes.",
+      "greenSince": "FU-MAIN-B1F320E9A5DC2E09974F"
+    }
+  }
+}

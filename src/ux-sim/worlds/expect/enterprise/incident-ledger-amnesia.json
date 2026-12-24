@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENTERPRISE-INCIDENT-LEDGER-AMNESIA": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Open incident clock and resolution survive a long current file and rotation."
+    }
+  }
+}

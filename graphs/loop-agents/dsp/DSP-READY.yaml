@@ -1,0 +1,10 @@
+schema: elan-sim-scene@1
+id: DSP-READY
+agent: dsp
+start: "2026-12-12T00:00:00Z"
+world:
+  hands: [{ seat: HAND-0, state: idle }]
+  cells: [{ id: READY-0, title: Ready, status: yellow, priority: P1, paths: [] }]
+ticks: [{}]
+expect:
+  - { tick: 1, kind: behavior, row: idle-ready-acts }

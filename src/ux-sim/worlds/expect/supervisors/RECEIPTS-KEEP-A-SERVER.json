@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RECEIPTS-KEEP-A-SERVER": {
+      "expect": "green",
+      "greenSince": "RECEIPTS-KEEP-A-SERVER",
+      "reason": "At a full landing share the waiting receipts keep servers that no landing check needs, also with a long landing line, an old count or no count."
+    }
+  }
+}

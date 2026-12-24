@@ -8,6 +8,7 @@ import { lendSeats, reclaimSeats, renewSeats, residenceOf, returnSeats, seatFold
 import { fleetInflight } from '../../../kit/stage-slots/live.js';
 import { goal } from './fleet-place-in-two-minutes.js';
 import type { SimWorldScenario } from '../types.js';
+import { simWorldScenarios as replacementPlace } from './GRID-NEXT-CAPTAIN-GETS-A-PLACE.js';
 
 const CELL = 'GRID-SEATS-LENT', T0 = Date.parse('2026-12-24T00:00:00Z'), MIN = 60_000;
 
@@ -35,6 +36,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const deps = (runId: string): ConductorDeps => ({ dir, now: new Date(w.now), liveNow: () => new Date(w.now), runId, policy: base, ports: ports() as ConductorPorts });
       return w;
     };
+    await replacementPlace[0]!.run({ ...ctx, universeRoot: join(ctx.universeRoot, 'replacement-place') });
     const p = loadFleetConductorPolicy().grid, end = T0 + 6 * 60 * MIN;
 
     // C1: 32 seats on four residences. A captain asks for eight: rows on two residences, the local one first, and no server name in them.

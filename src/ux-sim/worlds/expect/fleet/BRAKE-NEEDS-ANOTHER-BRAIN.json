@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BRAKE-NEEDS-ANOTHER-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24 BRAKE-NEEDS-ANOTHER-BRAIN",
+      "reason": "A brain that gave no answer on five servers is passed over while another brain can take the work, and goes on with a limited number when none can. A cause of the goal or the host is no run of the brain."
+    }
+  }
+}

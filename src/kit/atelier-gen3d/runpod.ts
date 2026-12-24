@@ -16,7 +16,7 @@ function commercialApproval(approval: RunPodContext['approval']) {
 
 export async function runpodAvailability(ctx: RunPodContext): Promise<Gen3dAvailability> {
   const keyPresent = ctx.ownSecretRef
-    ? Boolean(await ctx.readSecret?.(ctx.ownSecretRef).catch(() => null))
+    ? Boolean((await ctx.readSecret?.(ctx.ownSecretRef).catch(() => null))?.trim())
     : false;
   const route = resolve('gen3d', { ...ctx, ownKeyPresent: keyPresent && !!commercialApproval(ctx.approval) });
   if (route.kind === 'own-key') return { ok: true, source: 'own-key' };

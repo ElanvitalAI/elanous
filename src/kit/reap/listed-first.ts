@@ -1,7 +1,8 @@
 /**
- * LISTED-BEFORE-DELETED: a clean-up deletes only what an earlier list named. On 12-23 the preview of one server showed four folders and the pass
+ * LISTED-BEFORE-DELETED: a clean-up deletes only what an earlier pass named. On 12-23 the preview of one server showed four folders and the pass
  * then deleted six: the pass was given the server's disk line, the preview was not, and that line opens one more kind of folder. The two agree
- * now whatever they are asked, because the list is a file: a folder is named there first, and goes in a pass that comes `minMin` later at least.
+ * now whatever they are asked, because the list is a file: a pass names a folder there first, and it goes in a pass that comes `minMin`
+ * later at least. A preview shows the folders and saves nothing: people look when they like, and no hour starts by it (PREVIEW-WRITES-NOTHING).
  */
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

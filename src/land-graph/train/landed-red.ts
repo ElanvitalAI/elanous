@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { handPath } from './fleet-lands.js';
 
 type MaybePromise<T> = T | Promise<T>;
-export interface Landing { pr: number; head: string; merged: string; parent: string; at: number; files: string[]; }
+export interface Landing { deskGreen?: { main: string; job: string; gainedJob?: string }; pr: number; head: string; merged: string; parent: string; at: number; files: string[]; }
 export interface LandedRedPolicy { windowH: number; candidatesMax: number; repairWaitMin: number; revertMax: number; revertOf: number; }
 export type CheckResult = { state: 'done'; host: string; failures: readonly string[] } | { state: 'unmeasured' } | { state: 'waiting' };
 export interface LandedRedPorts {
@@ -27,6 +27,8 @@ export interface LandedRedPorts {
   repairGreen: (landing: Landing) => MaybePromise<boolean>;
   revert: (landing: Landing) => MaybePromise<{ ok: true; pr: number } | { ok: false; conflict?: boolean; reason?: string }>;
   tell: (line: string) => MaybePromise<void>;
+  /** READS-AFTER-LANDING: goes back to measuring every PR before it lands · true = it did not do so yet, and the share stays. */
+  tighten?: (why: string) => MaybePromise<boolean>;
   stopShare: (why: string) => MaybePromise<number | void>;
   resumeShare?: (prevShare: number, why: string) => MaybePromise<boolean | void>;
 }
@@ -41,7 +43,7 @@ interface CaseRecord {
   repairAt?: number; repairId?: string;
   reverted?: boolean; revertTries?: number; told?: boolean; closed?: boolean;
 }
-interface Book { cases: Record<string, CaseRecord>; shareStopped?: boolean; stoppedSharePct?: number; }
+interface Book { /** reverts of landings before this no longer count */ tightenedAt?: number; cases: Record<string, CaseRecord>; shareStopped?: boolean; stoppedSharePct?: number; }
 
 function readBook(path: string): Book {
   try {
@@ -49,7 +51,7 @@ function readBook(path: string): Book {
     if (!raw || typeof raw !== 'object' || !raw.cases || typeof raw.cases !== 'object') return { cases: {} };
     const stoppedSharePct = typeof raw.stoppedSharePct === 'number' && Number.isFinite(raw.stoppedSharePct) && raw.stoppedSharePct > 0
       ? raw.stoppedSharePct : undefined;
-    return { cases: raw.cases, shareStopped: Boolean(raw.shareStopped), ...(stoppedSharePct !== undefined ? { stoppedSharePct } : {}) };
+    return { cases: raw.cases, ...(typeof raw.tightenedAt === 'number' ? { tightenedAt: raw.tightenedAt } : {}), shareStopped: Boolean(raw.shareStopped), ...(stoppedSharePct !== undefined ? { stoppedSharePct } : {}) };
   } catch { return { cases: {} }; }
 }
 
@@ -182,7 +184,7 @@ export async function landedRedTick(ports: LandedRedPorts, policy: LandedRedPoli
   }
 
   // Counted at every tick, so a stop or resume that failed is tried again, and the prior share is restored once reverts clear.
-  const reverts = landings.slice(0, policy.revertOf).filter(l => book.cases[String(l.pr)]?.reverted).length;
+  const reverts = landings.slice(0, policy.revertOf).filter(l => l.at > (book.tightenedAt ?? 0) && book.cases[String(l.pr)]?.reverted).length;
   try {
     if (reverts <= policy.revertMax) {
       if (book.shareStopped) {
@@ -197,11 +199,16 @@ export async function landedRedTick(ports: LandedRedPorts, policy: LandedRedPoli
       }
     } else if (!book.shareStopped) {
       const why = `${reverts} reverts in the last ${policy.revertOf} system landings`;
-      const prev = await ports.stopShare(why);
-      book.shareStopped = true;
-      if (typeof prev === 'number' && Number.isFinite(prev) && prev > 0) book.stoppedSharePct = prev;
-      else delete book.stoppedSharePct;
-      await ports.tell(`The system lands nothing more: ${why}`);
+      if (await ports.tighten?.(why)) {
+        book.tightenedAt = now;
+        await ports.tell(`The system measures every PR again before it lands: ${why} (freshness.reads_after_landing -> 0)`);
+      } else {
+        const prev = await ports.stopShare(why);
+        book.shareStopped = true;
+        if (typeof prev === 'number' && Number.isFinite(prev) && prev > 0) book.stoppedSharePct = prev;
+        else delete book.stoppedSharePct;
+        await ports.tell(`The system lands nothing more: ${why}`);
+      }
     }
   } finally { writeBook(ports.book, book); }
 }

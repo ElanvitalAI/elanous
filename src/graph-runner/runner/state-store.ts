@@ -1,8 +1,10 @@
 // RUNNER-SPLIT-STATE-STORE (0.4.12 P1 · G5 mechanical split from src/graph-runner/runner.ts):
 // Atomic graph run state persistence, per-ledger symlink write lock, ownership-checked persistence,
 // liveness check, and run directory enumeration extracted with zero behavior change.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
+  accessSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -21,7 +23,9 @@ import {
 import { dirname, join } from 'node:path';
 import { psProcessStartMs, START_TOLERANCE_MS } from '../../harness/harness-stop.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { isPidAlive } from '../../process/pid-liveness.js';
 import type { GraphRunState } from '../runner-types.js';
+import { lastJsonObject } from '../runner-primitives.js';
 
 export type GraphRunAlive = boolean | 'unknown';
 
@@ -43,8 +47,19 @@ export function persistGraphRun(state: GraphRunState): void {
   renameSync(temporary, state.statePath);
 }
 
+/** What this computer lets the lock use. Windows refuses a plain directory link to a person without the right to make one
+ *  (EPERM), a junction needs no right; and it has no `ps`, so only a missing process there means the owner is gone. */
+export interface RunLockHost { platform: string; symlink: (target: string, path: string, type: 'dir' | 'junction') => void }
+const liveLockHost: RunLockHost = { platform: process.platform, symlink: symlinkSync };
+
+function lockOwnerGone(owner: { pid: number; started: number }, host: RunLockHost): boolean {
+  if (host.platform === 'win32') return !isPidAlive(owner.pid);
+  const start = psProcessStartMs(owner.pid);
+  return start === null || Math.abs(start - owner.started) > START_TOLERANCE_MS;
+}
+
 /** A synchronous, per-ledger critical section shared by runner writes and stop/destroy. */
-export function withRunWriteLock<T>(file: string, work: () => T): T {
+export function withRunWriteLock<T>(file: string, work: () => T, host: RunLockHost = liveLockHost): T {
   mkdirSync(dirname(file), { recursive: true });
   const lock = `${file}.write.lock`;
   const staged = `${lock}.${randomUUID()}.staged`;
@@ -56,14 +71,13 @@ export function withRunWriteLock<T>(file: string, work: () => T): T {
     while (!acquired) {
       try {
         // Unlike mkdir(lock) followed by a write, publication exposes an already complete owner.
-        symlinkSync(staged, lock, 'dir');
+        host.symlink(staged, lock, host.platform === 'win32' ? 'junction' : 'dir');
         acquired = true;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         let owner: { pid: number; started: number } | undefined;
         try { owner = JSON.parse(readFileSync(join(lock, 'owner.json'), 'utf8')); } catch { /* legacy unowned directory */ }
-        const ownerStart = owner && Number.isSafeInteger(owner.pid) && Number.isFinite(owner.started) ? psProcessStartMs(owner.pid) : undefined;
-        let stale = ownerStart !== undefined && (ownerStart === null || Math.abs(ownerStart - owner!.started) > START_TOLERANCE_MS);
+        let stale = owner !== undefined && Number.isSafeInteger(owner.pid) && Number.isFinite(owner.started) && lockOwnerGone(owner, host);
         if (!owner && !lstatSync(lock).isSymbolicLink()) {
           // Legacy mkdir-before-owner crash: do not evict a writer still publishing its owner.
           stale = Date.now() - statSync(lock).mtimeMs >= 5_000;
@@ -115,7 +129,7 @@ export function persistOwnedRun(
 }
 
 export function graphRunAlive(
-  state: GraphRunState,
+  state: Pick<GraphRunState, 'pid' | 'pidStartedAt'>,
   processStartMs: (pid: number) => number | null = psProcessStartMs,
 ): GraphRunAlive {
   if (state.pid === undefined) return 'unknown';
@@ -137,7 +151,7 @@ export function isDecisionClaim(raw: unknown): boolean {
     && !('graphId' in value) && !('runId' in value);
 }
 
-export type GraphRunReader = (graphId: string, runId: string, root: string) => GraphRunState;
+export type GraphRunReader = (graphId: string, runId: string, root: string, raw?: string) => GraphRunState;
 
 function directoryNames(path: string, limit?: number): string[] {
   if (limit === undefined) return readdirSync(path);
@@ -151,6 +165,20 @@ function directoryNames(path: string, limit?: number): string[] {
     }
     return names;
   } finally { dir.closeSync(); }
+}
+
+function readListedRun(graphId: string, file: string, root: string, readRun: GraphRunReader): GraphRunState | null {
+  const runId = file.slice(0, -5);
+  const bytes = readFileSync(join(root, 'graph-runs', graphId, file), 'utf8');
+  const raw: unknown = JSON.parse(bytes);
+  if (/^(.*\.json)\.\d+\.decision\.json$/.test(file) && isDecisionClaim(raw)) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+    (raw as Partial<GraphRunState>).graphId !== graphId || (raw as Partial<GraphRunState>).runId !== runId) throw new Error('invalid run identity');
+  const state = readRun(graphId, runId, root, bytes);
+  if (typeof state.startedAt !== 'string' || !Number.isFinite(Date.parse(state.startedAt)) ||
+    !Array.isArray(state.path) || !state.path.every((node) => typeof node === 'string') ||
+    !Array.isArray(state.nodes) || !state.nodes.every((node) => node && typeof node.nodeId === 'string' && typeof node.ok === 'boolean')) throw new Error('invalid run state');
+  return state;
 }
 
 export function listGraphRunsWithReader(
@@ -182,27 +210,157 @@ export function listGraphRunsWithReader(
       const runId = file.slice(0, -5);
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId)) continue;
       if (remaining-- <= 0) break;
-      // Decision claims are named <runId>.json.<visit>.decision.json; a run
-      // may itself end in .decision, so check the ledger identity before skipping.
-      const decisionParent = file.match(/^(.*\.json)\.\d+\.decision\.json$/)?.[1];
       try {
-        const raw: unknown = JSON.parse(readFileSync(join(dir, file), 'utf8'));
-        // Skip only a VALID decision claim (decideGraphApproval writes { nodeId, decision, decidedBy?, decidedAt });
-        // anything else under a claim-like name is judged as a ledger and counts as unreadable when broken.
-        if (decisionParent && isDecisionClaim(raw)) continue;
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
-          (raw as Partial<GraphRunState>).graphId !== graphId || (raw as Partial<GraphRunState>).runId !== runId) {
-          unreadable++;
-          continue;
-        }
-        const state = readRun(graphId, runId, root);
-        if (typeof state.startedAt !== 'string' || !Number.isFinite(Date.parse(state.startedAt)) ||
-          !Array.isArray(state.path) || !state.path.every((node) => typeof node === 'string') ||
-          !Array.isArray(state.nodes) || !state.nodes.every((node) => node && typeof node.nodeId === 'string' && typeof node.ok === 'boolean')) {
-          throw new Error('invalid run state');
-        }
-        runs.push(state);
+        const state = readListedRun(graphId, file, root, readRun);
+        if (state) runs.push(state);
       } catch { unreadable++; }
+    }
+  }
+  runs.sort((a, b) => Date.parse(b.startedAt!) - Date.parse(a.startedAt!) || a.graphId.localeCompare(b.graphId) || a.runId.localeCompare(b.runId));
+  return { runs, unreadable };
+}
+
+// A private sibling directory prevents publishing the index from changing a run folder's mtime.
+// Readers always treat it as a hint: malformed and unwritable indexes fall back to a scan.
+const LIST_INDEX_DIR = '.list-index';
+const LIST_INDEX_VERSION = 1;
+export type GraphRunListRow = Pick<GraphRunState, 'graphId' | 'runId' | 'status' | 'startedAt' | 'finishedAt' | 'pid' | 'pidStartedAt' | 'dryRun' | 'path'> & { receipts: unknown[] };
+type ListRow = GraphRunListRow;
+type IndexedRow = { file: string; ino: number; size: number; mtime: number; row: ListRow };
+type ListIndex = { version: number; dirIno: number; dirMtime: number; writtenAt: number; rows: IndexedRow[]; volatile: string[] };
+const indexDigest = (payload: string) => createHash('sha256').update(payload).digest('hex');
+
+function listRow(s: GraphRunState): ListRow {
+  const receipts: unknown[] = [];
+  for (const node of s.nodes) {
+    if (!node.ok || !node.executed) continue;
+    const output = lastJsonObject(node.output) ?? (node.output && typeof node.output === 'object' && !Array.isArray(node.output) ? node.output as Record<string, unknown> : {});
+    const evidence = output.evidence;
+    if (evidence && typeof evidence === 'object' && !Array.isArray(evidence) && (evidence as Record<string, unknown>).reason === 'verified-child-receipt') receipts.push(evidence);
+  }
+  return { graphId: s.graphId, runId: s.runId, status: s.status, startedAt: s.startedAt, finishedAt: s.finishedAt,
+    pid: s.pid, pidStartedAt: s.pidStartedAt, dryRun: s.dryRun, path: s.path.length ? [s.path.at(-1)!] : [], receipts };
+}
+
+/** Short rows only; callers needing a ledger must read it by graphId/runId. */
+export function listGraphRunRowsWithReader(readRun: GraphRunReader, root = effectiveInstanceRoot(), graph?: string): { runs: ListRow[]; unreadable: number } {
+  const base = join(root, 'graph-runs');
+  let graphs: string[];
+  try { graphs = graph ? [graph] : readdirSync(base); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { runs: [], unreadable: 0 };
+    throw error;
+  }
+  const runs: ListRow[] = [];
+  let unreadable = 0;
+  for (const graphId of graphs) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(graphId)) continue;
+    const dir = join(base, graphId), cacheDir = join(base, LIST_INDEX_DIR), cache = join(cacheDir, graphId);
+    try { if (!statSync(dir).isDirectory()) continue; }
+    catch (error) { if (graph && (error as NodeJS.ErrnoException).code === 'ENOENT') continue; unreadable++; continue; }
+    let index: ListIndex | undefined;
+    try {
+      const envelope = JSON.parse(readFileSync(cache, 'utf8')) as { payload: string; digest: string };
+      if (typeof envelope.payload !== 'string' || indexDigest(envelope.payload) !== envelope.digest) throw new Error('broken index');
+      const parsed = JSON.parse(envelope.payload) as ListIndex;
+      if (parsed.version === LIST_INDEX_VERSION && Number.isFinite(parsed.dirIno) && Number.isFinite(parsed.dirMtime) && Number.isFinite(parsed.writtenAt) &&
+        Array.isArray(parsed.rows) && Array.isArray(parsed.volatile) && parsed.volatile.every(f => typeof f === 'string') &&
+        parsed.rows.every(r => r && typeof r.file === 'string' && Number.isFinite(r.ino) && Number.isFinite(r.size) && Number.isFinite(r.mtime) &&
+          r.row && r.row.graphId === graphId && r.file === `${r.row.runId}.json` && typeof r.row.startedAt === 'string' &&
+          Array.isArray(r.row.path) && Array.isArray(r.row.receipts) && ['done', 'failed', 'budget-exceeded', 'cancelled'].includes(r.row.status))) index = parsed;
+    } catch { /* missing or broken hint */ }
+    // Establish the cache directory before taking the run-folder snapshot.
+    let writable = true;
+    try {
+      mkdirSync(cacheDir, { recursive: true });
+      accessSync(cacheDir, constants.W_OK);
+      if (!(statSync(cacheDir).mode & 0o222)) throw new Error('index directory not writable');
+    } catch { writable = false; index = undefined; }
+    let before: ReturnType<typeof statSync>;
+    let scanStarted = Date.now();
+    try {
+      before = statSync(dir);
+      if (!index && Math.floor(before.mtimeMs) === scanStarted) {
+        // Cross the filesystem timestamp tick before deciding whether a snapshot can be cached.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+        scanStarted = Date.now();
+        before = statSync(dir);
+      }
+    } catch { unreadable++; continue; }
+    const fast = !!index && index.dirIno === before.ino && index.dirMtime === before.mtimeMs && Math.floor(before.mtimeMs) < Math.floor(index.writtenAt);
+    let files: string[];
+    try { files = fast ? index!.volatile : readdirSync(dir); } catch { unreadable++; continue; }
+    const old = new Map(index?.rows.map(r => [r.file, r]) ?? []);
+    const next: IndexedRow[] = fast ? [...index!.rows] : [];
+    const volatile: string[] = [];
+    if (fast) for (const entry of next) runs.push(entry.row);
+    for (const file of files) {
+      if (!file.endsWith('.json') || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(file.slice(0, -5))) continue;
+      let identity: ReturnType<typeof statSync> | undefined;
+      try {
+        identity = statSync(join(dir, file));
+        const previous = old.get(file);
+        if (!fast && previous && previous.ino === identity.ino && previous.size === identity.size && previous.mtime === identity.mtimeMs) {
+          next.push(previous); runs.push(previous.row); continue;
+        }
+        const state = readListedRun(graphId, file, root, readRun);
+        if (!state) { volatile.push(file); continue; }
+        const row = listRow(state); runs.push(row);
+        // Pending decisions can change independently of the ledger.
+        if (['done', 'failed', 'budget-exceeded', 'cancelled'].includes(state.status) && !state.pending) {
+          next.push({ file, ino: identity.ino, size: identity.size, mtime: identity.mtimeMs, row });
+        } else volatile.push(file);
+      } catch { unreadable++; volatile.push(file); }
+    }
+    // A concurrent writer invalidates the snapshot. Unique temp names permit concurrent readers.
+    if (writable && !fast) {
+      const temp = join(cacheDir, `${randomUUID()}.tmp`);
+      try {
+        const after = statSync(dir);
+        if (Math.floor(before.mtimeMs) < scanStarted && after.ino === before.ino && after.mtimeMs === before.mtimeMs) {
+          const payload = JSON.stringify({ version: LIST_INDEX_VERSION, dirIno: before.ino, dirMtime: before.mtimeMs, writtenAt: Date.now(), rows: next, volatile });
+          writeFileSync(temp, JSON.stringify({ digest: indexDigest(payload), payload }));
+          renameSync(temp, cache);
+        }
+      } catch { try { unlinkSync(temp); } catch { /* absent */ } }
+    }
+  }
+  runs.sort((a, b) => Date.parse(b.startedAt!) - Date.parse(a.startedAt!) || a.graphId.localeCompare(b.graphId) || a.runId.localeCompare(b.runId));
+  return { runs, unreadable };
+}
+
+// Targeted counterparts of the full listing; each candidate ledger is read once.
+export function findGraphRunsWithReader(
+  readRun: GraphRunReader, root = effectiveInstanceRoot(),
+  options: { graphId?: string; runId?: string; prefix?: boolean } = {},
+): { runs: GraphRunState[]; unreadable: number } {
+  const valid = (s: string) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s);
+  if ((options.graphId !== undefined && !valid(options.graphId)) || (options.runId !== undefined && !valid(options.runId)))
+    return { runs: [], unreadable: 0 };
+  const base = join(root, 'graph-runs');
+  let graphs: string[];
+  try { graphs = options.graphId !== undefined ? [options.graphId] : directoryNames(base).filter(valid); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { runs: [], unreadable: 0 }; throw error; }
+  const runs: GraphRunState[] = [];
+  let unreadable = 0;
+  const read = (graphId: string, runId: string) => {
+    try {
+      const state = readListedRun(graphId, `${runId}.json`, root, readRun);
+      if (state) runs.push(state);
+    } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) unreadable++; }
+  };
+  if (options.runId !== undefined) for (const graphId of graphs) read(graphId, options.runId);
+  if (options.runId === undefined || (options.prefix && runs.length === 0)) {
+    for (const graphId of graphs) {
+      let files: string[];
+      try { files = directoryNames(join(base, graphId)); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && (error as NodeJS.ErrnoException).code !== 'ENOTDIR') unreadable++; continue; }
+      for (const file of files) {
+        if (!file.endsWith('.json')) continue;
+        const runId = file.slice(0, -5);
+        if (!valid(runId) || (options.runId !== undefined && (!runId.startsWith(options.runId) || runId === options.runId))) continue;
+        read(graphId, runId);
+      }
     }
   }
   runs.sort((a, b) => Date.parse(b.startedAt!) - Date.parse(a.startedAt!) || a.graphId.localeCompare(b.graphId) || a.runId.localeCompare(b.runId));

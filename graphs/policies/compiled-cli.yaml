@@ -17,6 +17,9 @@ min_free_gb: 8             # a server with less memory left keeps the source (th
 max_load_per_core: 4       # one-minute load; above it, or under the memory line, the build waits …
 wait_min: 40               # … this long, then this version stays on source
 spread_min: 6              # our machines install in the same minutes: each starts at its own place in this span
+# COMPILED-BEFORE-SWITCH (12-24): the new version is compiled while the old one still serves, and only then becomes `current`. Built after the
+#   switch, headquarters ran 11 minutes from source for a build of 43 s: load rose from about 65 to 92, above the line the build itself waits for.
+before_switch_min: 4       # the switch waits this long at most for the compiled file, then goes on from source and the build above follows · 0 = off
 # Commands that run compiled, by their first words. Of `release`, `land`, `hold`, `seat` and `side` only the ones that read are here.
 # Everything else runs from source: services, the TUI, `graph`, what lands and publishes,
 # and a command with flags before its name.
@@ -42,10 +45,46 @@ roots:
   - side read
   - side pane read
   - side pane list
+  # COMPILED-MORE-STARTS (12-24): asked 60 to 200 times an hour each at HQ, and 2 to 3 CPU seconds a time from source.
+  - side status-board
+  - self entrances
+  - self review
+  - land hold
+  - land unhold
+  - land train hand-verdict
+  - receipt put-pregate
+  - route host
+  - fail show
+  - recipe show
+  - hq heartbeat
+  - hosts heartbeat
+  - resources ledger
+  - rnr show
+  - world host
+  - fed kpi
+  - res patrol
+  - mission __ask-doctor
+  - node-script            # a graph node's own script (src/version/node-script.ts); its file must stand in `entries`, or it is read from disk
 entries:                   # files whose path is built at run time, besides the light routes of cli-lazy-import.yaml
   - src/loop-agent/bodies/*.ts
   - src/guardian-agent/subagents.ts
   - src/kit/host-readiness/rail-canary.ts
+  - src/els/update-all-graph-node.ts
+  - src/guardian/host-room.ts
+  - src/guardian/host-sanity.ts
+  - src/kit/elan-organ/organ-run-nodes.ts
+  - src/kit/fleet-conductor/graph-nodes.ts
+  - src/kit/flow-council/node.ts
+  - src/kit/hand-pool-scale/node.ts
+  - src/kit/hand-spawn/converge-tick.ts
+  - src/kit/homeostasis/nodes.ts
+  - src/kit/op-mandate/live.ts
+  - src/kit/ops-work/census.ts
+  - src/kit/stage-slots/node.ts
+  - src/loops/trigger-nodes.ts
+  - src/res-graphs/res-nodes.ts
+  - src/res-graphs/spot-workers.ts
+  - src/seat/hand-model-enforce-tick.ts
 probes:                    # read-only, run in an empty state folder
   - [loop, --help]
   - [loop, trigger, list]
@@ -66,3 +105,11 @@ probes:                    # read-only, run in an empty state folder
   - [seat, duty, ls]
   - [side, ls, --json]
   - [side, pane, list]
+  - [self, entrances, --json]
+  - [land, unhold, --help]
+  - [route, host, --help]
+  - [recipe, show, COMPILED-CLI-PROBE]
+  - [fail, show, COMPILED-CLI-PROBE]
+  - [rnr, show]
+  - [node-script, src/kit/fleet-conductor/graph-nodes.ts, COMPILED-CLI-PROBE]
+  - [node-script, src/res-graphs/spot-workers.ts, COMPILED-CLI-PROBE]

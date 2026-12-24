@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-48320-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The fleet refill harvests synthetic successes and failures and places work despite the removed fleet-wide holds; an ordinary failure window keeps its behavior."
+    }
+  }
+}

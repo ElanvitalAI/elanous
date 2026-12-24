@@ -2,6 +2,14 @@ import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { killTree, treeOptions, type ProcessTreeDeps } from '../../platform/process-tree.js';
+import { SERVICE_KEY_CATALOG } from '../../setup/service-key-catalog.js';
+import { parseProviderPickPolicy } from '../provider-pick/model.js';
+import rawProviderPick from '../../../graphs/policies/provider-pick.yaml';
+
+const providerKeyNames = new Set([
+  ...SERVICE_KEY_CATALOG.filter(item => item.kind === 'api-key').flatMap(item => item.envNames),
+  ...Object.values(parseProviderPickPolicy(rawProviderPick).capabilities).flatMap(cap => cap.providers.flatMap(provider => provider.keyRef ? [provider.keyRef] : [])),
+].filter(name => !name.startsWith('ELANOUS_')).map(name => name.toUpperCase()));
 
 /** Provider env variables stripped so Codex CLI always uses the customer's ChatGPT subscription. */
 export const CODEX_STRIP_ENV = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL'] as const;
@@ -140,7 +148,7 @@ export const defaultCodexExec = createCodexExec();
 /** Return a shallow copy of env with provider API keys and base URL removed. */
 export function sanitizeCodexEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
-  for (const key of CODEX_STRIP_ENV) delete env[key];
+  for (const key of Object.keys(env)) if (providerKeyNames.has(key.toUpperCase()) || (CODEX_STRIP_ENV as readonly string[]).includes(key.toUpperCase())) delete env[key];
   return env;
 }
 

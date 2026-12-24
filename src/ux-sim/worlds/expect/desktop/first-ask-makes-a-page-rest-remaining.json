@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FIRST-ASK-MAKES-A-PAGE-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Partial evidence: the real chat notice qualifies a failed build without a workspace; Windows setup and the UI are not driven.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -24,16 +24,17 @@ describe('LAND-TARGET-50: the land target is 50/h and the conductor pushes below
   test('landed/h 40 < 50 → deficit 10 · want > 0 · feature cells read · spot ask when no free host', () => {
     const cap = goalsWanted({ hostSlots: twoHosts, queued: 0, landsLastHour: 40, landTarget: target }, policy);
     expect(cap.deficit).toBe(10);
-    expect(cap.want).toBe(Math.min(cap.room, 10, policy.board.goalsPerTickMax));
-    expect(featureWant({ deficit: cap.deficit, hostSlots: twoHosts, queuedFeatures: 0 }, policy)).toBe(Math.min(policy.board.goalsPerTickMax, Math.ceil(policy.mix.featureShare * policy.placement.batchGoalsUnmeasured * 2)));
+    expect(cap.want).toBe(Math.min(cap.room, policy.board.goalsPerTickMax));
+    expect(featureWant({ hostSlots: twoHosts, queuedFeatures: 0 }, policy)).toBe(Math.min(policy.board.goalsPerTickMax, Math.ceil(policy.mix.featureShare * policy.placement.batchGoalsUnmeasured * 2)));
     expect(cap.want).not.toBe(0); // 06:25 read «want 0»
     expect(capacityAskOf({ deficit: cap.deficit, freeHosts: 0, waiting: 5, hostSlots: [] }, policy, new Date('2026-12-07T06:25:00Z'))).not.toBeNull();
   });
 
-  test('the old 20 target read 40/h as «on target» (deficit 0 · no features · no ask) — the 06:25 symptom', () => {
+  test('over the target the free room is still filled, new board cells included (12-24 06:00: 70/h wrote 3 goals into 22 slots) · no spot ask', () => {
     const old = goalsWanted({ hostSlots: twoHosts, queued: 0, landsLastHour: 40, landTarget: 20 }, policy);
     expect(old.deficit).toBe(0);
-    expect(featureWant({ deficit: old.deficit, hostSlots: twoHosts, queuedFeatures: 0 }, policy)).toBe(0);
+    expect(old.want).toBe(Math.min(old.room, policy.board.goalsPerTickMax));
+    expect(featureWant({ hostSlots: twoHosts, queuedFeatures: 0 }, policy)).not.toBe(0);
     expect(capacityAskOf({ deficit: old.deficit, freeHosts: 0, waiting: 5, hostSlots: [] }, policy, new Date())).toBeNull();
   });
 

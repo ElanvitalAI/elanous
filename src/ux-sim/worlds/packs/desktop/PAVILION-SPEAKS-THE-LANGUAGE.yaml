@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PAVILION-SPEAKS-THE-LANGUAGE
+    module: src/ux-sim/sim-world/desktop/pavilion-speaks-the-language.ts

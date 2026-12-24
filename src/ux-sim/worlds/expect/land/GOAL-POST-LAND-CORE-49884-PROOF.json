@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-49884-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 POST-LAND-CORE-49884",
+      "reason": "The landed repair (#52142 / COREFIX-49884) keeps unverified recovery failures fail-closed through the real ops entrance — no scan-green path and candidate-not-found never claims resolution — while unrelated failure rows keep their current results."
+    }
+  }
+}

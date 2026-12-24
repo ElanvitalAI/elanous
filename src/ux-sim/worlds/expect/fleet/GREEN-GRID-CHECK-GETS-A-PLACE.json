@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-GRID-CHECK-GETS-A-PLACE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A check gets one place within the fleet share."
+    }
+  }
+}

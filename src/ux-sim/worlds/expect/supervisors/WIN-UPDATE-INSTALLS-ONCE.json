@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WIN-UPDATE-INSTALLS-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Real installer with stand-in bun checks cache identity, registry fallback and call order."
+    }
+  }
+}

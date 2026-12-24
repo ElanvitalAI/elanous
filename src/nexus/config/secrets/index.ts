@@ -1,3 +1,4 @@
+import { assertNotMyInfoId } from '../../../browser-shared/my-info-policy.js';
 // NEXUS · Secret backend public API (Phase N-3.5 PR σ)
 //
 // Single import surface for callers. The legacy `src/nexus/config/secrets.ts`
@@ -96,6 +97,7 @@ export function assertNotMemberVaultSecretId(id: string): void {
 // ---------------------------------------------------------------------------
 
 export async function getSecretAsync(id: string): Promise<string | undefined> {
+  assertNotMyInfoId(id);
   assertNotMemberVaultSecretId(id);
   // A confirmed absence in the selected store may be supplied by a host's
   // static vault lease. Store read errors still propagate; they are not absence.
@@ -123,6 +125,7 @@ export async function getSecretAsync(id: string): Promise<string | undefined> {
 
 export async function setSecretAsync(id: string, value: string): Promise<void> {
   assertSharedSecretId(id);
+  assertNotMyInfoId(id);
   assertNotMemberVaultSecretId(id);
   if (id.startsWith('cred:')) {
     assertCredentialSlotId(id);
@@ -132,6 +135,7 @@ export async function setSecretAsync(id: string, value: string): Promise<void> {
 }
 
 export async function deleteSecretAsync(id: string): Promise<boolean> {
+  assertNotMyInfoId(id);
   assertNotMemberVaultSecretId(id);
   if (id.startsWith('cred:')) {
     assertCredentialSlotId(id);
@@ -178,6 +182,7 @@ function syncOrThrow() {
 }
 
 export function getSecret(id: string): string | undefined {
+  assertNotMyInfoId(id);
   assertNotMemberVaultSecretId(id);
   return syncOrThrow().syncReadable!.getSync(id);
 }
@@ -190,6 +195,7 @@ export function listSecretIds(): string[] {
  *  read/write so it stays compat with the pre-PR σ semantics. */
 export function setSecret(id: string, value: string): string {
   assertSharedSecretId(id);
+  assertNotMyInfoId(id);
   assertNotMemberVaultSecretId(id);
   if (id.startsWith('cred:')) {
     assertCredentialSlotId(id);
@@ -202,6 +208,7 @@ export function setSecret(id: string, value: string): string {
 }
 
 export function deleteSecret(id: string): boolean {
+  assertNotMyInfoId(id);
   assertNotMemberVaultSecretId(id);
   // Probe sync first (file backend); if not supported, fail loud.
   const b = syncOrThrow();

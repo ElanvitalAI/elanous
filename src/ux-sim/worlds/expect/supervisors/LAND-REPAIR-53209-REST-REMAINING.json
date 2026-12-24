@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-53209-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The landing entry point rejects conflict, failing and stale synthetic receipts and accepts a synthetic same-head green receipt; this does not establish an actual pregate result.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

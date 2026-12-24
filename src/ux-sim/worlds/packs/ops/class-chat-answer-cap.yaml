@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CLASS-CHAT-ANSWER-CAP
+    module: src/ux-sim/sim-world/ops/class-chat-answer-cap.ts

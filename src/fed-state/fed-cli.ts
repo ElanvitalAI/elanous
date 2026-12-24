@@ -4,7 +4,7 @@ import { readJudgeStage, judgeStageLine } from '../kit/judge-queue/stage-owner.j
 import { readMainLandings } from './main-landings.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { readFleetLandingKpi, formatFleetLandingKpi } from './fleet-landing-kpi.js';
-import { measuredGbHoursFromKpi } from './capsule-output-kpi.js';
+import { formatCapsuleOutputKpi, measuredGbHoursFromKpi, readCapsuleOutputKpi } from './capsule-output-kpi.js';
 import { harvestKpiLine } from './harvest-kpi.js';
 import { policiesDir } from '../kit/ops-values/reader.js';
 import { formatOutputPerGbh, loadOutputPerGbhPolicy, outputPerGbhFromRoot } from './output-per-gbh.js';
@@ -105,7 +105,7 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
   const counts = countIdleHands(table, idle?.idleWithWork.map(hand => hand.seat) ?? null);
   const idleFields = { idleWithWorkHands: counts.idleWithWork?.length ?? null,
     idleWithWorkSeats: counts.idleWithWork, noPaneHands: hands ? counts.noPane : null,
-    stalledHolders: idle?.stalledHolders ?? null };
+    stalledHolders: idle?.stalledHolders ?? null, idleUnmeasuredSeats: idle?.unmeasuredSeats ?? (idle ? [] : null) };
   // OP-TURN-STATE-FIRST — the saved snapshot's ranked blocker ⊕ «blockers closed without OP» lead the KPIs (one latest.json).
   let top: string[] = []; let closedWithoutOp: unknown = null;
   try {
@@ -113,7 +113,7 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
     top = fo.savedTopBlockerLines({ now }); closedWithoutOp = fo.readLatestSnapshot()?.topKpi ?? null;
   } catch { /* no saved snapshot */ }
   const seats = counts.idleWithWork;
-  const idleLine = seats ? `idle-with-work hands: ${seats.length}${seats.length ? ` (${seats.join(',')})` : ''}` : 'idle-with-work hands: UNMEASURED (unknown)';
+  const idleLine = seats ? `idle-with-work hands: ${seats.length}${seats.length ? ` (${seats.join(',')})` : ''}${idle?.unmeasuredSeats?.length ? ` (partial; unmeasured: ${idle.unmeasuredSeats.join(',')})` : ''}` : 'idle-with-work hands: UNMEASURED (unknown)';
   const landedLine = `landed/h: ${landedPerHour ?? 'unknown'} (source: ${landedSource})` +
     (landedByLane ? ' · ' + Object.entries(landedByLane).map(([lane, n]) => lane + ' ' + n).join(' · ') : '');
   const noPaneLine = `no-pane hands: ${idleFields.noPaneHands ?? 'unknown'} (RUN-DOCTOR)`;
@@ -156,6 +156,7 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
       return loadOutputPerGbhPolicy(raw.output_per_gbh);
     } catch { return loadOutputPerGbhPolicy(null); }
   })();
+  const capsuleOutput = readCapsuleOutputKpi(effectiveInstanceRoot(), +start, +end);
   const outputPerGbh = outputPerGbhFromRoot(effectiveInstanceRoot(), +start, +end, gbhPolicy);
   const outputPerGbhLine = formatOutputPerGbh(outputPerGbh);
   const judgeStage = readJudgeStage(join(effectiveInstanceRoot(), 'loop-agents/judge-butler'), now.getTime());
@@ -178,13 +179,13 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
     ...stageSlots.map(s => `${s.stage} | ${s.queue ?? '-'} | ${s.waitP50Min ?? '-'} | ${s.change}`));
   const subagentSharePromotion = readSubagentSharePromotionKpi(effectiveInstanceRoot());
   const measuredGbHours = measuredGbHoursFromKpi(outputPerGbh);
-  (deps?.print ?? console.log)(opts.json ? JSON.stringify({ ...k, ...(elsewhere ? { hqLedger: elsewhere } : {}), fleetLandings, fleetSpot, subagentDensity, subagentSharePromotion, smartMerge, capability, pipeline, bodyRoom, stageSlots, judgeStage, landed, landedPerHour, landedSource, landedByLane, ...idleFields, closedWithoutOp, supplyWatermark, supplyPickable: supplyPickable.line, pickablePerIdle: supplyPickable.value, triggerHealth, prInventory: prInv.measures, outputPerGbh, measuredGbHours, repair_to_ready_ratio: repairReady.repair_to_ready_ratio, self_healing_rate_pct: selfHealRate.pct, immune_self_heal_rate: selfHealRate.rate, re_success_ratio: reSuccess.re_success_ratio, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, ...board, smartLine, judgeStageLine(judgeStage), formatJointKpi(fleetSpot), subagentDensity.line, ...subagentSharePromotion.rows, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), ...capabilityLines(capability), contributionTable, noPaneLine, stalledLine, formatFleetLandingKpi(fleetLandings), harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), outputPerGbhLine, supplyWatermark, supplyPickable.line, formatTriggerHealthKpi(triggerHealth), prInv.line, repairReady.line, selfHealRate.line, reSuccess.line, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
+  (deps?.print ?? console.log)(opts.json ? JSON.stringify({ ...k, ...(elsewhere ? { hqLedger: elsewhere } : {}), fleetLandings, fleetSpot, subagentDensity, subagentSharePromotion, smartMerge, capability, pipeline, bodyRoom, stageSlots, judgeStage, landed, landedPerHour, landedSource, landedByLane, ...idleFields, closedWithoutOp, supplyWatermark, supplyPickable: supplyPickable.line, pickablePerIdle: supplyPickable.value, triggerHealth, prInventory: prInv.measures, capsuleOutput, outputPerGbh, measuredGbHours, repair_to_ready_ratio: repairReady.repair_to_ready_ratio, self_healing_rate_pct: selfHealRate.pct, immune_self_heal_rate: selfHealRate.rate, re_success_ratio: reSuccess.re_success_ratio, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, ...board, smartLine, judgeStageLine(judgeStage), formatJointKpi(fleetSpot), subagentDensity.line, ...subagentSharePromotion.rows, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), ...capabilityLines(capability), contributionTable, noPaneLine, stalledLine, formatFleetLandingKpi(fleetLandings), harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), formatCapsuleOutputKpi(capsuleOutput), outputPerGbhLine, supplyWatermark, supplyPickable.line, formatTriggerHealthKpi(triggerHealth), prInv.line, repairReady.line, selfHealRate.line, reSuccess.line, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
 
   return 0;
 }
 
 /** TRAIN-BUNDLE-FIRST: the «land train» KPI line from the tail of `<instance>/land-graph/train.jsonl` (null = no ledger / unreadable). */
-export function trainBundleLine(now: Date, hours: number, file?: string): { line: string; kpi: ReturnType<typeof import('../land-graph/train/plan.js').trainBundleKpi> & { flow: ReturnType<typeof import('../land-graph/train/plan.js').trainFlowKpi>; target: number | null; partial: boolean }; upgradeGap: { handoffs: number; gapSec: number; partial: boolean } | null; upgradeGapLine: string } | null {
+export function trainBundleLine(now: Date, hours: number, file?: string): { line: string; kpi: ReturnType<typeof import('../land-graph/train/plan.js').trainBundleKpi> & { flow: ReturnType<typeof import('../land-graph/train/plan.js').trainFlowKpi>; target: number | null; partial: boolean; supplyVerdict: 'unmeasured' | 'supply starvation' | 'normal supply' }; upgradeGap: { handoffs: number; gapSec: number; partial: boolean } | null; upgradeGapLine: string } | null {
   try {
     const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
     const plan = require('../land-graph/train/plan.js') as typeof import('../land-graph/train/plan.js');
@@ -209,9 +210,13 @@ export function trainBundleLine(now: Date, hours: number, file?: string): { line
     const min = policy?.flowMinTakes;
     const sample = min === undefined ? 'sample threshold unavailable'
       : flow.takes < min ? `insufficient-sample ${flow.takes}<${min}` : 'sample ok';
-    const kpi = { ...bundle, flow, target, partial };
+    // A flow pattern is an indication, not proof of its cause. Incomplete or mixed samples stay unmeasured.
+    const supplyVerdict: 'unmeasured' | 'supply starvation' | 'normal supply' = partial || min === undefined || flow.takes < min ? 'unmeasured'
+      : flow.carsPerTake === 1 ? 'supply starvation'
+      : flow.oneCarTakeShare === 0 ? 'normal supply' : 'unmeasured';
+    const kpi = { ...bundle, flow, target, partial, supplyVerdict };
     const pct = (x: number | null) => x === null ? '-' : `${Math.round(x * 100)}%`;
-    const line = `land train: cars/landing train ${kpi.carsPerLanding ?? '-'} (target ≥ ${target ?? '?'}) · one-car trains ${kpi.soloShare === null ? '-' : `${Math.round(kpi.soloShare * 100)}%`} · landing trains ${kpi.landingTrains} · checks ${kpi.checks} · takes ${flow.takes} · cars per take ${flow.carsPerTake ?? '-'} · one-car takes ${pct(flow.oneCarTakeShare)} · green intake ${flow.greenIntakePerHour ?? '-'}/h · train idle ${pct(flow.idleShare)} · ${sample}${partial ? ' (partial window · ledger tail 4 MB)' : ''}`;
+    const line = `land train: cars/landing train ${kpi.carsPerLanding ?? '-'} (target ≥ ${target ?? '?'}) · one-car trains ${kpi.soloShare === null ? '-' : `${Math.round(kpi.soloShare * 100)}%`} · landing trains ${kpi.landingTrains} · supply verdict: ${supplyVerdict} (flow indication) · checks ${kpi.checks} · takes ${flow.takes} · cars per take ${flow.carsPerTake ?? '-'} · one-car takes ${pct(flow.oneCarTakeShare)} · green intake ${flow.greenIntakePerHour ?? '-'}/h · train idle ${pct(flow.idleShare)} · ${sample}${partial ? ' (partial window · ledger tail 4 MB)' : ''}`;
     const gaps = rows.filter(r => r.event === 'train.upgrade-handoff' && Date.parse(String(r.at)) >= sinceMs &&
       Date.parse(String(r.at)) <= now.getTime() && typeof r.gapSec === 'number' && Number.isFinite(r.gapSec) && r.gapSec >= 0);
     const upgradeGap = gaps.length ? { handoffs: gaps.length, gapSec: gaps.reduce((sum, r) => sum + Number(r.gapSec), 0), partial } : null;

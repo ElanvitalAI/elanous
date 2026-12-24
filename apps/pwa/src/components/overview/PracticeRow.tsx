@@ -6,17 +6,22 @@
 // the run starts there and its chat opens (the Elan stage blooms). Data = GET /v1/copilot/practice; no tracks = no row.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ProjectPick } from '@/components/goal/ProjectPick';
-import { practiceTracks, startPractice, type PracticeTrack } from '@/lib/goal-entry';
+import { practiceTracks, startPractice, type PracticeTrack, type StartedGoal } from '@/lib/goal-entry';
+import { createProjectForLine, projectNameForLine } from '@/lib/new-project';
+import { useWords } from '@/lib/screen-words';
 import type { DaemonClient } from '@/lib/daemon-client';
-import type { EntryProject } from '../../../../../src/copilot/entry';
+import { goalFailureWords } from '../../../../../src/copilot/run-words';
+import { defaultEntryProject, type EntryProject } from '../../../../../src/copilot/entry';
 
 export function PracticeRow({ client, projects, desktop, busy, onStarted }: {
-  client: Pick<DaemonClient, 'fetchJson'>;
+  client: Pick<DaemonClient, 'fetchJson' | 'fetchResponse'>;
   projects: readonly EntryProject[];
   desktop: boolean;
   busy: boolean;
-  onStarted: (projectId: string) => void;
+  /** `name` comes with a project made just now for it. */
+  onStarted: (started: StartedGoal, name?: string) => void;
 }) {
+  const t = useWords();
   const [tracks, setTracks] = useState<PracticeTrack[]>([]);
   const [chosen, setChosen] = useState<PracticeTrack | null>(null);
   const [project, setProject] = useState('');
@@ -29,28 +34,39 @@ export function PracticeRow({ client, projects, desktop, busy, onStarted }: {
   useEffect(() => { if (chosen) formRef.current?.focus?.(); }, [chosen]);
   const groups = useMemo(() => [...new Set(tracks.map((t) => t.track))], [tracks]);
   if (!tracks.length) return null;
+  // A computer with no project yet: starting makes one named after the practice, so nothing blocks the start.
+  const newName = chosen && !project && !defaultEntryProject(projects) ? projectNameForLine(chosen.label) : null;
   const start = async () => {
-    if (!chosen || !project || starting || busy || inFlight.current) return;
+    if (!chosen || (!project && !newName) || starting || busy || inFlight.current) return;
     inFlight.current = true; // one start per press, even for two ⏎ before the next render
     setStarting(true); setError('');
-    const got = await startPractice(client, chosen.id, project);
+    let projectId = project;
+    let name: string | undefined;
+    if (!projectId) {
+      const made = await createProjectForLine(client, chosen.label);
+      if (!made.ok) { inFlight.current = false; setStarting(false); setError(made.message); return; }
+      projectId = made.project.id;
+      name = made.project.name;
+      setProject(projectId);
+    }
+    const got = await startPractice(client, chosen.id, projectId);
     inFlight.current = false;
     setStarting(false);
     // started: the form closes at once (nothing left to press twice while the project's chat opens); refused: say why
-    if (got.ok) { setChosen(null); setProject(''); onStarted(project); return; }
-    setError(`Practice not started: ${got.message}`);
+    if (got.ok) { setChosen(null); setProject(''); onStarted({ run: got.run, goal: chosen.goal, projectId, practice: chosen.id }, name); return; }
+    setError(`${t('It could not start.')} ${t(goalFailureWords(got.message))}`);
   };
   return (
     <section aria-label="Practice" data-elanous-practice-row={tracks.length} className="flex flex-col gap-1.5">
       <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Practice</h2>
       <div className="flex flex-wrap gap-2">
-        {groups.map((g) => tracks.filter((t) => t.track === g).map((t) => (
-          <button key={t.id} type="button" disabled={busy || starting} title={t.goal} onClick={() => { if (chosen?.id !== t.id) setProject(''); setChosen(t); setError(''); }}
-            aria-pressed={chosen?.id === t.id} data-elanous-practice-track={t.id} data-practice-group={g}
-            className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left text-sm hover:bg-muted/40 disabled:opacity-50 ${chosen?.id === t.id ? 'border-primary' : 'border-border'}`}>
+        {groups.map((g) => tracks.filter((row) => row.track === g).map((row) => (
+          <button key={row.id} type="button" disabled={busy || starting} title={row.goal} onClick={() => { if (chosen?.id !== row.id) setProject(''); setChosen(row); setError(''); }}
+            aria-pressed={chosen?.id === row.id} data-elanous-practice-track={row.id} data-practice-group={g}
+            className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left text-sm hover:bg-muted/40 disabled:opacity-50 ${chosen?.id === row.id ? 'border-primary' : 'border-border'}`}>
             <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{g}</span>
-            <span className="font-medium">{t.label}</span>
-            <span className="text-xs text-muted-foreground">{t.minutes} min · {t.checks} checks</span>
+            <span className="font-medium">{row.label}</span>
+            <span className="text-xs text-muted-foreground">{row.minutes} min · {row.checks} checks</span>
           </button>
         )))}
       </div>
@@ -62,13 +78,13 @@ export function PracticeRow({ client, projects, desktop, busy, onStarted }: {
           }}
           className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 text-sm outline-none">
           <p className="text-xs text-muted-foreground">«{chosen.goal}» — the practice files go into the project&apos;s folder (files already there are kept). An empty project is best.</p>
-          <ProjectPick projects={projects} desktop={desktop} value={project} onChange={setProject} />
+          <ProjectPick projects={projects} desktop={desktop} value={project} onChange={setProject} {...(newName ? { newName } : {})} />
           {error && <p role="alert" className="text-xs text-rose-600">{error}</p>}
           <div className="flex gap-2">
-            <button type="submit" disabled={!project || starting || busy} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-40" data-elanous-practice-go>
-              {starting ? 'Starting…' : 'Start ⏎'}
+            <button type="submit" disabled={(!project && !newName) || starting || busy} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-40" data-elanous-practice-go>
+              {starting ? t('Starting…') : t('Start ⏎')}
             </button>
-            <button type="button" disabled={starting} onClick={() => { setChosen(null); setProject(''); }} className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-40">Cancel</button>
+            <button type="button" disabled={starting} onClick={() => { setChosen(null); setProject(''); }} className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-40">{t('Cancel')}</button>
           </div>
         </form>
       )}

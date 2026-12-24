@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PAVILION-CHAT-EDITS-BOOTH
+    module: src/ux-sim/sim-world/desktop/pavilion-chat-edits-booth.ts
+    packages: [apps/desktop]

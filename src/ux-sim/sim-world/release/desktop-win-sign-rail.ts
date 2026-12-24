@@ -1,4 +1,5 @@
 import { stageSyntheticMacUpdate } from '../../../../scripts/release-loop/desktop-mac-update.fixture.js';
+import { fixtureVerifier } from '../../../../scripts/release-loop/desktop-win-feed-key.fixture.js';
 import { fakeScp } from '../../../../scripts/release-loop/desktop-win-sign-scp.fixture.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -358,7 +359,8 @@ export const simWorldScenarios = [{
       assert.equal(plan1.assets.find((a) => a.name === case1.exeName)?.sha256, signedSha1);
       assert.ok(readFileSync(join(plan1.assetsDir, case1.noticeName), 'utf8').includes('Authenticode signed'));
       const ghApproved = makeFakeGhUploadRunner();
-      const uploadApproved = await runDesktopAssetsUpload(approvedUploadCtx, ghApproved.run);
+      writeFileSync(join(case1.caseDir, 'ca.pem'), 'fixture');
+      const uploadApproved = await runDesktopAssetsUpload(approvedUploadCtx, ghApproved.run, fixtureVerifier(FAKE_SECRETS.ELANOUS_WINDOWS_SIGNING_PUBLISHER, join(case1.caseDir, 'ca.pem'), file => file === signedBytes1));
       assert.equal(uploadApproved.outcome, 'ok');
       assert.equal(uploadApproved.signed, true);
       assert.equal(ghApproved.remoteAssets.find((a) => a.name === case1.exeName)?.digest, `sha256:${signedSha1}`);

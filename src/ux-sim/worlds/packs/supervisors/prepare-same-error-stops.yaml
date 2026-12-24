@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PREPARE-SAME-ERROR-STOPS
+    module: src/ux-sim/sim-world/supervisors/prepare-same-error-stops.ts

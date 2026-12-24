@@ -8,16 +8,16 @@ const read = (name: string) => readFileSync(join(import.meta.dir, name), "utf8")
 const dockerfile = read("Dockerfile");
 const policy = read("../../../graphs/policies/booth-worker-parts.yaml");
 const audit = read("LICENSE-AUDIT.md");
-const { dinoRepo, dinoSecret, dinoLicense } = parse(policy).publicBuild;
+const { dinoRepo, dinoSecret } = parse(policy).publicBuild;
 const sources = ["uv_bake.py", "handler.py", "forbidden_parts.py"].map(read);
 
-test("checks runtime base, official gated download and matching bundled license", () => {
+test("checks runtime base and user-account gated staging", () => {
   expect(dinoSecret).toBe("HF_TOKEN_DINOV3");
   expect(dockerfile.replace(/\\\r?\n/g, " ")).not.toMatch(/^\s*(?:ENV|ARG)\s+[^\r\n]*\b(?:HF_TOKEN(?:_DINOV3)?|HUGGING_FACE_HUB_TOKEN)\b/im);
   checkPublicBuild(dockerfile, policy);
   expect(() => checkPublicBuild(dockerfile.replaceAll(dinoRepo, "fixture/mirror"), policy)).toThrow("official DINOv3");
-  expect(() => checkPublicBuild(dockerfile.replace(`id=${dinoSecret}`, "id=fixture"), policy)).toThrow("build secret");
-  expect(() => checkPublicBuild(dockerfile.replace(dinoLicense, "/licenses/fixture.md"), policy)).toThrow("contract");
+  expect(() => checkPublicBuild(dockerfile + `\nRUN --mount=type=secret,id=${dinoSecret},required=true true\n`, policy)).toThrow("runtime");
+  expect(() => checkPublicBuild(dockerfile.replace("scripts/booth-studio/runpod-image/stage.py", "fixture.py"), policy)).toThrow("runtime");
 });
 
 test("tracks opaque heredoc changes, even when a package is not named in an install command", () => {

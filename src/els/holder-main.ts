@@ -9,6 +9,7 @@
 import { adoptCapturedEnv, capturedEnvAvailable, getCapturedEnv, loginEnvOptedOut } from '../shell-env-bootstrap.js';
 import { loginEnvKey, unpackLoginEnv } from './login-env-handoff.js';
 import { HOLDER_CONTRACT_ENV, startHolder } from './holder.js';
+import { LOOP_VIEW_VISIBILITY_DIR } from './loop-view-visibility.js';
 
 // The server writes the payload right after the spawn; a pipe that stays silent this long means: capture it yourself.
 const HANDOFF_WAIT_MS = 2_000;
@@ -27,6 +28,7 @@ const num = (name: string): number | undefined => {
 // pane 안의 임의 코드가 입양 비밀을 읽는다).
 const PANE_ENV_KEYS = ['ELANOUS_ELS_WS', 'ELANOUS_ELS_PANE', 'ELANOUS_ELS_SOCKET', 'ELANOUS_ELS_PANE_TOKEN',
   'ELANOUS_EVENT_WS', 'ELANOUS_EVENT_PANE', 'ELANOUS_EVENT_SOCKET',
+  LOOP_VIEW_VISIBILITY_DIR, // 12-24: it was dropped here, so no hidden loop view ever rested (16 views, 7.7 GB at HQ)
   'ELANOUS_ELS_ADOPTION_SECRET', 'ELANOUS_ELS_SERVER_PID', 'ELANOUS_ELS_SERVER_START'] as const;
 const paneEnv = (): Record<string, string> => Object.fromEntries(PANE_ENV_KEYS.flatMap((key) => process.env[key] === undefined ? [] : [[key, process.env[key] as string]]));
 

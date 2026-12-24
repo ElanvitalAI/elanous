@@ -61,7 +61,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await renderer.act(async () => { (input?.props.onChange as ((e: { target: { value: string } }) => void) | undefined)?.({ target: { value: '  Simple landing page  ' } }); });
     await renderer.act(async () => { (form?.props.onSubmit as ((e: { preventDefault: () => void }) => void) | undefined)?.({ preventDefault: () => {} }); });
     for (let i = 0; i < 5; i += 1) await renderer.act(async () => { await new Promise((r) => setTimeout(r, 0)); });
-    const noLlmCreated = view.root.findAll((n) => typeof n.type === 'string' && n.props['data-el'] === 'design.home.created').length === 1;
+    const noLlmCreated = view.root.findAll((n) => typeof n.type === 'string' && n.props['data-el'] === 'design.home.created').length === 1
+      && view.root.findAll((n) => typeof n.type === 'string' && n.props['data-el'] === 'design.home.created-empty').length === 1; // and it says that the AI could not draw it
     const noLlmQuestion = view.root.findAll((n) => typeof n.type === 'string' && n.props['data-el'] === 'design.home.question').length === 0;
     await renderer.act(async () => { view.unmount(); });
     const noLlmListed = await listDesignBoards(noLlmClient, null);

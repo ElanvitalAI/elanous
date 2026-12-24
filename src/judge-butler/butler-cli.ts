@@ -2,10 +2,11 @@
 import { stageLabel } from '../org/stage-label.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { defaultHqRoot } from '../op-world/op-world.js';
 import type { Command } from 'commander';
 import { BUTLER_ID, BUTLER_LEVELS, butlerHome, fileMemory, type ButlerLevel } from './memory.js';
 import { filterInWindow, HOUR_MS } from '../kit/kpi/index.js';
-import { greensInWindow } from '../loop-agent/v3/kind-runners.js';
+import { greensInWindow, butlerGreensLastHour } from '../loop-agent/v3/kind-runners.js';
 
 const out = (v: unknown, json: boolean, text: string) => console.log(json ? JSON.stringify(v) : text);
 const stateRoot = () => (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot();
@@ -64,8 +65,8 @@ export function registerButlerCommands(loop: Command): void {
         out(r.summary, !!o.json, r.text);
       } catch (e) { console.error(`judge-butler tick: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
-  b.command('facts').description('Read the pull request facts the last tick asked for (the tick starts this by itself)').action(async () => {
-    try { console.log(JSON.stringify(await (await import('../kit/pr-facts/live-reader.js')).liveFactsReader(stateRoot()))); }
+  b.command('facts').description('Read the pull request facts the last tick asked for (the tick starts this by itself)').option('--undo', 'remeasure stale undo records').action(async (options: { undo?: boolean }) => {
+    try { console.log(JSON.stringify(options.undo ? await (await import('../kit/undo-records/remeasure-live.js')).liveRemeasure(stateRoot()) : await (await import('../kit/pr-facts/live-reader.js')).liveFactsReader(stateRoot()))); }
     catch (e) { console.error(`judge-butler facts: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
   });
   b.command('voice').description('els channel voice adapter (PR #40331): one JSON line {loop,from,channel,text,refs,messageId} on stdin → one JSON line {text,evidence[],actions[]} on stdout · register: els channel voice judge-butler -- eln loop butler voice')
@@ -84,17 +85,22 @@ export function registerButlerCommands(loop: Command): void {
       } catch (e) { reply = { text: `[${stageLabel('JUDGE-BUTLER')}] Voice failed — ${e instanceof Error ? e.message : String(e)} · JUD 에 직접`, evidence: [], actions: [] }; process.exitCode = 1; }
       process.stdout.write(`${JSON.stringify(reply)}\n`);
     });
-  b.command('status').description('Level · KPI (greens/h · frozen hands · voice turns/h) · last tick · recent cases').option('--json').action((o: { json?: boolean }) => {
+  b.command('status').description('Level · KPI (greens/h · frozen hands · voice turns/h) · last tick · recent cases').option('--json').action(async (o: { json?: boolean }) => {
     const mem = fileMemory(stateRoot());
     const s = mem.readState(); const lvl = mem.level(); const now = Date.now();
     const cases = mem.cases(1000);
     const hour = filterInWindow(cases, c => c.at, now, HOUR_MS); // kit/kpi: by event time · a future-dated case never counts
-    const k = { level: lvl, lastTickAt: s.lastTickAt, greensLastHour: greensInWindow(cases, s.reversed, now, HOUR_MS), signEventsLastHour: hour.filter(c => c.kind === 'sign').length, frozenHands: Object.keys(s.frozenLast).length,
+    const k = { level: lvl, lastTickAt: s.lastTickAt,
+      // KPI-FLOW-NOT-STOCK-GREENS: greens/h = yellow→green transitions in the checklist history (the SAME definition
+      // the throughput controller reads) — one number on every surface; signed-cell stock stays its own signal below.
+      greensLastHour: butlerGreensLastHour((await import('./live.js')).butlerTarget({ hqRoot: defaultHqRoot() }).version, now),
+      signEventsLastHour: hour.filter(c => c.kind === 'sign').length, greensStockDistinct: greensInWindow(cases, s.reversed, now, HOUR_MS),
+      frozenHands: Object.keys(s.frozenLast).length,
       voiceTurnsLastHour: s.voiceTurns.filter(t => now - t < 3_600_000).length, escalationsLastHour: hour.filter(c => /escalate/u.test(c.kind)).length, lessons: mem.lessons().length,
       e4LastHour: { tried: hour.filter(c => c.kind === 'e4-run').length, ok: hour.filter(c => c.kind === 'e4-run' && /rc 0\b/u.test(c.why)).length, fail: hour.filter(c => c.kind === 'e4-run' && !/rc 0\b/u.test(c.why)).length },
       e4LastTick: (() => { try { return (JSON.parse(readFileSync(join(butlerHome(stateRoot()), 'last-tick.json'), 'utf8')) as { e4?: unknown }).e4 ?? null; } catch { return null; } })() };
     out({ ...k, recent: cases.slice(-10) }, !!o.json, [`${stageLabel('JUDGE-BUTLER')} · level ${lvl.level} (by ${lvl.by} ${lvl.at}) · last tick ${s.lastTickAt ?? '—'}`,
-      `greens/h ${k.greensLastHour} (distinct cells still green · sign events ${k.signEventsLastHour}) · frozen hands ${k.frozenHands} · voice ${k.voiceTurnsLastHour}/h · → JUD ${k.escalationsLastHour}/h · lessons ${k.lessons}`,
+      `greens/h ${k.greensLastHour} (yellow→green 전이 · sign events ${k.signEventsLastHour} · stock ${k.greensStockDistinct}) · frozen hands ${k.frozenHands} · voice ${k.voiceTurnsLastHour}/h · → JUD ${k.escalationsLastHour}/h · lessons ${k.lessons}`,
       `e4-run last hour tried ${k.e4LastHour.tried} · ok ${k.e4LastHour.ok} · fail ${k.e4LastHour.fail}${k.e4LastTick ? ` · last tick ${JSON.stringify(k.e4LastTick)}` : ''}`,
       ...cases.slice(-10).map(c => `  ${c.at.slice(5, 16)} ${c.kind} ${c.subject} — ${c.why.slice(0, 110)}`)].join('\n'));
   });

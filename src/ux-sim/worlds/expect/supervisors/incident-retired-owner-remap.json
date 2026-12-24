@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INCIDENT-RETIRED-OWNER-REMAP": {
+      "expect": "green",
+      "reason": "E1: re-detection preserves an existing liaison actor owner; migration is not measured.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

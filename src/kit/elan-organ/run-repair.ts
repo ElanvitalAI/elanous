@@ -108,6 +108,16 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
       repair(item, signature, g.at, `gate host fault: ${signature}`, { kind: 'host', ref: g.host || 'gate', signature });
     for (const f of [...fleet].sort((a, b) => a.at - b.at)) {
       const item = `goal:${f.goal}`;
+      // An autopsy question without a name still deserves an explicit answer.
+      if (f.unknown) {
+        add('run-relaunch', item, `unknown @${f.batch}`, f.at, () => { if (!deps.sendGoal) return false; deps.sendGoal(f, ctx.now); return true; });
+        continue;
+      }
+      if (f.notTaken) {
+        repair(item, `${f.cause} @${f.batch}`, f.at, `A finished body waits at HQ: its answer is not taken (${f.goal})`, { kind: 'loop', ref: `fleet-cause:${f.cause}`, signature: f.cause,
+          done: `HQ takes the answer of ${f.goal} or ends the goal with its reason. What HQ said: ${f.reason.slice(0, 300)}. A regression scene shows it.` });
+        continue;
+      }
       // No way = a person decides. A split and a missing earlier cell are the conductor's own moves.
       if (!f.way || f.way === 'split' || f.way === 'prerequisite') continue;
       // The same try a third time ends the same way, whoever gave the first two.

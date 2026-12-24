@@ -1,5 +1,6 @@
 import type { ReviewWait } from './waits.js';
 import { coreProofSettled, openCore, type ReviewProof, type ScenePass } from './proof.js';
+import { isUnparsedFailPlaceholder } from './unparsed-placeholder.js';
 // kit/review-loop — JUD-LOOP-REVIEW (대표 11-30 18:4x «네» · 판정국 루프화 · REVIEW-1 탭 흡수). Pure decisions of the review loop:
 // which review-required PRs to review this tick (inside the review slot cap), which reviewer (the ONE review mix —
 // graphs/policies/review-mix.yaml · kit/review-mix decideReviewer — minus a reviewer that overloaded overload_streak_max times in a
@@ -15,6 +16,20 @@ import { join } from 'node:path';
 import { liveReviewerKeys, type ReviewDecision, type Reviewer } from '../review-mix/index.js';
 
 export { REVIEW_LOOP_POLICY_NAMES } from './policy-names.js';
+
+/** Both green intake and self review use this release. It permits a review, never a clearing
+ *  verdict. The identity door handles unchanged diffs before a new round is requested. */
+export function reviewAtCap(input: {
+  rounds: number; limit: number; heads: readonly string[]; head: string | undefined; unreadable: number;
+  ownDiff: boolean; r1: { open: number; lateWarningHead?: string; passHead?: string } | null;
+}) {
+  const { r1, head, heads } = input;
+  if (!r1 || input.rounds < input.limit) return null;
+  if (r1.open > 0) return 'r1-core-open';
+  if (input.rounds !== input.limit || input.unreadable || !head || heads.includes(head)) return null;
+  if (r1.lateWarningHead && heads.includes(r1.lateWarningHead)) return 'late-finding-confirmation';
+  return input.ownDiff && r1.passHead && heads.includes(r1.passHead) ? 'post-pass-delta' : null;
+}
 
 export interface ReviewLoopPolicy {
   readonly overloadStreakMax: number;
@@ -203,10 +218,17 @@ export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultV
   if (refusalFromLog(o.logTail) === 'review-placement-unavailable') return 'failed';
   // GitHub's limits are ours, not the reviewer's.
   const said = failureReasonFromLog(o.logTail), ours = /github|graphql|gh-governor/iu;
-  if (said) return OVERLOAD_RE.test(said) && !ours.test(said) ? 'overload' : 'failed';
-  // Plain output: a message can run over two lines, so the line above names its source too.
-  const lines = o.logTail.split('\n').filter(line => line.trim());
-  return lines.some((line, i) => OVERLOAD_RE.test(line) && !ours.test(`${lines[i - 1] ?? ''}\n${line}`)) ? 'overload' : 'failed';
+  // A vendor's own wire words name it as well as its name does: no tool of ours prints them.
+  const provider = /\b(?:provider|model|terra|codex|openai|claude|anthropic|gemini|google|agy|grok|xai|llm)\b|overloaded_error|rate_limit_(?:error|exceeded)|resource_exhausted|\b529\b|hit your (?:[\w-]+ )?limit/iu;
+  if (said) return OVERLOAD_RE.test(said) && !ours.test(said) && provider.test(said) ? 'overload' : 'failed';
+  // A new explicitly named source starts a new message; blank lines may be inside one error.
+  let source: 'ours' | 'provider' | null = null;
+  for (const line of o.logTail.split(/\r?\n/u)) {
+    if (ours.test(line)) source = 'ours';
+    else if (provider.test(line)) source = 'provider';
+    if (OVERLOAD_RE.test(line) && source === 'provider') return 'overload';
+  }
+  return 'failed';
 }
 
 // REVIEW-NO-HARDCODED-REVIEWERS B3a: «a reviewer of the mix» = a key of the shipped review policy (was a name list)
@@ -369,6 +391,9 @@ export interface Triage {
   readonly pendingScenes?: readonly string[];
 }
 export function triageReview(r: ReviewResultView, passes?: ScenePass): Triage {
+  if (r.verdict.toLowerCase() === 'fail' && r.mustFix.length > 0 && r.mustFix.every(isUnparsedFailPlaceholder)) {
+    return { disposition: 'author-card', must: [...r.mustFix], edge: [...r.shouldFix], rejected: [] };
+  }
   if (r.findings) {
     const must = [...new Set([...r.security, ...openCore(r).map(f => f.text)])];
     const edge = r.findings.filter(f => f.class === 'edge').map(f => f.text);

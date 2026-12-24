@@ -8,6 +8,19 @@ import { loadFleet, loadSpotPolicy, failureHolds, nodeFacts, nodeLaunch, nodeWat
 import { spotWorld } from '../ux-sim/sim-world/fleet/guardian-spot-workers.js';
 
 const H = 3_600_000;
+
+test('new waiting work lifts only the no-first-work hold', () => world(async (d, add) => {
+  add({ stateAt: d.now.toISOString(), failureAt: d.now.toISOString(), failureWhy: 'no first work' });
+  add({ host: 'stock', stateAt: d.now.toISOString(), failureAt: d.now.toISOString(), failureWhy: 'stock miss: unavailable' });
+  const fleet = loadFleet(d.root);
+  const holds = (facts?: Parameters<typeof failureHolds>[4]) => failureHolds(fleet, d.policy, d.now, undefined, facts);
+  expect(holds().has('*')).toBe(true);
+  expect(holds({ deskQueued: 0, demand: null }).has('*')).toBe(true);
+  const waiting = holds({ deskQueued: 1, demand: null });
+  expect(waiting.has('*')).toBe(false);
+  expect([...waiting.keys()]).toEqual([...holds().keys()].filter(key => key !== '*'));
+}));
+
 async function world(run: (d: ReturnType<ReturnType<typeof spotWorld>['deps']>, add: (row: Partial<SpotWorker>) => void) => Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), 'failed-launch-'));
   try {

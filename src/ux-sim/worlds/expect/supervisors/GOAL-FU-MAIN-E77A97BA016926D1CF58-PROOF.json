@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-E77A97BA016926D1CF58-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-E77A97BA016926D1CF58",
+      "reason": "The real landing attribution path is checked and the conductor retries and harvests a simulated open repair PR."
+    }
+  }
+}

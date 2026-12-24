@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FIRST-ASK-MAKES-A-PAGE": {
+      "expect": "green",
+      "reason": "Partial evidence: real draft and run routes with simulated brain and worker, plus chat and file verification; Windows and the UI are not driven.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

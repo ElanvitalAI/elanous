@@ -55,7 +55,7 @@ describe('pack — uses.authoring: credits_first', () => {
     const d = llmAccountDecision();
     expect(d.warnings).toEqual([]);
     expect(d.accounts.filter(a => a.provider === 'openai-codex').map(a => [a.account, a.pay.authoring ?? null])).toEqual([
-      ['team', 'credits_first'], ['third', 'credits_first'], ['default', 'credits_first'],
+      ['team', 'credits_first'], ['third', 'credits_first'], ['fourth', null], ['default', 'credits_first'],
     ]);
   });
   test('lint: credits_first is the only payment word · hand models take booleans only', () => {
@@ -126,7 +126,7 @@ describe('hands and review keep today\'s rule', () => {
     expect(decideUsePayment(d, { provider: 'openai-codex', use: 'review' }).route).toBe('policy');
     expect(d.creditRoute['openai-codex']!.accounts).toEqual(['default']);
     const subscriptionOrder = d.route['openai-codex'];
-    expect(subscriptionOrder).toEqual(['default', 'team', 'third']);
+    expect(subscriptionOrder).toEqual(['fourth', 'default', 'team', 'third']);   // no level yet = room
   });
 });
 

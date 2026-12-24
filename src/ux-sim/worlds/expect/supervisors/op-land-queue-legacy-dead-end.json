@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OP-LAND-QUEUE-LEGACY-DEAD-END": {
+      "expect": "green",
+      "reason": "Retired enqueue refuses rather than writing to the abandoned queue.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

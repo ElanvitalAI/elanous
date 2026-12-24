@@ -16,6 +16,7 @@ import { taskMemberFor, type OrganSpec } from './spec.js';
 import { elanRunDir, loadElanWorkdirPolicy } from '../../worker/workdir-contract.js';
 import type { LiveArtifact, LiveElanHandle, LiveElanRequest, LiveOrganDeps, LiveUnit } from './live.js';
 import { elanBrain, liveRouteLookup, loadBrainFamilies } from './brain.js';
+import { inFederation, isOrganTrouble, ORGAN_RECORDED_ONLY } from './blocked-route.js';
 import { appendOrganEvent, organDir, readOrganEvents, readOrganState, runOrganTick, markBlockedNotified } from './store.js';
 import { parseArtifactEnvelope, readArtifactEnvelopes } from './artifact.js';
 import type { OrganAskPort } from './ask-desk.js';
@@ -152,6 +153,20 @@ export async function memberAutopsy(root: string, reason: string): Promise<strin
   return state.path.at(-1) ?? 'needs-human';
 }
 
+/** Inspect the current holder only; missing or unreadable ledgers do not prove expiry. */
+export function captainFleetExpired(parts: import('../../worker/assign.js').DoorParts, owner: string, key: (lease: string) => string): NonNullable<LiveOrganDeps['door']['expired']> {
+  return (lease, body, now) => {
+    const { goalCell } = require('../../worker/assign.js') as typeof import('../../worker/assign.js');
+    const { activeLease } = require('../../nexus/cell-writer-lease.js') as typeof import('../../nexus/cell-writer-lease.js');
+    const cell = goalCell(key(lease));
+    if (!parts.store.readStrict) return false;
+    const rows = parts.store.readStrict();
+    const held = activeLease(rows, cell.version, cell.id, now.getTime(), Infinity);
+    return !!held && held.seat === owner && held.assignment?.worker === body
+      && !activeLease(rows, cell.version, cell.id, now.getTime(), parts.silenceMin);
+  };
+}
+
 /** Commit only the placement acknowledged by the fleet backend. */
 export function captainFleetOpen(parts: import('../../worker/assign.js').DoorParts, owner: string,
   key: (lease: string) => string, host: string): LiveOrganDeps['door']['open'] {
@@ -172,9 +187,30 @@ export function captainFleetOpen(parts: import('../../worker/assign.js').DoorPar
   };
 }
 
-export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { readonly cwd?: string; readonly print?: (line: string) => void; readonly unionMembers?: import('./union-members.js').UnionMemberPorts } = {}): Promise<LiveOrganDeps> {
-  const { goalCell, liveAssignParts } = await import('../../worker/assign.js');
-  const { foldLeases, releaseLease } = await import('../../nexus/cell-writer-lease.js');
+export function captainFleetDoor(parts: import('../../worker/assign.js').DoorParts, owner: string,
+  key: (lease: string) => string, host: string, organId: string): LiveOrganDeps['door'] {
+  const { goalCell } = require('../../worker/assign.js') as typeof import('../../worker/assign.js');
+  const { foldLeases, releaseLease } = require('../../nexus/cell-writer-lease.js') as typeof import('../../nexus/cell-writer-lease.js');
+  return {
+    open: captainFleetOpen(parts, owner, key, host),
+    expired: captainFleetExpired(parts, owner, key),
+    release(_organ, lease, previousBody) {
+      const current = goalCell(key(lease));
+      if (previousBody) {
+        for (const row of foldLeases(parts.store.read()).values()) {
+          if (!row.endedAt && row.version === current.version && row.cell.startsWith(`goal:organ:${organId}:`)
+            && row.cell.endsWith(`:${lease}`) && row.assignment?.worker === previousBody) {
+            releaseLease(parts.store, { version: row.version, cell: row.cell, seat: owner, nowMs: parts.now() });
+          }
+        }
+      } else releaseLease(parts.store, { version: current.version, cell: current.id, seat: owner, nowMs: parts.now() });
+    },
+  };
+}
+
+export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { readonly cwd?: string; readonly print?: (line: string) => void; readonly unionMembers?: import('./union-members.js').UnionMemberPorts;
+  /** Does this PC belong to a federation (default: is there a federation.yaml)? */ readonly federation?: boolean } = {}): Promise<LiveOrganDeps> {
+  const { liveAssignParts } = await import('../../worker/assign.js');
   const { openTemplateElan } = await import('../../loop-agent/v5/elan-template-run.js');
   const { lintAgentDir } = await import('../../loop-agent/v3/agent-yaml.js');
   const { loopVoicePolicy } = await import('../../loop-agent/role-llm.js');
@@ -185,6 +221,7 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
   const { hostname } = await import('node:os');
   const elanLedger = createElanLedger(join(stateRoot, 'elans', 'ledger'), () => new Date());
   const decisions = new DecisionLedger({ stateDir: stateRoot });
+  const federation = opts.federation ?? inFederation((await import('../../org/org-map.js')).orgFilePath());
   const runStamp = new Date().toISOString().replace(/[^0-9]/gu, '').slice(0, 14);
   const letterOf = new Map<string, Map<string, string>>(); // decision id → letter → the organ's choice key
   const parts = liveAssignParts();
@@ -250,21 +287,7 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
     await replayOrganSignals(routeOrganSignal, recordedOrganLines(stateRoot, spec.id));
   } catch (e) { log('elan.organ.signal-replay-failed', { organ: spec.id, why: String(e).slice(0, 200) }); }
   return {
-    door: {
-      open: captainFleetOpen({ policy, store: parts.store, silenceMin: parts.silenceMin, now: Date.now }, owner, key, host),
-      release(_organ, lease, previousBody) {
-        const current = goalCell(key(lease));
-        if (previousBody) {
-          // A superseded slot was leased with the previous driver's stamp.
-          for (const row of foldLeases(parts.store.read()).values()) {
-            if (!row.endedAt && row.version === current.version && row.cell.startsWith(`goal:organ:${spec.id}:`)
-              && row.cell.endsWith(`:${lease}`) && row.assignment?.worker === previousBody) {
-              releaseLease(parts.store, { version: row.version, cell: row.cell, seat: owner, nowMs: Date.now() });
-            }
-          }
-        } else releaseLease(parts.store, { version: current.version, cell: current.id, seat: owner, nowMs: Date.now() });
-      },
-    },
+    door: captainFleetDoor({ policy, store: parts.store, silenceMin: parts.silenceMin, now: Date.now }, owner, key, host, spec.id),
     autopsy: reason => memberAutopsy(stateRoot, reason),
     start: opts.unionMembers ? (await import('./union-members.js')).unionMemberStart(opts.unionMembers) : await (await import('./captain-code.js')).liveCaptainCodeStart(
       templateElanStart(openTemplateElan, owner, opts.cwd, log), opts.cwd ?? process.cwd(), host),
@@ -272,13 +295,17 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
     brainReport: (brain, result) => {
       const c = door.policy().policy ? catalogCandidate(door.policy().policy!, brain.route) : null;
       if (!c) return null;
-      const r = door.report({ host, candidate: { id: c.id, provider: c.provider, account: c.accounts.length === 1 ? c.accounts[0]! : null }, result, consumer: `${owner}:${brain.route}` });
+      const r = door.report({ host, candidate: { id: c.id, provider: c.provider, account: c.accounts.length === 1 ? c.accounts[0]! : null }, result, consumer: `${owner}:${brain.route}`, fromBody: true });
       if (r.class === 'ok') return null;
       // the hold the door put on it now (null = the class holds nothing · e.g. a task failure, not a brain one)
       return door.holdNow(host, c.provider, c.accounts.length === 1 ? c.accounts[0]! : '*');
     },
     human: {
       ask(q) {
+        if (!federation && isOrganTrouble(q.node)) {
+          log('elan.organ.trouble-recorded', { organ: q.organ, gen: q.gen, node: q.node, why: q.problem.slice(0, 200) });
+          return { delegated: ORGAN_RECORDED_ONLY };
+        }
         // ORGAN-BLOCKED-ROUTE: «the world refuses a part» is an operational failure — its owner (decision-routing.yaml
         // organ-part-refused → RUN-DOCTOR) hears it once per reason across runs; a card only when the owner's deadline passes
         if (q.node === 'world-blocked') {

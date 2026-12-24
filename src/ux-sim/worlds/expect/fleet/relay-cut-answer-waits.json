@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RELAY-CUT-ANSWER-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A body waits for cut answers without spending another body's wait or emitting partial answers."
+    }
+  }
+}

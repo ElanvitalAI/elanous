@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LEDGER-MOVES-OLD-MEASURES-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LEDGER-MOVES-OLD-MEASURES",
+      "reason": "Only repeated old host measurements leave the live ledger. The folded world is the same to the byte, a row written meanwhile stays, and a killed pass leaves the old file whole."
+    }
+  }
+}

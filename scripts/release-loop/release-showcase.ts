@@ -19,7 +19,7 @@ interface Ports {
   maxSeconds?: number;
   encode?: typeof encode;
   store?: typeof store;
-  send?: (link: string) => Promise<void>;
+  send?: (link: string, details: { title: string; durationSeconds: number; costUsd: number }) => Promise<void>;
 }
 
 function encode(dir: string, seconds: number, duration: number, audio: string) {
@@ -36,6 +36,18 @@ async function store(master: Buffer, expiresIn: number) {
   const file = new Bun.S3Client({ bucket }).file(`showcase/${crypto.randomUUID()}.mp4`);
   await file.write(master, { acl: 'private', type: 'video/mp4' });
   return file.presign({ expiresIn, method: 'GET' });
+}
+
+// The delivery boundary enforces review even if the graph reaches it without rendering.
+export async function deliverReviewedShowcase(
+  review: FilmReview | undefined, master: Buffer, ttl: number, version: string, duration: number,
+  upload: typeof store, send: NonNullable<Ports['send']>,
+): Promise<string | undefined> {
+  if (!ttl || !review || review.status !== 'pass') return undefined;
+  const signed = await upload(master, ttl);
+  const url = new URL(signed);
+  await send(signed, { title: `Release ${version}`, durationSeconds: duration, costUsd: review.costUsd });
+  return url.origin + url.pathname;
 }
 
 export async function releaseShowcase(context: GraphContext, ports: Ports = {}) {
@@ -146,15 +158,12 @@ export async function releaseShowcase(context: GraphContext, ports: Ports = {}) 
       },
       'showcase-private-link': async () => {
         reason = 'private delivery unavailable';
-        if (!ttl) return skip(reason);
         // Transport errors can contain a bot token or a presigned URL. Keep them out of graph history.
         try {
-          const signed = await (ports.store ?? store)(master, ttl);
-          const url = new URL(signed);
-          await (ports.send ?? sendShowcaseLink)(signed);
-          // The private object requires authorization. Only OP gets the presigned query.
-          link = url.origin + url.pathname;
+          link = await deliverReviewedShowcase(review, master, ttl, version, duration, ports.store ?? store,
+            ports.send ?? ((signed, details) => sendShowcaseLink(signed, process.env, fetch, details)));
         } catch { return skip(reason); }
+        if (!link) return skip(reason);
         delivered = true;
         return ok;
       },

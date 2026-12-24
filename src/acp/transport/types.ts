@@ -25,6 +25,8 @@ export interface AcpTransportConnection {
   localDesktop?: boolean;
   /** True only for a web/WS bridge connection (PWA / webchat). Absent = false (native ACP). */
   webClient?: boolean;
+  /** Resolves when the peer's network has taken nearly everything sent; absent = it always has. */
+  caughtUp?: () => Promise<void>;
   /** Close the connection. Safe to call more than once. */
   close(): Promise<void>;
 }

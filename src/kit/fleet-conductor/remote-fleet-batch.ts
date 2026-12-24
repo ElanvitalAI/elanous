@@ -1,4 +1,5 @@
 import { BODY_ENVIRONMENT_GUARD } from './body-environment.js';
+import { BODY_KILLED, bodyScopeFunction } from './body-scope.js';
 import type { PlacementVersion } from '../../worker/fleet-placement-version.js';
 import { remoteUniverseScript, treeArgv, type RemoteUniversePolicy, type UniverseCapture } from '../../worker/remote-universe.js';
 import { prodInstanceRoot, sameInstanceRoot } from '../../instance/resolve.js';
@@ -12,6 +13,8 @@ export interface RemoteFleetBatch {
   readonly workDir: string;
   readonly runId: string;
   readonly kind?: 'child-harness' | 'subagent';
+  /** no batch of goals but the captain of the chunk that lies in the work folder (src/kit/grid/next-captain.ts) */
+  readonly captain?: true;
 }
 
 /** The installed `eln` wrapper follows the current version. A pinned batch gets the same environment and the version it was given. */
@@ -30,7 +33,7 @@ export function bodyUniverse(universe: UniverseCapture, root: string, prodRoot =
 }
 
 export function fleetBatchCommand(batch: RemoteFleetBatch): readonly string[] {
-  const argv = [...fleetVersionArgv(batch.universe.stamp.kind === 'prod' ? batch.version : undefined), 'fleet', 'batch', ...(batch.kind ? ['--kind', batch.kind] : [])];
+  const argv = [...fleetVersionArgv(batch.universe.stamp.kind === 'prod' ? batch.version : undefined), 'fleet', ...(batch.captain ? ['union', 'captain'] : ['batch', ...(batch.kind ? ['--kind', batch.kind] : [])])];
   return batch.universe.stamp.kind === 'prod' ? argv : treeArgv(argv);
 }
 
@@ -48,7 +51,7 @@ function relayPreflight(batch: RemoteFleetBatch, env: Readonly<Record<string, st
 export function fleetBatchScript(batch: RemoteFleetBatch, policy: RemoteUniversePolicy, checkout: string,
   env: Readonly<Record<string, string>>): string {
   const { stamp, patch } = batch.universe;
-  const argv = ['bash', '-c', 'exec "$@" --goals-file "$FLEET_BATCH_WORK/goals.json" --json', 'fleet-batch', ...fleetBatchCommand(batch)];
+  const argv = ['bash', '-c', batch.captain ? 'exec "$@" --dir "$FLEET_BATCH_WORK" --repo "$PWD"' : 'exec "$@" --goals-file "$FLEET_BATCH_WORK/goals.json" --json', 'fleet-batch', ...fleetBatchCommand(batch)];
   const startup = stamp.kind === 'prod'
     ? [checkout, '(bun install --frozen-lockfile >/dev/null 2>&1; true)', argv.map(shellQuote).join(' ')].join('\n')
     : [
@@ -70,7 +73,7 @@ export function fleetBatchScript(batch: RemoteFleetBatch, policy: RemoteUniverse
     startup,
     '__ELANOUS_FLEET_BATCH__',
     'rm -f batch.rc batch.rc.tmp',
-    "nohup bash -c 'bash batch-run.sh; rc=$?; rm -f batch-run.sh; printf \"%s\\n\" \"$rc\" > batch.rc.tmp && mv batch.rc.tmp batch.rc' >batch.out 2>batch.err </dev/null &",
+    `nohup bash -c ${shellQuote(`${bodyScopeFunction()}\neln_body_start bash batch-run.sh; rc=$?; rm -f batch-run.sh; printf "%s\\n" "$rc" > batch.rc.tmp && mv batch.rc.tmp batch.rc`)} >batch.out 2>batch.err </dev/null &`,
     'printf "%s\\n" "$!" > batch.pid',
   ].join('\n');
 }
@@ -80,6 +83,8 @@ export function readFleetBatchExit(out: string): string | { readonly died: strin
   const exit = /^FLEET_BATCH_EXIT (\d+)\n/.exec(out);
   if (!exit) return out;
   const body = out.slice(exit[0].length);
+  const killed = exit[1] === '137' && body.split('\n').find((line) => line.startsWith(BODY_KILLED + ':'));
+  if (killed) return { died: killed };
   const parsed = parseBatchOut(body);
   if (!parsed || (exit[1] !== '0' && parsed.envelopes.every((e) => e.state === 'done'))) {
     const said = body.trim().split('\n').at(-1)!.slice(0, 200);   // the host's own words when nothing came back but an error line

@@ -53,14 +53,14 @@ const missing = (...agents: string[]): MissionBodies['probe'] => (host, a) => ag
 const BACKENDS = [{ id: 'agy', provider: 'agy' }, { id: 'codex', provider: 'codex' }, { id: 'claude', provider: 'claude' }];
 
 const HEAD = 'a'.repeat(40);
-type O = { use?: Use; /** finished work the ledger already holds, oldest first */ history?: { provider: string; route: string; ok: boolean }[]; probe?: MissionBodies['probe']; prior?: { agent?: string }; goals?: Partial<GoalRow>[]; relay?: boolean; hqRelay?: boolean; relayRunning?: number; keep?: boolean; /** how the kept mission ends */ end?: { summary: string; agent: string }; /** capsules, not missions · the relay's answer to one */ hosts?: { id: string; market: 'local' | 'spot' | 'fixed'; free: number }[]; capsule?: MissionBodies['relay'] };
+type O = { use?: Use; /** finished work the ledger already holds, oldest first */ history?: { provider: string; route: string; ok: boolean; cause?: string }[]; probe?: MissionBodies['probe']; prior?: { agent?: string }; goals?: Partial<GoalRow>[]; relay?: boolean; hqRelay?: boolean; relayRunning?: number; keep?: boolean; /** how the kept mission ends */ end?: { summary: string; agent: string }; /** capsules, not missions · the relay's answer to one */ hosts?: { id: string; market: 'local' | 'spot' | 'fixed'; free: number }[]; capsule?: MissionBodies['relay'] };
 function place(o: O = {}) {
   const root = mkdtempSync(join(tmpdir(), 'mission-brain-'));
   const dir = join(root, 'fleet', 'conductor');
   try {
     mkdirSync(dir, { recursive: true });
     const door = rig(root, o.use ?? {});
-    for (const h of o.history ?? []) door.worked({ host: 'h', candidate: { id: h.route, provider: h.provider }, work: 'implement', result: h.ok ? { ok: true } : { ok: false, error: 'no result' }, consumer: 'sim' });
+    for (const [i, h] of (o.history ?? []).entries()) door.worked({ host: `s${i}`, candidate: { id: h.route, provider: h.provider }, work: 'implement', result: h.ok ? { ok: true } : { ok: false, error: 'no result' }, ...(h.ok ? {} : { cause: h.cause ?? 'no-answer' }), consumer: 'sim' });
     const now = new Date(NOW), at = now.toISOString();
     const goals = (o.goals ?? [{}]).map((g, i): GoalRow => ({ id: `G-${i}`, title: `G-${i}`, version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal',
       done: '', why: '', status: 'verified', attempts: 0, at, triedHosts: [], goal: 'Edit.', ...g }));
@@ -396,7 +396,7 @@ test('code subagents spread: a subscription left out of the draw is not taken, a
 });
 
 // 12-23: Claude in child harnesses stood at 0 of 5 and stayed first in the order, because ten runs are needed before rates are compared.
-test('five runs in a row without a result: one goal at a time in that kind of body, and one result opens the brain again', () => {
+test('no answer on five servers: one goal at a time in that kind of body, and one result opens the brain again', () => {
   const no = (route: string, n = 5) => Array.from({ length: n }, () => ({ provider: 'claude', route, ok: false }));
   const yes = (route: string) => ({ provider: 'claude', route, ok: true });
   const payers = (history: O['history']) => Object.values(place({ history, use: { agy: 96 }, hosts: TWO, goals: [{}, {}, {}] }).ledger.batches).map(b => b.brain?.payer).sort();
@@ -406,5 +406,6 @@ test('five runs in a row without a result: one goal at a time in that kind of bo
   expect(one.filter(x => x === 'claude')).toHaveLength(1);          // it still gets work: a repaired cause shows by itself
   expect(one).toHaveLength(3);                                       // and nothing waits: the others go to the next brain
   expect(payers(no('claude-acp'))).toEqual(['claude', 'claude', 'claude']);   // capsules failed · missions are another body
+  expect(payers(no('mission:claude').map(h => ({ ...h, cause: 'turn-count-limit' })))).toEqual(['claude', 'claude', 'claude']);   // the goal ended them
   expect(payers([...no('mission:claude'), yes('mission:claude')])).toEqual(['claude', 'claude', 'claude']);
 });

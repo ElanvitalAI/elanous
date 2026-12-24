@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { appendRepairRow } from '../../../kit/smart-merge/repair-lane.js';
 import { appendLedger } from '../../../land-graph/land-graph.js';
 import { repairReadyKpi } from '../../../kit/immune/repair-ready.js';
@@ -11,6 +13,45 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const root = ctx.universeRoot;
     const now = Date.parse('2026-12-22T12:00:00Z');
+    const cases = [
+      { part: 'C1.1 수리 대비 ready 비율 KPI 행', event: { repairs: 1, ready: 1 }, expect: 'repair_to_ready_ratio · 1.000 · 1/1 repaired heads ready' },
+      { part: 'E1.1 수리 건수가 없을 때의 비율', event: { repairs: 0, ready: 0 }, expect: 'repair_to_ready_ratio · unmeasured' },
+      { part: 'U1.1 여러 수리 중 일부만 ready인 경우의 비율', event: { repairs: 4, ready: 2 }, expect: 'repair_to_ready_ratio · 0.500 · 2/4 repaired heads ready' },
+    ];
+    const failures: string[] = [];
+    for (const { part, event, expect } of cases) {
+      const caseRoot = join(root, 'sealed-cases', part.split(' ')[0]);
+      const ledgerDir = join(caseRoot, 'land-graph');
+      mkdirSync(ledgerDir, { recursive: true });
+      writeFileSync(join(ledgerDir, 'repair-lane.jsonl'), '');
+      writeFileSync(join(ledgerDir, 'ledger.jsonl'), '');
+      for (let pr = 1; pr <= event.repairs; pr++) {
+        appendRepairRow(caseRoot, { at: '2026-12-22T11:59:59Z', pr, head: 'old', newHead: 'new', result: 'repaired', why: 'fixture', synthetic: false });
+        if (pr <= event.ready) appendLedger(caseRoot, { at: '2026-12-22T12:00:00Z', mode: 'live', pr, head: 'new', event: 'landed' });
+      }
+      const previous = process.env.ELANOUS_STATE_DIR;
+      const previousSource = process.env.ELANOUS_STATE_DIR_SOURCE;
+      let output = '';
+      let observed = '';
+      try {
+        process.env.ELANOUS_STATE_DIR = caseRoot;
+        process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
+        const status = await runFedKpiCli({ window: '2h' }, { now: () => new Date(now), observeIdle: async () => null, print: text => { output = text; } });
+        const rows = output.split('\n').filter(line => line.startsWith('repair_to_ready_ratio · '));
+        observed = `exit ${status}, ${rows.length} KPI rows: ${JSON.stringify(rows)}`;
+        if (status !== 0 || rows.length !== 1 || !(rows[0] === expect || rows[0].startsWith(expect + ' in '))) {
+          failures.push(`${part}: expected exit 0 and exactly one ${expect}, observed ${observed}`);
+        }
+      } catch (error) {
+        failures.push(`${part}: expected ${expect}, observed exception ${String(error)}`);
+      } finally {
+        if (previous === undefined) delete process.env.ELANOUS_STATE_DIR;
+        else process.env.ELANOUS_STATE_DIR = previous;
+        if (previousSource === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE;
+        else process.env.ELANOUS_STATE_DIR_SOURCE = previousSource;
+      }
+    }
+    if (failures.length) throw new Error(failures.join('\u2028'));
     assert.equal(repairReadyKpi(root, now).line, 'repair_to_ready_ratio · unmeasured');
     const at = '2026-12-22T11:59:59Z';
     for (const pr of [1, 1, 2, 3]) {
@@ -21,16 +62,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     appendLedger(root, { at: '2026-12-22T12:00:00Z', mode: 'live', pr: 2, head: 'new', event: 'landed' });
     assert.equal(repairReadyKpi(root, now).repair_to_ready_ratio, 2 / 3);
     const previous = process.env.ELANOUS_STATE_DIR;
+    const previousSource = process.env.ELANOUS_STATE_DIR_SOURCE;
     const log = console.log;
     let output = '';
     try {
       process.env.ELANOUS_STATE_DIR = root;
+      process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
       console.log = (...args: unknown[]) => { output += args.join(' '); };
       assert.equal(await runFedKpiCli({ window: '2h' }, { now: () => new Date(now), observeIdle: async () => null }), 0);
     } finally {
       console.log = log;
       if (previous === undefined) delete process.env.ELANOUS_STATE_DIR;
       else process.env.ELANOUS_STATE_DIR = previous;
+      if (previousSource === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE;
+      else process.env.ELANOUS_STATE_DIR_SOURCE = previousSource;
     }
     assert.match(output, /repair_to_ready_ratio · 0\.667 · 2\/3 repaired heads ready/);
     return { ok: true };

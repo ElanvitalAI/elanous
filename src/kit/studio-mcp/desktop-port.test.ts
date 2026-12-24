@@ -160,7 +160,7 @@ test('a failed disconnect stays visible and retryable after the user turns MCP o
   const configDir = mkdtempSync(join(realpathSync(tmpdir()), 'elanous-port-off-'));
   try {
     const path = join(configDir, 'config.json');
-    const staged = join(configDir, `.eln-mcp-${studioServerKey}.json.bak.tmp`);
+    const staged = `${path}.${process.pid}.eln-tmp`;
     writeFileSync(path, '{}');
     const port = createElanousStudioPort({ configDir }, () => true);
     expect(await port.connect()).toEqual({ state: 'connected' });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-ACE24D117098-PROOF": {
+      "expect": "green",
+      "reason": "The real supervisor rejects a child with either output stream unavailable.",
+      "greenSince": "MAIN-TYPES-ACE24D117098"
+    }
+  }
+}

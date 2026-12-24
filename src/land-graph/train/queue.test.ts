@@ -113,3 +113,15 @@ test('a definitive skip after lease transfer leaves the queue intact', async () 
   }, policy, new Set(), new Set());
   expect(queue.rows).toEqual([{ pr: 1, note: 'waiting' }]);
 });
+
+test('FRESH-GREEN-FIRST: the newest lines first, one of the oldest after so many, parents before what rides behind them', async () => {
+  const { freshFirst } = await import('./queue.js'), lines = [4, 1, 6, 2, 5, 3].map(pr => ({ pr, note: `p1 receipt=x green=2026-12-24T0${pr}:00Z · unparked: backoff over` }));
+  const order = (run: number, parents: [number, number][] = []) => freshFirst(lines, 2, new Map(parents), run).order.map(l => l.pr);
+  expect(order(0)).toEqual([6, 5, 1, 4, 3, 2]); expect(order(2)).toEqual([1, 6, 5, 2, 4, 3]);
+  expect(order(0, [[6, 2], [2, 6]])).toHaveLength(6);   // two that name each other do not go round
+  expect(order(0, [[6, 2]])).toEqual([2, 6, 5, 1, 4, 3]); 
+  // no time = an old one, in the order of the file
+  expect(freshFirst([{ pr: 9, note: 'pr-triage' }, ...lines, { pr: 8, note: '' }], 2, new Map()).order.map(l => l.pr)).toEqual([6, 5, 9, 4, 3, 8, 2, 1]);
+  expect(freshFirst([{ pr: 9, note: '' }, { pr: 8, note: '' }], 2, new Map()).order.map(l => l.pr)).toEqual([9, 8]);
+  expect(freshFirst([], 2, new Map()).order).toEqual([]);
+});

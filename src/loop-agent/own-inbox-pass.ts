@@ -211,7 +211,7 @@ export function foldOwnBacklog(d: FoldDeps): FoldReport {
       // «못 함»; real crown and a non-duty question stay
       const quoteOnly = !isCrownOriginInboxMail(rawMsg);
       const dutyQ = r.question && !r.answered && !!dutyPolicy && isReplyDutyRequest(rawMsg, dutyPolicy);
-      if (!quoteOnly || (r.question && !r.answered && !dutyQ)) continue;
+      if (!r.answered && (!quoteOnly || (r.question && !dutyQ))) continue;
     }
     if (r.hand) {
       // a ✋ is the ladder's until it is closed; a closed one (resolved · rejected · escalated · replied) is history — seen
@@ -615,6 +615,8 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
         return null;
       };
       const argvDoor = doors.length ? async (m: Message) => {
+        const rejectedLever = rejectionReply({ ...m, refs: (m.refs ?? []).filter(ref => ref.startsWith('lever:')) });
+        if (rejectedLever) return rejectedLever;
         const match = dk.matchDoor(doors, { refs: m.refs ?? [] });
         if (!match) return rejectionReply(m);
         const ports = o.doorPorts ?? (require('../kit/mail-act-door/live.js') as typeof import('../kit/mail-act-door/live.js')).liveDoorPorts({ agent: id, address: a.address, stateRoot: o.stateRoot, store, msgId: m.id });

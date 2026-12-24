@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CEO-SUMMARY-SENT-BY-BULLETIN": {
+      "expect": "green",
+      "reason": "Failed measurements are explicit in the real bulletin writer; hourly delivery remains outside this partial scene.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

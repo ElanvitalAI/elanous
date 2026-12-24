@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: UNDO-RECORD-REFUSES-COPIED-ROWS, module: src/ux-sim/sim-world/supervisors/UNDO-RECORD-REFUSES-COPIED-ROWS.ts }

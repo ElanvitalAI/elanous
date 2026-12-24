@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-490496": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-490496",
+      "reason": "The hand proof is discoverable, E4 resumes, and the requested synthetic mail is filed."
+    }
+  }
+}

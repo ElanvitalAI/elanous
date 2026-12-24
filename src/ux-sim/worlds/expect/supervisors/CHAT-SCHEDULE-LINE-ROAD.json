@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHAT-SCHEDULE-LINE-ROAD": {
+      "expect": "green",
+      "reason": "A line with a repeating day and a clock time opens the schedule card, one without a time is asked for it, «응» to the offered time opens the card, and work stays a goal card.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

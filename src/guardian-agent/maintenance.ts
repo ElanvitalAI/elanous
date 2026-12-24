@@ -13,6 +13,7 @@
 //    `maxDefers` times, then forced. Destructive sanitize steps run as a dry count until RES/OP sets `apply: true`
 //    (shadow first — the same rule as the reaper and host-gc's audit).
 // State lives in the host's WORLD-REGISTRY row (`meta.maintenance`) — no new ledger.
+import { HOME_DISK_DF } from '../kit/host-disk.js';
 import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
 import type { MaintWindowRotation } from '../kit/maint-window/cutover.js';
 import type { WorldActorEvent } from '../resource-ledger/world-ledger-events.js';
@@ -207,7 +208,7 @@ export const MAINT_STEPS: readonly MaintStep[] = [
   { id: 'build-cache', label: 'bun install cache', cmd: 'command -v bun >/dev/null && bun pm cache rm >/dev/null 2>&1 && echo cleared || echo "no bun"', dry: 'du -sh "$HOME/.bun/install/cache" 2>/dev/null | cut -f1 || echo 0' },
   { id: 'tmp', label: 'stale /tmp logs · raws (> 3 days)', cmd: "find /tmp -maxdepth 1 -mtime +3 \\( -name '*.log' -o -name '*.raw' -o -name '*.out' -o -name '*.bundle' \\) -print -delete 2>/dev/null | wc -l | tr -d ' '", dry: "find /tmp -maxdepth 1 -mtime +3 \\( -name '*.log' -o -name '*.raw' -o -name '*.out' -o -name '*.bundle' \\) 2>/dev/null | wc -l | tr -d ' '" },
   { id: 'logs', label: 'oversized logs (> 200 MB · report)', cmd: "find \"$HOME/.elanous\" \"$HOME/Library/Logs\" -maxdepth 3 -name '*.log' -size +200M 2>/dev/null | wc -l | tr -d ' '" },
-  { id: 'disk', label: 'disk free (GB)', cmd: "df -Pk / | awk 'NR==2{print int($4/1048576)}'" },
+  { id: 'disk', label: 'disk free (GB)', cmd: `${HOME_DISK_DF} | awk 'NR==2{print int($4/1048576)}'` },
   // CODEX-VERSION-PIN-ALL-HOSTS — sanitize detects codex version drift (report only, never destructive):
   // PATH `codex --version` vs the highest pinned version in ~/.local/share/codex-pin. Drift is one digest line;
   // re-pinning is an owner action (brew auto-update stays blocked at the source).

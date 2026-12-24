@@ -134,6 +134,29 @@ describe('GRAPH-WIZARD chat', () => {
     act(() => root.unmount());
   });
 
+  test('one-word undo restores the last chat edit without asking the wizard', async () => {
+    const { calls, state, root } = harness([
+      { status: 200, body: { ok: true, yaml: CREATE_YAML, issues: [], summary: 'Created' } },
+      { status: 200, body: { ok: true, yaml: EDIT_YAML, issues: [], summary: 'Edited' } },
+    ]);
+    await say(root.root, 'Create');
+    await say(root.root, 'Edit');
+    await say(root.root, 'undo');
+    expect(calls).toHaveLength(2);
+    expect(state.graph!.nodes.map(node => node.id)).toEqual(['fetch', 'send']);
+    act(() => root.unmount());
+  });
+
+  test('undo with no applied turn stays local and reports there is nothing to undo', async () => {
+    const { calls, state, root } = harness([]);
+    await say(root.root, 'undo');
+    await say(root.root, 'undo');
+    expect(calls).toHaveLength(0);
+    expect(state.restores).toBe(0);
+    expect(text(root.root)).toContain('Nothing to undo.');
+    act(() => root.unmount());
+  });
+
   test('after undo, the undone turn leaves the history and the next turn edits the restored canvas', async () => {
     const { calls, state, root } = harness([
       { status: 200, body: { ok: true, yaml: CREATE_YAML, base: 'daily-digest', issues: [], attempts: 1, summary: 'T1' } },
@@ -169,7 +192,7 @@ describe('GRAPH-WIZARD chat', () => {
   test('on a phone width the sheet folds to a one-line bar after a turn (the canvas is the point); the chat holds the screen quiet', async () => {
     const g = globalThis as Record<string, unknown>;
     const hadWindow = 'window' in g;
-    if (!hadWindow) g.window = { matchMedia: () => ({ matches: true }) };
+    if (!hadWindow) g.window = { matchMedia: () => ({ matches: true }), addEventListener: () => {}, removeEventListener: () => {} };
     try {
       const { root } = harness([{ status: 200, body: { ok: true, yaml: CREATE_YAML, issues: [], attempts: 1, summary: '노드 2개 추가' } }]);
       expect(isQuiet()).toBe(true);
@@ -207,6 +230,35 @@ describe('GRAPH-WIZARD chat', () => {
     act(() => root.unmount());
   });
 
+  test.each(['undo', 'back', 'no', '되돌려', '되돌리기'])('one-word %s reverts the last wizard edit without discarding a later manual edit', async (word) => {
+    const changed = CREATE_YAML.replace('cmd:send', 'cmd:wait');
+    const { calls, state, root } = harness([
+      { status: 200, body: { ok: true, yaml: CREATE_YAML, issues: [] } },
+      { status: 200, body: { ok: true, yaml: changed, issues: [] } },
+    ]);
+    await say(root.root, 'create');
+    await say(root.root, 'change send');
+    state.graph = { ...state.graph!, nodes: state.graph!.nodes.map(node => node.id === 'fetch' ? { ...node, recipe: 'manual' } : node) };
+    await say(root.root, word);
+    expect(calls).toHaveLength(2);
+    expect(state.graph!.nodes.find(node => node.id === 'fetch')!.recipe).toBe('manual');
+    expect(state.graph!.nodes.find(node => node.id === 'send')!.recipe).toBe('cmd:send');
+    act(() => root.unmount());
+  });
+
+  test('undo of the turn that made the canvas leaves a canvas changed by hand alone and says so; untouched, it empties', async () => {
+    for (const byHand of [true, false]) {
+      const { state, root } = harness([{ status: 200, body: { ok: true, yaml: CREATE_YAML, issues: [] } }]);
+      await say(root.root, 'create');
+      if (byHand) state.graph = { ...state.graph!, nodes: state.graph!.nodes.map(node => node.id === 'fetch' ? { ...node, recipe: 'manual' } : node) };
+      await say(root.root, 'undo');
+      expect(state.graph?.nodes.find(node => node.id === 'fetch')?.recipe).toBe(byHand ? 'manual' : undefined);
+      expect(text(root.root).includes('so I left it alone')).toBe(byHand);
+      expect(text(root.root).includes('Undone.')).toBe(!byHand);
+      act(() => root.unmount());
+    }
+  });
+
   test('an empty prompt never reaches the daemon', async () => {
     const { calls, root } = harness([]);
     await say(root.root, '   ');
@@ -237,6 +289,24 @@ describe('GRAPH-WIZARD chat', () => {
     expect(started).toEqual(['PR 리뷰하고 문제 없으면 머지']);
     expect(text(root.root)).toContain('무엇을 만들지 한 줄로 적어 주세요');
     act(() => root.unmount());
+  });
+});
+
+describe('GRAPH-WIZARD scoped step safety', () => {
+  test('rejects deletion of a step outside the selected card', async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const graph = fromYaml(CREATE_YAML);
+    const steps = { fetch: { step: 'first' }, send: { step: 'second' } };
+    const { client } = mockFetch([{ status: 200, body: { ok: true, yaml: CREATE_YAML.replace('cmd:fetch', 'cmd:changed'), issues: [], steps: { fetch: { step: 'changed' } } } }]);
+    let applied = false;
+    let root!: ReturnType<typeof create>;
+    act(() => { root = create(<GraphWizardChat client={client} current={() => ({ graph, yaml: toYaml(graph), selectedNodeIds: ['fetch'], steps })}
+      onApply={() => { applied = true; }} onRestore={() => {}} />); });
+    await say(root.root, 'Change this card');
+    expect(applied).toBe(false);
+    expect(text(root.root)).toContain('«send»');
+    act(() => root.unmount());
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
 });
 

@@ -214,7 +214,7 @@ test('periodic disk duty releases only its recovered disk or load hold with a le
       const p = kitPorts(root); const host = 'test-host'; const note = `homeostasis:${duty} 99% (by GUARDIAN)`;
       expect(p.setHealth(host, 'unhealthy', note)).toBe(true);
       const rows: Record<string, unknown>[] = [];
-      const ports = { ...p, hosts: () => [{ host, hq: false, health: 'reserved', note, holdNote: note }], diskPct: () => disk, loadRatio: () => load, row: (row: Record<string, unknown>) => rows.push(row), readState: () => ({ unreachable: {}, excluded: [] }), writeState: () => {} };
+      const ports = { ...p, hosts: () => [{ host, hq: false, health: 'reserved', note, holdNote: note }], diskSpace: () => ({ totalGb: 1000, freeGb: disk === 85 ? 210 : 300 }), loadRatio: () => load, row: (row: Record<string, unknown>) => rows.push(row), readState: () => ({ unreachable: {}, excluded: [] }), writeState: () => {} };
       runPlaybook('graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml', null, ports, { owner: 'guardian', duty: 'disk-pressure', by: 'GUARDIAN', degraded: false, forbidArgv: [] });
       const worldRows = readResourceLedger(resourceLedgerPath(root));
       const last = worldRows.filter(r => r.event === 'world-actor').at(-1) as any;
@@ -235,9 +235,9 @@ test('host.include without a snapshot holdNote cannot clear a hold added after t
     const ports = {
       ...p,
       hosts: () => [{ host, hq: false, health: 'healthy', note: '' }],
-      diskPct: () => {
+      diskSpace: () => {
         p.setHealth(host, 'unhealthy', lateHold);
-        return 70;
+        return { totalGb: 1000, freeGb: 300 };
       },
       loadRatio: () => 0.2,
       row: (row: Record<string, unknown>) => { rows.push(row); p.row(row); },
@@ -255,7 +255,7 @@ test('host.include without a snapshot holdNote cannot clear a hold added after t
     const cleanPorts = {
       ...p,
       hosts: () => [{ host, hq: false, health: 'healthy', note: '' }],
-      diskPct: () => 70,
+      diskSpace: () => ({ totalGb: 1000, freeGb: 300 }),
       loadRatio: () => 0.2,
       row: (row: Record<string, unknown>) => { rows.push(row); p.row(row); },
       readState: () => state,
@@ -281,7 +281,7 @@ test('periodic load hold release failure propagates to playbook-done and skips d
     const ports = {
       ...p,
       hosts: () => [{ host, hq: false, health: 'reserved', note, holdNote: note }],
-      diskPct: () => 70,
+      diskSpace: () => ({ totalGb: 1000, freeGb: 300 }),
       loadRatio: () => {
         // Mutate the hold after hosts() snapshot so setHealth under write lock returns false.
         p.setHealth(host, 'unhealthy', 'homeostasis:move-heavy-work 250% (by GUARDIAN)');

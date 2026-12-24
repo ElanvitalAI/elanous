@@ -12,6 +12,7 @@ import type { StageId } from '../stage-capacity/index.js';
 import { pipelineBoard, readLatestTable, stageCapacityTick } from '../stage-capacity/live.js';
 import { closeAgenda, liveCouncilIo, orderStages } from '../stage-capacity/council-node.js';
 import { parse } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { prodInstanceRoot, sameInstanceRoot } from '../../instance/resolve.js';
 import { seatStateRoot } from '../../loop-agent/bodies/run-lifecycle-shared.js';
@@ -29,6 +30,7 @@ import {
 } from './index.js';
 
 import { checkActs, councilPage, decideActs, organisational, readActs, type Act, type ActIo } from './acts.js';
+import { launcherFacts, launcherJam } from './launcher.js';
 import { barWhy, leverOutcomes, type LeverSaid, type Meeting } from './bars.js';
 
 export const ADDRESS = 'COS';
@@ -215,11 +217,12 @@ function liveActs(root: string, now: number, acting = true): ActDoors {
       const { revertedSteps, stageKeys } = await import('../flow-council/levers.js'), keys = new Set(stageKeys(stage));
       return new Map(revertedSteps(root, now).filter(r => keys.has(r.key)).map(r => [r.key, r.why]));
     },
-    cell(s, tried) {
+    cause: s => { const why = launcherJam(s, launcherFacts(root, now)); return why ? { owner: 'FLEET-LEAD', why } : null; },
+    cell(s, tried, cause) {
       // The open repair cell of this stage, else a new one: a closed cell is finished work, not a place for the next jam.
       const name = `COUNCIL-UNBLOCK-${s.id.toUpperCase()}-`;
       const open = cells().find(c => c.id.startsWith(name) && /^\d+$/.test(c.id.slice(name.length)) && (c.status === 'yellow' || c.status === 'red'));
-      const lines = [...tried].map(([k, why]) => `Tried ${k}: ${why}`);
+      const lines = [...(cause ? [`Cause: ${cause}`] : []), ...[...tried].map(([k, why]) => `Tried ${k}: ${why}`)];
       if (open) { // whoever repairs it later must read what was tried since it was opened
         const added = lines.filter(l => !(open.body ?? '').includes(l));
         if (added.length && acting) {
@@ -364,7 +367,7 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
       const meetings = rowsOf(join(home, 'minutes.jsonl'), policy.meeting.tail_bytes) as unknown as Meeting[], bar = policy.meeting.same_order;
       const orders: Parameters<typeof closeAgenda>[4][number][] = doors ? (board!.stages).filter(s => s.red).map(s => {
         const a = acts.find(x => x.stage === s.id);
-        return a ? { stage: s.id, owner: s.owner, action: a.what, due: a.due } : { stage: s.id, action: 'no action', reason: `The meeting acts on ${acts.map(x => x.stage).join(', ')} first` };
+        return a ? { stage: s.id, owner: a.owner, action: a.what, due: a.due } : { stage: s.id, action: 'no action', reason: `The meeting acts on ${acts.map(x => x.stage).join(', ')} first` };
       }) : (g.pipeline?.stages ?? []).filter(s => s.red).map(s => {
         const why = bar && s.lever ? barWhy(leverOutcomes(s.owner, s.lever, leverSaid(root, s.owner), meetings, { at: new Date(g.at).toISOString(), pipeline: g.pipeline }, bar.better_ratio), bar.bar_h, g.at) : null;
         if (why) return { stage: s.id, owner: s.owner, action: 'no action', reason: `Same order, no result: ${s.lever} · ${why}` };
@@ -518,7 +521,7 @@ function pruneMeetings(root: string, nowMs: number) {
 }
 function meetingLifeMs(): number | null {
   try {
-    const g = parse(readFileSync(join(REPO, 'graphs', 'triggers', 'pipeline-council.yaml'), 'utf8')) as { loop?: { failure?: { goal_deadline_min?: number; max_attempts?: number; backoff_sec?: number[] } } };
+    const g = readGraphFile(join(REPO, 'graphs', 'triggers', 'pipeline-council.yaml')) as { loop?: { failure?: { goal_deadline_min?: number; max_attempts?: number; backoff_sec?: number[] } } };
     const f = g.loop?.failure; if (!f?.goal_deadline_min || !f.max_attempts) return null;
     // every attempt to its deadline ⊕ every backoff, twice over (a margin, not a guess at a live meeting)
     return 2 * (f.goal_deadline_min * 60_000 * f.max_attempts + (f.backoff_sec ?? []).reduce((a, b) => a + b * 1000, 0));

@@ -11,6 +11,8 @@ test('attachment summaries and retry reasons are separated by real newlines', as
     callLLM: async prompt => { prompts.push(prompt); return '[invalid'; },
   });
   expect(prompts[0]).toContain('file-summary:\nsummary');
+  // The save refuses a graph that sends something out without a person: the first request says so, not only the second.
+  expect(prompts[0]).toMatch(/person approves before anything leaves/u);
   expect(prompts[1]).toContain('Fix these validation failures:\nschema:');
 });
 

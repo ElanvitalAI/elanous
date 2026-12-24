@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawnSync } from 'node:child_process';
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
+import { insideRun, originAround, shippedGraphFile, type RunOrigin } from './shipped-graph.js';
 import { fileURLToPath } from 'node:url';
 import { hostname, tmpdir } from 'node:os';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -168,10 +169,12 @@ import { readUserConfigObject } from '../user-config/read.js';
 import { userConfigPath } from '../nexus/config/paths.js';
 import {
   graphRunAlive,
+  findGraphRunsWithReader,
   graphRunPath,
   isDecisionClaim,
   latestGraphRunWithReader,
   listGraphRunsWithReader,
+  listGraphRunRowsWithReader,
   persistGraphRun,
   persistOwnedRun,
   safeSegment,
@@ -221,7 +224,7 @@ export { lastJsonObject, STOPPED_NODE_ERROR } from './runner-primitives.js';
 export { RELEASE_NODE_COMMANDS } from '../../scripts/release-loop/runner-release-node-commands.js';
 export { activeReleaseCloudDeadline } from '../../scripts/release-loop/cloud-lease-deadline.js';
 export { classifyExternalResumeEvent, evaluateResumePrecheck, ResumePrecheckBlockedError, type ResumeBlockedSummary, type ResumePrecheckBlockKind, type ResumePrecheckBoardContext, type ResumePrecheckOptions, type ResumePrecheckRecord, type ResumePrecheckVerdict } from './resume-precheck.js';
-import { resolveUnit, resolveUnitInputBinding, validateUnitCalls, validateUnitCallsWithResolver, type ResolvedUnit } from './runner/subgraph.js';
+import { bindUnitInput, resolveUnit, resolveUnitInputBinding, validateUnitCalls, validateUnitCallsWithResolver, type ResolvedUnit } from './runner/subgraph.js';
 import { isOrganCall } from './runner/organ-unit.js';
 import { isElanCall } from './runner/elan-unit.js';
 export { resolveUnit, validateUnitCalls } from './runner/subgraph.js';
@@ -781,11 +784,11 @@ const VALID_GRAPH_RUN_STATUSES: ReadonlySet<GraphRunState['status']> = new Set([
   'running', 'done', 'failed', 'budget-exceeded', 'awaiting-approval', 'paused', 'cancelled',
 ]);
 
-export function readGraphRun(graphId: string, runId: string, root: string): GraphRunState {
+export function readGraphRun(graphId: string, runId: string, root: string, bytes?: string): GraphRunState {
   const file = graphRunPath(graphId, runId, root);
   // A missing ledger is absence, not corruption: the read error keeps its errno (ENOENT) so
   // readGraphRunIfPresent and the K5 launch dedupe still see «not launched yet»; only unparsable bytes are corrupt.
-  const raw = readFileSync(file, 'utf8');
+  const raw = bytes ?? readFileSync(file, 'utf8');
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -895,6 +898,11 @@ export function decideGraphApproval(graphId: string, runId: string, decision: 'a
 
 
 export async function runGraph(path: string, options: GraphRunOptions & { shellDeps?: ProcessTreeDeps } = {}): Promise<GraphRunState> {
+  const origin: RunOrigin = {}, outer = originAround();
+  return insideRun(origin, () => runGraphInside(path, options, origin, outer));
+}
+/** `origin` is filled as soon as the text is read; every run this one starts, and every handler it calls, stands inside it. */
+async function runGraphInside(path: string, options: GraphRunOptions & { shellDeps?: ProcessTreeDeps }, origin: RunOrigin, outer: RunOrigin | undefined): Promise<GraphRunState> {
   let lifecycleObserverQueue = Promise.resolve();
   const scopedContext = options.deps?.growthScope ?? graphGrowthScope.getStore();
   const envGrowthScope = process.env[GRAPH_GROWTH_SCOPE_ENV];
@@ -932,7 +940,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
   if (options.releaseGateShardReroute && (!options.resumeRunId || options.fromNodeId !== 'gate')) throw new Error('shard reroute requires release resume --from gate');
   const root = options.workdir?.stateRoot ?? options.deps?.root ?? getTestStateRoot() ?? effectiveInstanceRoot();
   const matchingRuns = options.resumeRunId && !options.resumeGraphId
-    ? listGraphRuns(root).runs.filter((run) => run.runId === options.resumeRunId && run.graphPath === resolve(path)) : [];
+    ? findGraphRuns({ runId: options.resumeRunId }, root).runs.filter((run) => run.graphPath === resolve(path)) : [];
   if (matchingRuns.length > 1) throw new Error(`ambiguous run id: ${options.resumeRunId}`);
   const currentSource = options.resumeRunId && (options.resumeGraphId || matchingRuns.length) && !options.useCurrentGraph
     ? undefined : options.graphSource ?? readFileSync(path, 'utf8');
@@ -969,11 +977,20 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
   }
   let graph: GraphTemplateSpec;
   let graphExtensionLedger: NonNullable<LowerGraphV2Result['ledgerExtensions']> | undefined;
+  let graphWarnings: readonly { readonly path: string; readonly message: string }[] = [];
+  /** The commands beside the shipped graph: a graph of ours that calls commands runs with these and no others. */
+  let shippedCommands: string | undefined;
+  const shippedGraph = shippedGraphFile(path, source);
+  // Our own graph called by another graph is not our run: what the caller must not do, it must not get done through us. A branch has a text the runner made.
+  const foreignCaller = outer?.ours === false || saved?.foreignCaller === true;
+  origin.ours = !foreignCaller && (shippedGraph !== undefined || (options.branchParentOutputs !== undefined && outer?.ours === true));
   if (document.apiVersion === 'elanous.dev/graph/v2') {
-    const lowered = lowerGraphV2(source, { label: path });
+    const lowered = lowerGraphV2(source, { label: path, trustedRecipes: !!shippedGraph, warnUnknownWords: !shippedGraph });
+    if (shippedGraph && lowered.template?.nodes.some((node) => node.recipe.startsWith('cmd:'))) shippedCommands = join(dirname(shippedGraph), 'recipes.yaml');
+    graphWarnings = lowered.warnings;
     if (!lowered.template || lowered.errors.length) throw new Error(lowered.errors.map((e) => `${e.path}: ${e.message}`).join('\n'));
-    // v2 has no gates yet; ignoring the declaration would run a guarded graph without its guard.
-    if (document.gates !== undefined) throw new Error(`invalid graph: ${path}: gates is a v1 declaration`);
+    // Only our own graphs carry gates; ignoring the declaration would run a guarded graph without its guard.
+    if (document.gates !== undefined && !shippedGraph) throw new Error(`invalid graph: ${path}: gates is a v1 declaration`);
     graph = lowered.template;
     graphExtensionLedger = lowered.ledgerExtensions;
   } else {
@@ -1157,6 +1174,9 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
   // A v2 graph with capability/verb nodes can be wholly declarative and need no command sidecar.
   const recipeSource = harnessLoopTemplate || ((declaredRecipeFree || document.apiVersion === 'elanous.dev/graph/v2') && !existsSync(recipePath))
     ? '{}\n' : readFileSync(recipePath, 'utf8');
+  // A link to our graph from another folder, or a changed copy of a saved run, would bring commands of its own.
+  if (shippedCommands && recipeSource !== readFileSync(shippedCommands, 'utf8'))
+    throw new Error(`${path}: command recipes are only allowed in verified shipped graphs, with the recipes.yaml beside the graph`);
   if (graphMode === 'snapshot' && saved?.graphSnapshot &&
     (createHash('sha256').update(source).digest('hex') !== saved.graphSnapshot.graphSha ||
       createHash('sha256').update(recipeSource).digest('hex') !== saved.graphSnapshot.recipesSha)) {
@@ -1698,6 +1718,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
         state.memoryIdentity.universe !== options.deps?.memoryIdentity?.universe ||
         state.memoryIdentity.provenance !== options.deps?.memoryIdentity?.provenance))
     throw new Error('graph memory identity changed since run started');
+  if (graphWarnings.length) state.graphWarnings = graphWarnings;
   if (graphExtensionLedger) {
     if (state.graphExtensionLedger && JSON.stringify(state.graphExtensionLedger) !== JSON.stringify(graphExtensionLedger))
       throw new Error('graph extension ledger changed since run started');
@@ -1793,6 +1814,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
       throw new Error(`graph or recipes changed since run started: ${pinMismatch.reason} (${graphId}/${runId})`);
     }
   }
+  if (foreignCaller) state.foreignCaller = true;   // it stays so when this run is resumed alone
   if (options.unitContext) {
     if (state.parentRunId !== undefined && state.parentRunId !== options.unitContext.parentRunId) throw new Error('unit parent run changed');
     state.parentRunId = options.unitContext.parentRunId;
@@ -3588,7 +3610,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
             : capabilityName
               ? await dispatchGraphCapability(capabilityName, handlerContext, options.deps?.capabilityProviders)
               : recovery ? { ...recovery, ok: true, outcome: 'needs-human' }
-              : await inProcessHandler!(handlerContext); } finally { progress.stop(); if (liveNodeProgress.get(progressNodeId) === progress) liveNodeProgress.delete(progressNodeId); } })());
+              : await inProcessHandler!({ ...handlerContext, ourRun: origin.ours === true }); } finally { progress.stop(); if (liveNodeProgress.get(progressNodeId) === progress) liveNodeProgress.delete(progressNodeId); } })());
           if (!result || typeof result.ok !== 'boolean' || typeof result.outcome !== 'string' || !result.outcome.trim())
             throw new Error(`invalid in-process handler result: ${current}`);
           if ('hardBarrier' in result && result.hardBarrier) {
@@ -4032,9 +4054,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
               for (const key of contract.inputs) {
                 const binding = callMetadata[key];
                 if (binding !== undefined) {
-                  childInputs[key] = typeof binding === 'string' && binding.startsWith('$')
-                    ? resolveUnitInputBinding(binding, previous, state.input)
-                    : binding;
+                  childInputs[key] = bindUnitInput(binding, previous, state.input).value;
                 } else if (key === mapChildRunsSpec.as) {
                   childInputs[key] = req.item;
                 } else if (Object.hasOwn(supplied, key)) {
@@ -4139,19 +4159,18 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
       let optionalInputMissing = false;
       for (const key of contract.inputs) {
         const binding = callMetadata[key];
-        const optionalBinding = typeof binding === 'string' && binding.endsWith('?');
         const suppliedContext = key === 'context' && supplied.context && typeof supplied.context === 'object' && !Array.isArray(supplied.context)
           ? supplied.context as Record<string, unknown> : undefined;
         const declaredContext = key === 'context' && binding && typeof binding === 'object' && !Array.isArray(binding)
           ? binding as Record<string, unknown> : undefined;
-        const resolvedContext = declaredContext && Object.fromEntries(Object.entries(declaredContext).map(([name, value]) => [
-          name, typeof value === 'string' && value.startsWith('$') ? resolveUnitInputBinding(value, previous, state.input) : value,
-        ]));
-        const resolvedBinding = binding !== undefined
-          ? resolvedContext
-            ? { ...suppliedContext, ...resolvedContext, ...(suppliedContext?.ext && resolvedContext.ext
-              ? { ext: { ...(suppliedContext.ext as Record<string, unknown>), ...(resolvedContext.ext as Record<string, unknown>) } } : {}) }
-            : resolveUnitInputBinding(optionalBinding ? binding.slice(0, -1) : binding, previous, state.input) : undefined;
+        const lost: string[] = [], bound = binding === undefined ? undefined : bindUnitInput(declaredContext ?? binding, previous, state.input, lost);
+        const optionalBinding = bound?.optional === true;
+        const resolvedContext = declaredContext && bound!.value as Record<string, unknown>;
+        // A reference in `context` that leads to nothing leaves that one name empty; anywhere else the whole value is missing, and the call says so.
+        const resolvedBinding = resolvedContext
+          ? { ...suppliedContext, ...resolvedContext, ...(suppliedContext?.ext && resolvedContext.ext
+            ? { ext: { ...(suppliedContext.ext as Record<string, unknown>), ...(resolvedContext.ext as Record<string, unknown>) } } : {}) }
+          : lost.length ? undefined : bound?.value;
         const value = optionalBinding && resolvedBinding === undefined && Object.hasOwn(supplied, key)
           ? supplied[key]
           : binding !== undefined ? resolvedBinding
@@ -5567,6 +5586,14 @@ export function sampleGraphRuns(root: string) {
 
 export function listGraphRuns(root = effectiveInstanceRoot()): { runs: GraphRunState[]; unreadable: number } {
   return listGraphRunsWithReader(readGraphRun, root);
+}
+
+export function listGraphRunRows(root = effectiveInstanceRoot(), graph?: string) {
+  return listGraphRunRowsWithReader(readGraphRun, root, graph);
+}
+
+export function findGraphRuns(options: { graphId?: string; runId?: string; prefix?: boolean }, root = effectiveInstanceRoot()) {
+  return findGraphRunsWithReader(readGraphRun, root, options);
 }
 
 export function latestGraphRun(graphId: string, root = effectiveInstanceRoot()): GraphRunState | null {

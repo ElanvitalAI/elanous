@@ -37,7 +37,7 @@ providers:
   #                             account (then the account store's home) — homes of one login are one account (account tag)
   # per provider: order (who is used first) · credit_order (by_balance_desc = most credit left first · listed = order)
   openai-codex:                      # unit: codex credits
-    order: [team, third, default]
+    order: [team, third, fourth, default]
     credit_order: by_balance_desc
     # A free reset ticket of an account is used without asking (CEO 12-23) once its week is this full, or this long before it expires.
     # The owner host looks once per check_every_min (`eln usage status-cache`), one ticket per account and day at most.
@@ -51,6 +51,9 @@ providers:
     accounts:
       team: { subscription_cap_percent: 95, credits: false, daily_credit_budget: 30000, credit_floor: 2000, uses: { authoring: credits_first } }
       third: { subscription_cap_percent: 95, credits: false, daily_credit_budget: 30000, credit_floor: 2000, uses: { authoring: credits_first } }
+      # FOURTH-CODEX-ACCOUNT (CEO 12-24 «one more»): stops at 95 % like the others and never pays: no credits, no budget, and the
+      # goal author, which spends credits only, does not use it. Until its login is brought in (`eln provider codex account import`) nobody runs on it.
+      fourth: { subscription_cap_percent: 95, credits: false, uses: { authoring: false } }
       # DEFAULT-ACCOUNT-ON-OWNER-HOST (CEO 12-23 «use the first account as much as we can»): its login stays on the owner host (only_on),
       # runs there may take it unnamed, and it stops at 85 % because a run still going at 100 % is billed to its credits without a word.
       default: { subscription_cap_percent: 85, only_on: owner, credits: true, daily_credit_budget: 30000, credit_floor: 2000, uses: { authoring: credits_first } }
@@ -116,17 +119,17 @@ phases:
     set: { implementation: throttled }
     why: guardian maintenance window — review/judging only, implementation throttled
   - name: fallback-openrouter
-    when: ['openai-codex:team>=L3', 'openai-codex:third>=L3', 'openai-codex:default>=L3', 'openai-codex:default:credits>=L2']
-    set: { skip: ['openai-codex:team', 'openai-codex:third', 'openai-codex:default'], fallback_index: 1 }
+    when: ['openai-codex:team>=L3', 'openai-codex:third>=L3', 'openai-codex:fourth>=L3', 'openai-codex:default>=L3', 'openai-codex:default:credits>=L2']
+    set: { skip: ['openai-codex:team', 'openai-codex:third', 'openai-codex:fourth', 'openai-codex:default'], fallback_index: 1 }
     why: every codex subscription full and default credits at budget/floor — OpenRouter carries the work
   - name: credits-default
-    when: ['openai-codex:team>=L3', 'openai-codex:third>=L3', 'openai-codex:default>=L3']
+    when: ['openai-codex:team>=L3', 'openai-codex:third>=L3', 'openai-codex:fourth>=L3', 'openai-codex:default>=L3']
     set: { credits: { 'openai-codex:default': true } }
     why: every codex subscription full — default goes on with paid credits (bounded by its daily budget and floor)
   - name: subscription-tight
-    when: ['openai-codex:team>=L3', 'openai-codex:third>=L3']
+    when: ['openai-codex:team>=L3', 'openai-codex:third>=L3', 'openai-codex:fourth>=L3']
     set: {}
-    why: team and third full — default carries codex work on its subscription
+    why: team, third and fourth full — default carries codex work on its subscription
   # FUEL-BUDGET-ENFORCE (0.4.2 P0): OpenRouter spend per hour over 2× (daily budget / 24) → the guardian demotes OR hands to the
   # low-cost engine and enters budget-tight. This phase is bounded by YAML (credits off on the prepaid account), so it needs no CEO.
   - name: budget-tight

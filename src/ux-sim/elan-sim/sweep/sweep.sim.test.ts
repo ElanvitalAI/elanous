@@ -369,6 +369,22 @@ describe('scenes layer · replay layer · the Weave', () => {
     expect(r.findings).toEqual([]);
   }, 120_000);
 
+  test('unsupported scenes produce one low blind finding per Elan, not per scene', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'sweep-blind-'));
+    try {
+      mkdirSync(join(repo, 'graphs/policies'), { recursive: true });
+      writeFileSync(join(repo, 'graphs/policies/elan-sim.yaml'), readFileSync(join(REPO, 'graphs/policies/elan-sim.yaml')));
+      const dir = join(repo, 'src/ux-sim/elan-sim/scenes/brd');
+      mkdirSync(dir, { recursive: true });
+      const text = readFileSync(join(REPO, 'src/ux-sim/elan-sim/scenes/brd/BRD-RATE-VS-STOCK.yaml'), 'utf8').replace('llm: stub', 'llm: replay');
+      writeFileSync(join(dir, 'one.yaml'), text);
+      writeFileSync(join(dir, 'two.yaml'), text);
+      const r = await sweepScenes(P, repo);
+      expect([r.seen.unsupported, r.seen.fail, r.seen.error]).toEqual([2, 0, 0]);
+      expect(r.findings.map(f => [f.elan, f.shape, f.severity, f.source])).toEqual([['BRD', 'scene-sim-blind', 'low', 'scene']]);
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  });
+
   test('edge — a missing scenes root is skipped, never «0 scenes, all clear»', async () => {
     const repo = mkdtempSync(join(tmpdir(), 'sweep-noscenes-'));
     mkdirSync(join(repo, 'graphs/policies'), { recursive: true });

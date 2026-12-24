@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-493401": {
+      "expect": "green",
+      "reason": "Partial evidence: TC intake preserves the synthetic request once. The twelve receipt dispositions and supervisor confirmation are unmeasured.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

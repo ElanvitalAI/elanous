@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-REPAIR-PR-READ-AGAIN": {
+      "expect": "green",
+      "greenSince": "CANARY-REPAIR-PR-READ-AGAIN",
+      "reason": "The repair spawn retries failed GitHub reads, preserves the response and stops for missing or closed PRs."
+    }
+  }
+}

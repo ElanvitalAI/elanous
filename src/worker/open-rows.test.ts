@@ -1,3 +1,4 @@
+import { sceneRef } from '../kit/goal-contract/settled.js';
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,6 +11,27 @@ const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const goal = '## CONTRACT\n```yaml\n' + JSON.stringify({ contract: 'goal-contract@1', core: [{ id: 'C1', claim: 'First', security4: 'none', proof: { kind: 'sim', ref: 'fleet/SCENE', status: 'new' } }], edges: [{ id: 'E1', case: 'Second', expect: 'pinned', proof: { kind: 'sim', ref: 'fleet/SCENE', status: 'new' } }] }) + '\n```';
 function folder() { const dir = mkdtempSync(join(tmpdir(), 'open-rows-')); dirs.push(dir); return dir; }
+test('a sim proof containing the requested command resolves the scene, not the command', async () => {
+  const dir = folder(), pack = join(dir, 'src/ux-sim/worlds/packs/fleet');
+  mkdirSync(pack, { recursive: true });
+  writeFileSync(join(pack, 'SCENE.yaml'), 'schema: 1\nworld: fleet\nscenarios:\n  - id: SCENE\n    module: scene.ts\n');
+  const commandGoal = goal.replaceAll('fleet/SCENE', 'eln sim run fleet/SCENE --cell SCENE');
+  const calls: string[][] = [];
+  const rows = await openRows({ goal: commandGoal, checkout: dir, reply: '', signal: new AbortController().signal,
+    run: async (_cwd, argv) => { calls.push([...argv]); return { code: 0, out: 'PASS' }; } });
+  expect(rows).toEqual([]);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toContain('fleet/SCENE');
+  expect(calls[0]).not.toContain('eln sim run fleet/SCENE --cell SCENE');
+});
+
+test('a sim proof that asks for more than one plain scene run is not read as its first scene', () => {
+  for (const more of [' && eln sim run fleet/OTHER', ',fleet/OTHER', ' --seeds 1', ' || true']) {
+    const ref = `eln sim run fleet/SCENE${more}`;
+    expect(sceneRef({ kind: 'sim', ref, status: 'new' })).toBe(ref);
+  }
+  expect(sceneRef({ kind: 'sim', ref: 'fleet/SCENE', status: 'new' })).toBe('fleet/SCENE');
+});
 test('missing scene names all affected rows', async () => {
   const dir = folder(); mkdirSync(join(dir, 'src/ux-sim/worlds/packs'), { recursive: true });
   const result = await openRows({ goal, checkout: dir, reply: '', signal: new AbortController().signal });
@@ -72,4 +94,30 @@ test('fifteen moving errors do not exhaust asks and unmeasured is not assigned t
   const decide = rowContinuation('goal', async () => { throw new Error('must not ask'); }, 2);
   for (let i = 0; i < 15; i++) expect((await decide([{ id: 'C1', words: 'First', reason: `error: ${i}` }])).kind).toBe('continue');
   expect(await decide([{ id: 'C1', words: 'First', reason: 'timeout', unmeasured: true }])).toMatchObject({ kind: 'done', unmeasured: expect.stringContaining('C1') });
+});
+
+const synthetic = (ref: string) => '## CONTRACT\n```yaml\n' + JSON.stringify({ ...contract(), universe: [{ id: 'U1', universe: 'test', event: 'Third', proof: { kind: 'synthetic', ref, status: 'new' } }] }) + '\n```';
+function contract() { const c = contractFromGoal({ goal }); if (!('value' in c)) throw new Error('no contract'); return c.value; }
+test('a row that names the command of its scene is that scene, and is measured once with the others', async () => {
+  const dir = folder(), pack = join(dir, 'src/ux-sim/worlds/packs/fleet'), asked: string[] = [];
+  mkdirSync(pack, { recursive: true });
+  writeFileSync(join(pack, 'SCENE.yaml'), 'schema: 1\nworld: fleet\nscenarios:\n  - id: SCENE\n    module: src/ux-sim/sim-world/fleet/scene.ts\n');
+  const rows = (ref: string) => openRows({ goal: synthetic(ref), checkout: dir, reply: '', signal: new AbortController().signal, run: async (_cwd, argv) => { asked.push(argv.join(' ')); return { code: 0, out: '' }; } });
+  expect(await rows('eln sim run fleet/SCENE --cell SCENE')).toEqual([]);
+  expect(asked).toHaveLength(1); expect(asked[0]).toContain('sim run fleet/SCENE --seeds 1');
+  expect(await rows('eln sim run fleet/NOT-THERE --cell X')).toEqual([{ id: 'U1', words: 'Third', reason: 'scene fleet/NOT-THERE is missing' }]);
+});
+test('a row that names a test runs that test, and any other command is never run here', async () => {
+  const dir = folder(), pack = join(dir, 'src/ux-sim/worlds/packs/fleet'), asked: string[] = [];
+  mkdirSync(pack, { recursive: true }); mkdirSync(join(dir, 'src/a')); writeFileSync(join(dir, 'src/a/b.test.ts'), '');
+  writeFileSync(join(pack, 'SCENE.yaml'), 'schema: 1\nworld: fleet\nscenarios:\n  - id: SCENE\n    module: src/ux-sim/sim-world/fleet/scene.ts\n');
+  const rows = (ref: string, code = 0) => { asked.length = 0; return openRows({ goal: synthetic(ref), checkout: dir, reply: '', signal: new AbortController().signal, run: async (_cwd, argv) => { asked.push(argv.join(' ')); return { code: argv[1] === 'test' ? code : 0, out: 'said' }; } }); };
+  expect(await rows('bun test src/a/b.test.ts')).toEqual([]);
+  expect(asked).toContain('bun test src/a/b.test.ts');
+  expect(await rows('bun test src/a/b.test.ts', 1)).toEqual([{ id: 'U1', words: 'Third', reason: 'red bun test src/a/b.test.ts: said' }]);
+  expect(await rows('bun test src/a/gone.test.ts')).toEqual([{ id: 'U1', words: 'Third', reason: 'test src/a/gone.test.ts is missing' }]);
+  for (const ref of ['eln probe inject x', 'bun test', 'bun test src/a/b.test.ts; rm x']) {
+    const [row] = await rows(ref);
+    expect(row).toMatchObject({ id: 'U1', unmeasured: true }); expect(asked.some(a => !a.includes('sim run'))).toBe(false);
+  }
 });

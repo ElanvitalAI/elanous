@@ -60,6 +60,7 @@ export async function sweepScenes(p: SweepPolicy, repoRoot = REPO_ROOT): Promise
   if (files.length > p.scenes.maxFiles) return { layer: 'scene', status: 'skipped', why: `scenes ${files.length} > max_files ${p.scenes.maxFiles}`, findings: [], seen: { files: files.length } };
   const seen = { files: files.length, pass: 0, fail: 0, unsupported: 0, error: 0, known: 0, other: 0 };
   const findings: Finding[] = [];
+  const blind = new Set<string>();
   for (const file of files) {
     let text: string;
     try { text = readFileSync(file, 'utf8'); } catch (e) {
@@ -80,7 +81,14 @@ export async function sweepScenes(p: SweepPolicy, repoRoot = REPO_ROOT): Promise
     const r = await runElanSimScene(parsed.scene, { policy: sim, repoRoot });
     const elan = r.agent.toUpperCase();
     if (r.verdict === 'pass') { seen.pass += 1; continue; }
-    if (r.verdict === 'unsupported') { seen.unsupported += 1; continue; }
+    if (r.verdict === 'unsupported') {
+      seen.unsupported += 1;
+      if (!blind.has(elan)) {
+        blind.add(elan);
+        findings.push({ elan, shape: 'scene-sim-blind', subject: elan, evidence: `${r.scene}: ${r.reason ?? 'Scene simulation is unsupported'}`.slice(0, 400), severity: severityOf(p, 'scene-sim-blind'), source: 'scene' });
+      }
+      continue;
+    }
     // a pinned, not-yet-fixed defect (ELAN-SIM-SCENE-* `known_defect:` · verdict known-defect once #45630 lands) is counted, not found
     if ((r.verdict as string) === 'known-defect' || (r.verdict === 'fail' && /^known_defect:/mu.test(text))) { seen.known += 1; continue; }
     if (r.verdict === 'fail') {

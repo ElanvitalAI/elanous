@@ -408,7 +408,14 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
       if (!o.auto) throw new Error(HUMAN_DECIDE_REFUSED);
       const by = { kind: 'auto' as const, origin: 'automation' as const, agent: agent(o.agent), delegation: o.delegation!, ...(o.track ? { track: o.track } : {}) };
       if (!mayWrite('decide', o.hqOverride)) return;
-      const { entry, delivery, notice } = new DecisionLedger(config).decideWithDelivery(id, choice, by, o.note);
+      const decisionLedger = new DecisionLedger(config);
+      const check = decisionLedger.show(id).answerCheck;
+      if (check?.option === choice) {
+        const { approvalGap } = require('../loops/rail-council.js') as typeof import('../loops/rail-council.js');
+        const gap = approvalGap({ decidedBy: by, note: o.note }, check.files);
+        if (gap) throw new Error(`Answer not accepted: ${gap.startsWith('the note does not name ') ? gap : 'not a council seat'}`);
+      }
+      const { entry, delivery, notice } = decisionLedger.decideWithDelivery(id, choice, by, o.note);
       recordAction({ kind: 'decision', verb: 'decide', by: actorSeat(by.agent), ref: entry.id, why: `${choice}${o.note ? ` · ${o.note}` : ''}`, source: 'decisions' });
       const failures = [
         ...(delivery && !delivery.ok ? [`⚠ 답 전달 실패(${delivery.questionId} · ${delivery.reason}) — 결정은 기록됐다 · 다시: elanous decisions retry-answer ${entry.id}`] : []),

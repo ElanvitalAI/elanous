@@ -239,7 +239,7 @@ export function addDesignGenNode(graph: CanvasGraph, input: { x?: number; y?: nu
   if (!graph.source && graph.nodes.length === 0 && graph.edges.length === 0) {
     const id = nextNodeId(graph, 'extract');
     const yaml = new Document({ apiVersion: 'elanous.dev/graph/v2', graph: { id: graph.graphId, version: '1.0.0', layer: 'flow', purpose: 'Generate a design' }, entry: id,
-      nodes: [{ id, type: 'extract', requires: 'gen-job.generate@1', with: { provider: 'design', options: input.options ?? {}, result: 'mediaRef' } }],
+      nodes: [{ id, type: 'extract', requires: 'generation.design@1', with: { kind: 'screen', ask: '$input.ask', ...input.options } }],
       edges: [{ from: id, on: 'outcome', map: { ok: 'done', fail: 'failed' } }], terminal: ['done', 'failed'] }).toString();
     const loaded = fromYaml(yaml);
     const at = input.x !== undefined && input.y !== undefined ? { x: input.x, y: input.y } : nextNodePosition(graph, input.flow);
@@ -247,7 +247,7 @@ export function addDesignGenNode(graph: CanvasGraph, input: { x?: number; y?: nu
   }
   const added = addNode(graph, { kind: 'extract', recipe: 'none', ...input });
   return { ...added, graph: { ...added.graph, nodes: added.graph.nodes.map(node => node.id === added.id
-    ? { ...node, extra: { requires: 'gen-job.generate@1', with: { provider: 'design', options: input.options ?? {}, result: 'mediaRef' } } }
+    ? { ...node, extra: { requires: 'generation.design@1', with: { kind: 'screen', ask: '$input.ask', ...input.options } } }
     : node) } };
 }
 
@@ -367,10 +367,46 @@ export function toYaml(graph: CanvasGraph): string {
   if (graph.source?.v2) {
     const original = fromYaml(graph.source.yaml);
     const existing = new Set(original.nodes.map(node => node.id));
+    // Provider selection is a narrow v2 edit: keep the original YAML document and all other fields.
+    const normalized = { ...graph, nodes: graph.nodes.map(node => {
+      const prior = original.nodes.find(candidate => candidate.id === node.id);
+      if (!prior) return node;
+      const extra = { ...node.extra };
+      const withValue = extra.with;
+      const priorWith = prior.extra?.with;
+      if (withValue === undefined || (withValue && typeof withValue === 'object' && !Array.isArray(withValue))) {
+        const config = { ...(withValue as Record<string, unknown> | undefined) };
+        delete config.provider;
+        if (priorWith && typeof priorWith === 'object' && !Array.isArray(priorWith) && Object.hasOwn(priorWith, 'provider')) {
+          extra.with = Object.fromEntries(Object.keys(priorWith).filter(key => key === 'provider' || Object.hasOwn(config, key)).map(key => [key, key === 'provider' ? (priorWith as Record<string, unknown>).provider : config[key]]).concat(Object.keys(config).filter(key => !Object.hasOwn(priorWith, key)).map(key => [key, config[key]])));
+        } else if (Object.keys(config).length) extra.with = config;
+        else if (priorWith && typeof priorWith === 'object' && !Array.isArray(priorWith) && !Object.keys(priorWith).length) extra.with = {};
+        else delete extra.with;
+      }
+      return { ...node, extra: Object.keys(extra).length ? extra : undefined };
+    }) };
+    if (semanticSnapshot(normalized) === semanticSnapshot(original)) {
+      const doc = parseDocument(graph.source.yaml);
+      const nodes = doc.get('nodes');
+      if (!isSeq(nodes)) throw new Error('Graph nodes are not a list');
+      for (const node of graph.nodes) {
+        const prior = original.nodes.find(candidate => candidate.id === node.id);
+        const config = node.extra?.with;
+        const oldConfig = prior?.extra?.with;
+        const provider = config && typeof config === 'object' && !Array.isArray(config) ? (config as Record<string, unknown>).provider : undefined;
+        const oldProvider = oldConfig && typeof oldConfig === 'object' && !Array.isArray(oldConfig) ? (oldConfig as Record<string, unknown>).provider : undefined;
+        if (provider === oldProvider) continue;
+        const map = nodes.items.find(item => isMap(item) && item.get('id') === node.id);
+        if (!isMap(map)) throw new Error('Graph node not found');
+        if (provider === undefined) map.deleteIn(['with', 'provider']);
+        else map.setIn(['with', 'provider'], provider);
+      }
+      return doc.toString();
+    }
     const added = graph.nodes.filter(node => !existing.has(node.id));
     const before = { ...graph, nodes: graph.nodes.filter(node => existing.has(node.id)), entry: original.entry };
     if (added.length && semanticSnapshot(before) === semanticSnapshot(original)
-        && added.every(node => node.kind === 'extract' && node.extra?.requires === 'gen-job.generate@1')) {
+        && added.every(node => node.kind === 'extract' && node.extra?.requires === 'generation.design@1')) {
       const doc = parseDocument(graph.source.yaml);
       const nodes = doc.get('nodes');
       if (!isSeq(nodes)) throw new Error('Graph nodes are not a list');
@@ -440,7 +476,7 @@ export function validateGraph(graph: CanvasGraph, kinds?: readonly string[]): { 
   for (const node of graph.nodes) {
     if (!node.id.trim() || /\s/.test(node.id)) push('노드 id 는 비우거나 공백을 넣을 수 없습니다', { nodeId: node.id });
     if ((seen.get(node.id) ?? 0) > 1) push(`노드 id «${node.id}» 가 겹칩니다`, { nodeId: node.id });
-    if (kinds && !kinds.includes(node.kind) && !(graph.source?.v2 && node.kind === 'extract' && node.extra?.requires === 'gen-job.generate@1')) push(`팔레트에 없는 kind 입니다: ${node.kind}`, { nodeId: node.id });
+    if (kinds && !kinds.includes(node.kind) && !(graph.source?.v2 && node.kind === 'extract' && node.extra?.requires === 'generation.design@1')) push(`팔레트에 없는 kind 입니다: ${node.kind}`, { nodeId: node.id });
     if (!node.recipe.trim()) push('recipe 가 비었습니다', { nodeId: node.id });
     if (!Number.isInteger(node.maxVisits) || node.maxVisits < 1) push('max_visits 는 1 이상의 정수여야 합니다', { nodeId: node.id });
   }

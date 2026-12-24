@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RTCU-RECIPE-REPLAY
+    module: src/ux-sim/sim-world/ops/rtcu-recipe-replay.ts

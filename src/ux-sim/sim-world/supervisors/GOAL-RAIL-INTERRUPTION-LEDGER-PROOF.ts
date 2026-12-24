@@ -20,7 +20,8 @@ export async function interruptionScene(root: string, edge: Edge) {
   if (edge !== 'unmeasured') {
     lines('loop-agents/fleet-conductor/events.jsonl', [-60, -47, -35, -21, -8, ...(edge === 'cut' ? [40, 49] : [7, 16, 28, 41])].map(m => ({ kind: 'place-tick', ts: at(m).toISOString(), reason: 'placed' })));
     lines('land-graph/train.jsonl', [
-      { event: 'train.upgrade-checks', at: at(17), checks: ['one', 'two'] }, { event: 'train.upgrade-handoff', at: at(17), gapSec: 2.248 },
+      { event: 'train.upgrade-checks', at: at(17), checks: ['one', 'two'] }, { event: 'train.upgrade-handoff', at: at(17), gapSec: 2.248, to: `0.4.25-dev.0@${sha.slice(0, 12)}` },
+      ...(edge === 'unchecked' ? [{ event: 'train.upgrade-handoff', at: at(75), gapSec: 1, to: `0.4.25-dev.0@${'c'.repeat(12)}` }] : []),
       { event: 'train.check-ended', at: at(18), check: 'one' }, ...(edge === 'cut' ? [] : [{ event: 'train.check-ended', at: at(18), check: 'two' }]),
       { event: 'train.upgrade-restart', at: at(19) }]);
     db('graph-trigger-registry.db', `CREATE TABLE graph_trigger_launches(status TEXT, ended_at TEXT);

@@ -67,18 +67,20 @@ test('HAND-PR-CHANGED-TSC-RED: real mission launch, changed-tsc, refused push, s
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 120_000);
 
-test('parent salvage after child exit refuses RED, carries both guides and stops at the turn budget', async () => {
+test('parent salvages unfinished work as a draft when the child loses its session', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hand-salvage-'));
   const repo = join(root, 'repo');
   const remote = join(root, 'origin.git');
+  const checkerRan = join(root, 'checker-ran');
   mkdirSync(join(repo, 'scripts'), { recursive: true });
   const git = (...args: string[]) => realChildHarnessHost.git(repo, args).trim();
   try {
     git('init', '-q', '-b', 'main');
     git('init', '-q', '--bare', remote);
     git('remote', 'add', 'origin', remote);
-    // Inject a persistent compiler refusal at the CLI boundary to exercise exhaustion independently of compiler speed.
+    // Unfinished work is saved without running this failing checker on the worker.
     writeFileSync(join(repo, 'scripts/ci-typecheck-changed.ts'), `
+      require('node:fs').writeFileSync(${JSON.stringify(checkerRan)}, 'ran');
       console.error("GRAPH-ADOPTION-REFS POLICY-CONSTANTS");
       console.error("src/case.ts(1,1): error TS2322: not assignable");
       process.exit(1);
@@ -87,7 +89,7 @@ test('parent salvage after child exit refuses RED, carries both guides and stops
     git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
     git('push', '-q', 'origin', 'main');
     const prompts: string[] = [];
-    let opened = false;
+    const opened: Array<{ head: string; draft?: boolean }> = [];
     const driver = createChildHarnessFleetDriver({
       ...realChildHarnessHost,
       start(argv, cwd, env) {
@@ -95,18 +97,20 @@ test('parent salvage after child exit refuses RED, carries both guides and stops
         writeFileSync(join(cwd, 'case.ts'), 'const x: number = "bad";');
         return realChildHarnessHost.start(['sh', '-c', 'echo "CHILD_HARNESS_END done staged"'], cwd, env);
       },
-      openDraftPr() { opened = true; return 'https://example.invalid/pull/1'; },
-    }, { afterDone: null, rulesGatePolicy: null });
+      openDraftPr(_cwd, pr) { opened.push(pr); return 'https://example.invalid/pull/1'; },
+    }, { afterDone: null, rulesGatePolicy: null, env: {} });
     const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
     const child = await driver.spawn({ goal: 'repair', owner: 'sim', budget: JSON.stringify({ turns: 2 }), params: { repo, runtime: 'eln' } }, policy, () => {});
     await driver.cleanup!(child.ref, policy);
-    expect(prompts).toHaveLength(2);
-    expect(prompts[1]).toContain('TS2322');
-    expect(prompts[1]).toContain('replacement graph');
-    expect(prompts[1]).toContain('clamp on read');
-    expect(driver.end(child.ref)?.state).toBe('blocked');
-    expect(opened).toBe(false);
-    expect(git('--git-dir', remote, 'for-each-ref', '--format=%(refname)', 'refs/heads')).toBe('refs/heads/main');
+    expect(prompts).toHaveLength(1);
+    expect(driver.end(child.ref)).toMatchObject({ state: 'budget', turns: 1, sessionId: null });
+    expect(driver.end(child.ref)?.reason).toContain('session lost — no session id to continue');
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.draft).toBe(true);
+    expect(opened[0]!.head).toMatch(/^capsule\//);
+    expect(git('--git-dir', remote, 'show', `${opened[0]!.head}:case.ts`)).toBe('const x: number = "bad";');
+    expect(git('--git-dir', remote, 'rev-parse', 'main')).not.toBe(git('--git-dir', remote, 'rev-parse', opened[0]!.head));
+    expect(existsSync(checkerRan)).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 120_000);
 

@@ -122,6 +122,14 @@ describe('ops-ledger msg tools (우편)', () => {
     expect(listed.messages[0]?.refs).toEqual(['act:rail-now', 'causeRef:rail-request']);
   });
 
+  test('MsgPost suggests and prints a receipt watch from structured refs for an ordinary seat', async () => {
+    const posted = await dispatchMsgPost({ from: 'TC', to: 'UX', body: 'Please inspect the receipt', kind: 'info', refs: ['pr:#40063', 'await:영수'] }, msgDeps);
+    expect(posted.message?.to).toBe('UX');
+    expect(posted.message?.refs).toEqual(['pr:#40063', 'await:영수']);
+    expect(posted.suggestedWatch).toBe('pregate-receipt:40063');
+    expect(posted.output).toContain('suggest watch pregate-receipt:40063');
+  });
+
   test('OP-MAIL-PAGE (11-26 «10 = all» confusion): a 10-message page reports total · hasMore · nextCursor; cursor pages the same unacked view', async () => {
     const ids: number[] = [];
     for (let i = 1; i <= 25; i++) ids.push((await dispatchMsgPost({ from: 'TC', to: 'OP', body: `m${i}`, kind: 'info' }, msgDeps)).message!.id);
@@ -784,7 +792,8 @@ describe('ops-ledger 한 턴 시나리오 — OP 가 우편 5통을 읽고 판�
         ['ChecklistSet', { id: 'T1', version: '9.9.8', status: 'red', evidence: '우편 3 근거' }],
         ['ChecklistEdit', { id: 'T1', version: '9.9.8', field: 'priority', value: 'P0' }],
         ['ChecklistMove', { id: 'T1', from: '9.9.8', to: '9.9.9', reason: '다음 판' }],
-        ['MsgPost', { from: 'OP', to: 'TC', body: '5통 확인', refs: ['act:rail-now'] }],
+        // An acknowledgement is information: TC takes OP requests only through its act doors (post-gate no-act-door).
+        ['MsgPost', { from: 'OP', to: 'TC', body: '5통 확인', intent: 'info' }],
         ['MsgAck', { to: 'OP', id: 5 }],
       ];
       // MsgAsk's linked reply path is exercised in its own focused test above; CommitmentClose in src/commitment/close.test.ts;
@@ -819,6 +828,9 @@ describe('ops-ledger 한 턴 시나리오 — OP 가 우편 5통을 읽고 판�
       }
       const steered = log.mock.calls.filter(([category, event]) => category === 'shell.dispatch' && event === 'ledger-cli.steered');
       expect(steered).toHaveLength(1);
+      // Main's act-door variant remains valid independently of the informational acknowledgement.
+      const actDoorPost = await dispatch('MsgPost', { from: 'OP', to: 'TC', body: '5통 확인', refs: ['act:rail-now'] });
+      expect(actDoorPost.ok).toBe(true);
     } finally {
       spawn.mockRestore();
       log.mockRestore();

@@ -9,6 +9,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { cpus, loadavg } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { defaultMsgStorePath } from '../../msg/msg-path.js';
 import { ACK_IMPLYING_STATES } from '../../msg/msg-receipts.js';
 import { copyAddressFor, readReaderRegistry, readsMail } from '../mail-door/readers.js';
@@ -27,6 +28,7 @@ import { busiest, ceoTick, starters, groupLoadCauses, loadMandate, type CeoFacts
 
 import { sendOrder } from '../../msg/order-routes.js';
 import { tickRunning, verifyRevivals, type RevivalProbe } from './revival.js';
+import { startedHere } from '../../version/node-script.js';
 
 const REPO = join(import.meta.dir, '../../..');
 const TARGETS = join(REPO, 'graphs/policies/throughput-targets.yaml');
@@ -267,7 +269,7 @@ export function reviveMapAudit(m: Mandate, repo: string = REPO): Record<string, 
     const trig = m.revival.triggers?.[address];
     if (trig) {
       const tp = join(repo, 'graphs/triggers', `${trig}.yaml`);
-      const gid = existsSync(tp) ? (parseYaml(readFileSync(tp, 'utf8')) as { graph_id?: string } | null)?.graph_id : undefined;
+      const gid = existsSync(tp) ? (readGraphFile(tp) as { graph_id?: string } | null)?.graph_id : undefined;
       if (gid !== trig) why.push(`trigger ${trig} ${existsSync(tp) ? `declares ${gid ?? '(no graph_id)'}` : 'has no file'}`);
     }
     const tick = m.inputs.elan_reports?.elans?.[address];
@@ -409,6 +411,11 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
     const r = send(x.argv, x.symptom ?? x.cause);
     if (cutShort(r.rc)) { unsent.push(x); continue; }
     const recorded = recordOrderInto(pendingResent, x.owner, x.argv, r, x.cause);
+    if (recorded.rc !== 0) {
+      unsent.push(x);
+      const body = x.argv.indexOf('--body');
+      if (recorded.rc !== null && body >= 0 && x.argv[body + 1]) pendingResent.push({ owner: x.owner, body: x.argv[body + 1]!, reason: 'send-failed', rc: recorded.rc, cause: x.cause });
+    }
     resent.push({ owner: x.owner, cause: x.cause, rc: recorded.rc });
   }
   const facts = liveFacts(o.root, m, o.nowMs, o.ports, prev);
@@ -490,7 +497,8 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
   if (o.door && o.decide) for (const x of row.pendingOrders ?? []) {
     if (!x.cause || prev.some(r => o.nowMs - Date.parse(r.at) < 24 * 3_600_000 && r.pendingOrders?.some(y => y.carded && y.cause === x.cause))) continue; // not-policy: one card a day for each cause
     x.carded = true;
-    postToDecideInbox(o.root, { at: row.at, from: 'OP', key: `no-act-door:${x.owner}:${x.cause}`, body: `${x.owner} has no door that can act on «${x.cause}», so OP's order is refused every tick. Decide who owns it and by when.`, ask: { kind: 'no-act-door', subject: x.owner } }, o.decide.policy);
+    const missingDoor = x.reason === 'no-act-door';
+    postToDecideInbox(o.root, { at: row.at, from: 'OP', key: `${x.reason}:${x.owner}:${x.cause}`, body: missingDoor ? `${x.owner} has no door that can act on «${x.cause}», so OP's order is refused every tick. Decide who owns it and by when.` : `The order to ${x.owner} for «${x.cause}» failed with rc ${x.rc} and remains retryable. Decide how to deliver it.`, ask: { kind: x.reason, subject: x.owner } }, o.decide.policy);
   }
   // 선 수습 · 후 보고: OP decides the parts that climbed to it ⊕ its decide inbox, every tick (the digest is due on its own clock)
   if (o.decide) {
@@ -693,7 +701,11 @@ async function liveFlowPorts(io: LiveTickIo, calls: ReturnType<typeof tickCalls>
       landsPerHour, phaseLandTarget: typeof t === 'number' && Number.isFinite(t) ? t : null,
       refusalTop: (readAudits(io.root).at(-1)?.top ?? []).map(x => ({ class: x.id, count: x.count })),
       idleSeats: idleSeatsFromCensus(calls.json(['work', 'workers', '--json'])),
-      claims: (() => { try { return existsSync(wn) ? claimsFromWorkNext(readTailRows(wn, 1 << 20)) : null; } catch { return null; } })(), // not-policy: tail bytes · unread = null (idle unmeasured)
+      claims: (() => { try {
+        const { datedLedgerFiles } = require('../audit-ledger/dated.js') as typeof import('../audit-ledger/dated.js');
+        const files = datedLedgerFiles(wn);
+        return files.length ? claimsFromWorkNext(files.flatMap(file => readTailRows(file, 1 << 20))) : null;
+      } catch { return null; } })(), // not-policy: tail bytes per file · unread = null (idle unmeasured)
       uninstalled: log === null ? null : parseMergeLog(log),
     };
   };
@@ -704,11 +716,11 @@ async function liveFlowPorts(io: LiveTickIo, calls: ReturnType<typeof tickCalls>
   return { facts, ports };
 }
 
-if (import.meta.main && process.argv[2] === 'verify') {
+if (startedHere(import.meta) && process.argv[2] === 'verify') {
   const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
   const m = loadMandate(undefined, opKnobs(effectiveInstanceRoot()));
   console.log(JSON.stringify(verifyTick(effectiveInstanceRoot(), m, Date.now(), m.order_due_min)));
-} else if (import.meta.main) {
+} else if (startedHere(import.meta)) {
   const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
   const { spawnElanous, spawnElanousSync } = await import('../../instance/spawn-elanous.js');
   const plan = process.argv.includes('--plan');

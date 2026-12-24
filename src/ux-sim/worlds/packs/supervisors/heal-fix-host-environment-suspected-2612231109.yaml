@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAL-FIX-HOST-ENVIRONMENT-SUSPECTED-2612231109
+    module: src/ux-sim/sim-world/supervisors/heal-fix-host-environment-suspected-2612231109.ts

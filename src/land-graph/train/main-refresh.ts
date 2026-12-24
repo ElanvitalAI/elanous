@@ -6,10 +6,11 @@ import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { mainStatus, watchMainStatus } from './main-status.js';
 import { recordGreen } from './main-red-state.js';
 import { mainRedStatePath } from '../../kit/silence-sources/index.js';
-import { checkMainWebBuild, webBuildPath, type WebBuildRow } from './main-web-build.js';
+import { checkMainWebBuild, webBuildPath, type MainBuild, type WebBuildRow } from './main-web-build.js';
 import { checkMainTypes } from './main-types.js';
 import type { MainVerifier } from './main-red-kpi.js';
 import { MAIN_GATE_LINE as unavailable } from './main-gate-ask.js';
+import { during } from './worker-stall.js';
 
 const pollMs = (root: string) => opsNumber('main-red.yaml#poll_sec', root) * 1000;
 async function report(root: string, now: Date, head: string, reason: unknown, more: Record<string, unknown> = {}) {
@@ -49,7 +50,15 @@ export async function refreshMain(root: string, verifier: MainVerifier, stop?: A
       catch (error) { controller.abort(); console.error('Main verify lock unavailable', error); }
     }, pollMs(root));
     const before = readJson<{ checkedAt?: string }>(mainRedStatePath(root))?.checkedAt;
-    const run = await verifier.check(head, opsNumber('main-red.yaml#check_limit_min', root) * 60_000, signal);
+    const limitMs = opsNumber('main-red.yaml#check_limit_min', root) * 60_000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<undefined>(resolve => {
+      // Bound the lock lifetime by the configured check limit; abort also signals the verifier to stop.
+      timer = setTimeout(() => { controller.abort(); resolve(undefined); }, limitMs);
+    });
+    let run;
+    try { run = await Promise.race([verifier.check(head, limitMs, signal), deadline]); }
+    finally { clearTimeout(timer); }
     if (signal.aborted || !lock.stillHeld()) return;
     // A missing or unfinished measurement is not evidence that the gate host is down.
     // Report it once as unmeasured so the same head is not filed as a recurring host failure.
@@ -96,13 +105,14 @@ export function serveMainStatus(root: string, verifier: MainVerifier) {
       const cancel = new AbortController();
       const ready = () => fresh?.ok ?? verifier.ready();
       let again = false;
-      const done = refreshMain(root, { ...verifier, ready }, cancel.signal, () => { again = true; })
+      const done = during('the check of main', () => refreshMain(root, { ...verifier, ready }, cancel.signal, () => { again = true; }))
         .catch(console.error).finally(() => { active = undefined; if (again && !stop.signal.aborted) setTimeout(poll, 0); });
       active = { cancel, done };
     }
-    if (verifier.web && /^[a-f0-9]{40}$/i.test(head)) void checkMainWebBuild(root, head, verifier.web).catch(console.error);
-    if (verifier.types && /^[a-f0-9]{40}$/i.test(head)) void checkMainTypes(root, head, verifier.types).catch(console.error);
-    if (verifier.landed) void verifier.landed().catch(console.error);
+    if (verifier.web && /^[a-f0-9]{40}$/i.test(head)) void during('the web build of main', () => checkMainWebBuild(root, head, verifier.web!)).catch(console.error);
+    if (verifier.desktop && /^[a-f0-9]{40}$/i.test(head)) void during('the desktop build of main', () => checkMainWebBuild(root, head, verifier.desktop!, 'desktop')).catch(console.error);
+    if (verifier.types && /^[a-f0-9]{40}$/i.test(head)) void during('the types of main', () => checkMainTypes(root, head, verifier.types!)).catch(console.error);
+    if (verifier.landed) void during('the check after a landing', () => verifier.landed!()).catch(console.error);
     const { age, limit, status, row } = mainStatus(root, now, head);
     // MAIN-ASKS-FOR-A-GATE: no result for so long, whatever became of the checks. Told again at the pace of the check itself.
     const without = Number.isFinite(age) ? age : (+now - from) / 60_000;   // never a result: counted from the start of this service
@@ -115,16 +125,18 @@ export function serveMainStatus(root: string, verifier: MainVerifier) {
       } catch (error) { console.error('Main gate request will retry', error); }
     }
     // The web screen: broken for as long is said the same way, once (12-23 23:54: 45 minutes, 42 records, nobody knew).
-    const web = readJson<WebBuildRow>(webBuildPath(root));
-    const since = web?.since ?? (web?.ok === false ? web.at : undefined);   // a row of an older version has no start
-    if (web && since && +now - Date.parse(since) > opsNumber('main-red.yaml#result_overdue_min', root) * 60_000) {
-      const { openMsgStore } = await import('../../msg/msg-store.js'), { appendOnce } = await import('../../msg/append-once.js');
-      mkdirSync(join(root, 'msg'), { recursive: true });
-      const mail = openMsgStore(join(root, 'msg', 'messages.db'));
-      try {
-        appendOnce(mail, `main-web-broken:${since}`, () => ({ from: 'TRAIN-MANAGER', to: 'TC', intent: 'request', needsAck: true, refs: ['main-web-build'],
-          body: `Main cannot build the web screen since ${since}. Last tried commit ${web.commit}. The failure inbox has the build output (ref main-web-build).` }));
-      } catch (error) { console.error('Web build notice will retry', error); } finally { mail.close(); }
+    for (const [what, screen] of [['web', 'web screen'], ['desktop', 'desktop program']] as [MainBuild, string][]) {
+      const web = readJson<WebBuildRow>(webBuildPath(root, what));
+      const since = web?.since ?? (web?.ok === false ? web.at : undefined);   // a row of an older version has no start
+      if (web && since && +now - Date.parse(since) > opsNumber('main-red.yaml#result_overdue_min', root) * 60_000) {
+        const { openMsgStore } = await import('../../msg/msg-store.js'), { appendOnce } = await import('../../msg/append-once.js');
+        mkdirSync(join(root, 'msg'), { recursive: true });
+        const mail = openMsgStore(join(root, 'msg', 'messages.db'));
+        try {
+          appendOnce(mail, `main-${what}-broken:${since}`, () => ({ from: 'TRAIN-MANAGER', to: 'TC', intent: 'request', needsAck: true, refs: [`main-${what}-build`],
+            body: `Main cannot build the ${screen} since ${since}. Last tried commit ${web.commit}. The failure inbox has the build output (ref main-${what}-build).` }));
+        } catch (error) { console.error('Web build notice will retry', error); } finally { mail.close(); }
+      }
     }
     const samples = (readJson<{ samples: (number | null)[] }>(file)?.samples ?? []).slice(1 - Math.ceil(3_600_000 / interval));
     samples.push(Number.isFinite(age) && age >= 0 ? age : null);

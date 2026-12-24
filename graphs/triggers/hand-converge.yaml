@@ -18,7 +18,7 @@ loop:
     {stateRoot}/loop-agents/guardian/hand-converge.json for guardian KPI hands_gap.
   owner: OP
   trigger:
-    cron: '*/10 * * * *'
+    cron: '4-59/10 * * * *'
   goal:
     kind: file-mtime
     path: '{stateRoot}/loop-agents/guardian/hand-converge.json'

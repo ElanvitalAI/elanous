@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-FU-49169-PROOF": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-487106",
+      "reason": "The registered hand proof exercises lease-derived review independence."
+    }
+  }
+}

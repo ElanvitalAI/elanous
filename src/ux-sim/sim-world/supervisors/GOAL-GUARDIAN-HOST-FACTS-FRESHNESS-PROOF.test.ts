@@ -41,7 +41,7 @@ function world(root: string) {
     const ssh = ((_cmd: string, args: string[], opts: { timeout: number }) => {
       probes.push(args[4]!);
       timeouts.push(opts.timeout);
-      return { status: 0, stdout: Buffer.from('8\n1.2\n8388608\n41943040\n') };
+      return { status: 0, stdout: Buffer.from('8\n1.2\n8388608\n104857600\n') };
     }) as unknown as typeof spawnSync;
     runHostAvailabilityPulse(regular ? [{ host: hosts[0]!.host, reachable: true, load1: 1, ncpu: 8 }] : [], at, root, {
       hosts, probeDeps: { ssh, tailnetPresence: () => 'online' }, checkHq: () => hold, poolSize: () => hosts.length,

@@ -1,9 +1,9 @@
 import { strict as assert } from 'node:assert';
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitAt } from '../../../git-fs/smart-run.js';
-import { liveDoors, liveFindingProof, type FindingProofRequest } from '../../../kit/requirement-judge/finding-proof-live.js';
-import { checkUndo } from '../../../kit/requirement-judge/finding-proof.js';
+import { liveDoors, liveFindingProof, savedReviews, type FindingProofRequest } from '../../../kit/requirement-judge/finding-proof-live.js';
+import { checkUndo, readFindingProofs } from '../../../kit/requirement-judge/finding-proof.js';
 import { contractReviewAtLanded } from '../../../kit/requirement-judge/contract-review.js';
 import { liveWriteRows } from '../../../kit/host-readiness/live.js';
 import { resetResourceFactsCache } from '../../../kit/resource-facts/facts.js';
@@ -29,11 +29,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'A fixed core finding with an unregistered scene name is proven by a cell scene that turns red when only its fix is undone',
   async run(ctx) {
     const root = join(ctx.universeRoot, 'finding-proof'), repo = join(root, 'repo'), state = join(root, 'state'), pr = 9_000_001;
-    const env: Record<string, string> = { RESOURCE_FACTS_LEDGER: resourceLedgerPath(ctx.universeRoot), ELANOUS_STATE_DIR: ctx.universeRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_PHASE_OFF: '1' };
+    // Isolate the synthetic fleet from the runner's nested capsule state and temporary directory.
+    const fleetRoot = mkdtempSync('/tmp/judge-proof-fleet-');
+    const env: Record<string, string> = { RESOURCE_FACTS_LEDGER: resourceLedgerPath(fleetRoot), ELANOUS_STATE_DIR: fleetRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_PHASE_OFF: '1' };
     const before = Object.keys(env).map((k) => [k, process.env[k]] as const);
     Object.assign(process.env, env);
     try {
-      hostLedger(ctx.universeRoot);
+      hostLedger(fleetRoot);
       const git = gitAt(repo);
       const sh = (...args: string[]): string => { const r = git(args); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
       const tree = (names: readonly string[], test = ''): string => {
@@ -75,7 +77,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const asked: string[] = [];
       // The test host checks out the commit it is given: the cell scene fails only on a tree that lost the line it watches.
       const prove = (change: Partial<FindingProofRequest>, watch = refuse[1]!, broken = FAILED, hosts = () => ({ local: 'sim-hq', test: ['sim-busy', 'sim-test'] as readonly string[] })) => liveFindingProof(state, { version: '0.9.1', cell: 'SIM-CELL', pr, landed, finding: 1, scene: 'supervisors/names',
-        undo: undo(...file(tell)), ...change }, { repo, scenesOf: () => ['supervisors/names'], hosts, reviewer: async () => ({ refused: 'not asked here' }),
+        undo: undo(...file(tell)), ...change }, { repo, scenesOf: () => ['supervisors/names'], restricted: () => false, hosts, reviewer: async () => ({ refused: 'not asked here' }),
         dispatch: (request) => {
           asked.push(request.host);
           if (request.host === 'sim-busy') return { kind: 'unreachable', reason: 'busy' };
@@ -89,6 +91,83 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.match('refused' in result ? result.refused : 'accepted', why);
         assert.equal(runs - before, ran, `${why} test runs`);
       };
+
+      // Each sealed part is evaluated even when another one fails. These are the real live proof and review doors;
+      // only the remote test host is replaced, as in the original cases below.
+      const proofPath = join(state, 'finding-proofs', `pr-${pr}-${head}.jsonl`);
+      const resetProofs = () => rmSync(proofPath, { force: true });
+      const allProven = async (atLanded = false) => {
+        const target = atLanded ? landed : head;
+        const path = join(state, 'finding-proofs', `pr-${pr}-${target}.jsonl`);
+        const landedReview = join(state, 'review-results', `pr-${pr}-${landed.slice(0, 12)}.json`);
+        const reset = () => rmSync(path, { force: true });
+        const readClear = () => contractReviewAtLanded(state, pr, target, { repo, sceneRegistered: () => false }).reviewCoreClear;
+        if (atLanded) review(landed, 3000, { verdict: 'WARN', findings: [{ text: `앞 지적(직전 head must #1): ${EMPTY} — 근거: src/names.ts`, class: 'core', fixed: true, scene: 'empty-name-refused' }, { text: LONG, class: 'core', fixed: true, scene: 'long-name-told' }] });
+        try {
+          reset();
+          const findings = savedReviews(state, pr, repo).find(r => r.head === target)?.findings.filter(f => f.class === 'core' && f.fixed === true) ?? [];
+          const runFinding = (i: number) => prove({ finding: i + 1, undo: i === 0 ? undo(...file(tell)) : undo(...file(refuse)) }, i === 0 ? refuse[1]! : tell[1]!);
+          // Omit each member in turn, but record every other member through the product door.
+          const missing: number[] = [];
+          for (let omitted = 0; omitted < findings.length; omitted++) {
+            reset();
+            for (let i = 0; i < findings.length; i++) if (i !== omitted) await runFinding(i);
+            missing.push(readFindingProofs(state, pr, target).length, Number(readClear()));
+          }
+          reset();
+          const results = [], before = readClear();
+          for (let i = 0; i < findings.length; i++) {
+            const result = await runFinding(i);
+            const rows = readFindingProofs(state, pr, target);
+            results.push({ accepted: 'row' in result, ownProofs: rows.filter(r => r.text === findings[i]!.text).length, clear: readClear() });
+          }
+          return [findings.length, ...missing, Number(before), ...results.flatMap(r => [Number(r.accepted), r.ownProofs, Number(r.clear)]), Number(readClear())].join('/');
+        } finally { reset(); if (atLanded) rmSync(landedReview, { force: true }); }
+      };
+      const wholeChange = async () => {
+        const otherState = join(root, 'whole-change-state');
+        mkdirSync(join(otherState, 'review-results'), { recursive: true });
+        const prior = commit(tree(file(), 'test'), 'whole change base');
+        const fixedTree = tree(file(refuse, tell), 'test');
+        const reviewed = commit(fixedTree, 'reviewed', prior);
+        const merged = commit(fixedTree, `whole change (#${pr})`, prior);
+        const saveReview = (at: string, minute: number, row: object) => {
+          const path = join(otherState, 'review-results', `pr-${pr}-${at.slice(0, 12)}.json`);
+          writeFileSync(path, JSON.stringify({ reviewed: true, headCommit: at, mustFix: [], securityFindings: [], ...row }));
+          utimesSync(path, minute, minute);
+        };
+        saveReview(prior, 1000, { verdict: 'FAIL', mustFix: [EMPTY] });
+        saveReview(reviewed, 2000, { verdict: 'WARN', findings: [{ text: EMPTY, class: 'core', fixed: true }] });
+        const patch = `${sh('diff', '--no-color', merged, prior)}\n`;
+        sh('update-ref', 'refs/remotes/origin/main', merged);
+        try {
+          const result = await liveFindingProof(otherState, { version: '0.9.1', cell: 'SIM-CELL', pr, landed: merged, finding: 1, scene: 'supervisors/names', undo: patch },
+            { repo, scenesOf: () => ['supervisors/names'], restricted: () => false, hosts: () => ({ local: 'sim-hq', test: ['sim-test'] }), reviewer: async () => ({ refused: 'not asked' }),
+              dispatch: (request) => { const good = sh('show', `${request.commit}:src/names.ts`).includes(refuse[1]!); return { kind: 'ran', rc: good ? 0 : 1, receipt: null, outputTail: good ? 'GREEN names' : FAILED }; } });
+          return 'refused' in result;
+        } finally { sh('update-ref', 'refs/remotes/origin/main', landed); }
+      };
+      // Vector: fixed count / (remaining proof count, clear) for each omission / initial clear /
+      // (accepted, own proof count, clear) per finding / final clear.
+      const expectedReview = '2/1/0/1/0/0/1/1/0/1/1/1/1';
+      const cases: { part: string; event: () => Promise<unknown>; expect: unknown }[] = [
+        { part: 'C1.1', event: allProven, expect: expectedReview },
+        { part: 'E1.1', event: wholeChange, expect: true },
+        { part: 'E1.2', event: async () => { const r = await prove({ undo: undo(...old, save[0]!, "  throw new Error('broken');", ...tell, save[1]!, save[2]!) }); return 'refused' in r; }, expect: true },
+        { part: 'E1.3', event: async () => { raised(['A token is written to the log.']); try { const r = await prove({}); return 'refused' in r; } finally { raised(); } }, expect: true },
+        { part: 'E1.4', event: async () => { const r = await prove({}, refuse[1]!, 'FAIL names seed 1 legacy=infra-error graph=infra-error 3ms'); return 'refused' in r; }, expect: true },
+        { part: 'E1.5', event: async () => { resetProofs(); const r = await prove({}); return 'row' in r; }, expect: true },
+        { part: 'U1.1', event: () => allProven(true), expect: expectedReview },
+      ];
+      const failures: string[] = [];
+      for (const row of cases) {
+        try {
+          const observed = await row.event();
+          if (JSON.stringify(observed) !== JSON.stringify(row.expect)) failures.push(`${row.part} outcome is wrong: expected ${JSON.stringify(row.expect)}, observed ${JSON.stringify(observed)}`);
+        } catch (e) { failures.push(`${row.part} event failed: expected ${JSON.stringify(row.expect)}, observed ${String(e)}`); }
+      }
+      resetProofs();
+      if (failures.length) return { ok: false, diff: failures.join('\u2028') };
 
       assert.equal(clear(), false, 'the reviewer scene is registered nowhere');
       await refused(/whole review round/, 0, { undo: undo(...file()) });
@@ -134,6 +213,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     } finally {
       for (const [k, v] of before) if (v === undefined) delete process.env[k]; else process.env[k] = v;
       resetResourceFactsCache();
+      rmSync(fleetRoot, { recursive: true, force: true });
     }
   },
 }];

@@ -1,0 +1,21 @@
+// Host context, never a tool argument. The same ACP permission door owns browser waits.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { AcpTurnContext } from '../acp/server.js';
+
+export interface BrowserChatApproval {
+  session?: string;
+  interactive?: boolean;
+  request: AcpTurnContext['requestApproval'];
+  signal: AbortSignal;
+  stopped(): boolean;
+}
+export const browserChatApproval = new AsyncLocalStorage<BrowserChatApproval>();
+
+// Routing only, set by the loopback transport; never an approval or a tool argument.
+export const browserChatRoute = new AsyncLocalStorage<boolean>();
+
+// The call comes from a scheduled turn. No conversation at all (a terminal, MCP) is neither this nor a chat route.
+export const browserScheduledRoute = new AsyncLocalStorage<boolean>();
+
+// Separate authenticated bridge flag: an ordinary approval route may also serve a scheduled turn.
+export const browserFormPreviewRoute = new AsyncLocalStorage<boolean>();

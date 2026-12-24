@@ -9,7 +9,8 @@
 //    this file only registers its handlers. With --pr every scene run is named the way the judge binds it and published.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import { isInsideOpsRoot } from '../../instance/test-write-guard.js';
 import { join, resolve } from 'node:path';
 import type { InProcessHandler } from '../../graph-runner/in-process-registry.js';
 import { runGraph } from '../../graph-runner/runner.js';
@@ -95,6 +96,11 @@ function sandboxProblem(root: string): string | null {
 
 const stamp = (): string => new Date().toISOString().replace(/[-:.TZ]/gu, '').slice(0, 14);
 
+/** Do not put sim universes under the protected operational instance, even when TMPDIR points there. */
+export function simKitDefaultParent(temporaryRoot: string, stateDir: string): string {
+  return join(isInsideOpsRoot(temporaryRoot) ? join(homedir(), '.cache') : temporaryRoot, stateDir);
+}
+
 async function pool<T>(items: readonly T[], width: number, work: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
   await Promise.all(Array.from({ length: Math.max(1, Math.min(width, items.length)) }, async () => {
@@ -110,7 +116,9 @@ export async function runSimKit(options: SimKitRunOptions): Promise<SimKitRunRes
   const seeds = options.seeds ?? Array.from({ length: policy.run.defaultSeeds }, (_, i) => i + 1);
   const sourceHead = options.sourceHead === undefined ? gitHead(REPO_ROOT) : options.sourceHead;
   if (options.pr !== undefined && !sourceHead) throw new Error('simkit: --pr needs a git HEAD to bind the receipt to');
-  const parent = options.parent ?? join(tmpdir(), policy.isolation.stateDir);
+  // TMPDIR can point into the operational instance (for example a mission body). A sim universe there is
+  // refused by ledger write guards. Keep default runs outside that tree rather than weakening the guard.
+  const parent = options.parent ?? simKitDefaultParent(tmpdir(), policy.isolation.stateDir);
   // A re-run of the same PR head gets «-r<n>»: the name still binds the head ({pr}-{head12}-…) and never collides.
   const baseTag = options.pr !== undefined ? `${options.pr}-${sourceHead!.slice(0, 12)}` : `simkit-${stamp()}-${process.pid}`;
   let runTag = baseTag;

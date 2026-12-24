@@ -16,6 +16,12 @@ describe('chat screen gate · command parsing', () => {
     expect(parseScreenCommand(':screen Finder: Delete the old files, delete the rest')?.irreversible).toEqual(['delete']);
   });
 
+  test('Korean irreversible steps are detected for confirmation', () => {
+    expect(parseScreenCommand(':screen Finder: 파일을 삭제하고 메시지를 보내줘')?.irreversible).toEqual(['삭제', '보내']);
+    expect(parseScreenCommand(':screen Shop: 결제하고 주문을 제출해 줘')?.irreversible).toEqual(['결제', '제출']);
+    expect(parseScreenCommand(':screen Notes: 메모를 읽어줘')?.irreversible).toEqual([]);
+  });
+
   test('ordinary chat and a bare «App: task» line typed by hand are not screen tasks', () => {
     expect(parseScreenCommand('what is the weather')).toBeNull();
     expect(parseScreenCommand('Notes: new note')).toBeNull();

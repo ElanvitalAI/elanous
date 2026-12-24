@@ -162,3 +162,20 @@ describe('checklistTrails — evidence writes ⊕ the seats that held the cell, 
     expect(t.has('NO-SUCH-CELL')).toBe(false);
   });
 });
+
+test('BOARD-READ-ONCE: one list of cells answers many PRs the same as a list of their own, also after a cell joined the board', () => {
+  const cells = [
+    { id: 'BOARD-ONE', owner: 'OP', evidence: '#40345\n#403451 other' }, { id: 'BOARD-TWO', owner: 'OP', evidence: 'pull/40345x · see 140345' },
+    { id: 'BOARD-SWEPT', source: 'PR #40345' }, { id: 'BOARD-ONE-MORE' },
+  ];
+  const trails: Record<string, CellTrail> = { 'BOARD-ONE': trail([['OP', '#40345'], ['OP', '#403451 other']]), 'BOARD-TWO': trail([['OP', 'pull/40345x · see 140345']]) };
+  const ctx = (own = cells): BindingContext => ({ cells: own, trail: id => trails[id] });
+  const metas = [{ title: '', body: null }, { title: 'x (BOARD-TWO)', body: '칸: BOARD-ONE', headRef: 'OP/board-one-more' }];
+  const shared = ctx();
+  for (const pr of [40345, 403451, 140345, 1]) for (const meta of metas) expect(bindingOf(pr, meta, shared)).toEqual(bindingOf(pr, meta, ctx([...cells])));
+  const first = bindingOf(40345, metas[0], shared)!;
+  expect([first.evidence, first.pipeline]).toEqual([['BOARD-ONE'], ['BOARD-SWEPT']]);
+  expect(bindingOf(1, metas[1], shared)!.branch).toEqual(['BOARD-ONE', 'BOARD-ONE-MORE']);
+  cells.push({ id: 'BOARD-LATE' });
+  expect(bindingOf(1, { title: 'late (BOARD-LATE)', body: null }, shared)!.title).toEqual(['BOARD-LATE']);
+});

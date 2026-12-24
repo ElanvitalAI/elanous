@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-57B3AC98DC00-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-57B3AC98DC00",
+      "reason": "The real link ratchet passes and rejects removal of the candidate link in an isolated checkout."
+    }
+  }
+}

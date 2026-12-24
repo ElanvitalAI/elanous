@@ -1,5 +1,6 @@
 schema: 1
 world: guardian
 scenarios:
+  # The scene runs each sealed policy, rebalance and edge part independently.
   - id: HOST-POOL-SEPARATION-LEDGER
     module: src/ux-sim/sim-world/guardian/host-pool-separation-ledger.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DONE-CELL-ANSWERS-FOR-ITS-RECEIPT
+    module: src/ux-sim/sim-world/supervisors/DONE-CELL-ANSWERS-FOR-ITS-RECEIPT.ts

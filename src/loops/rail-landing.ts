@@ -1,15 +1,52 @@
 import { appendJsonl, readJson } from '../kit/homeostasis/ledger.js';
 import { mainRedStatePath } from '../kit/silence-sources/index.js';
 import { existsSync, readFileSync } from 'node:fs';
+import { loadavg } from 'node:os';
+import { Database } from 'bun:sqlite';
+import { opsNumber } from '../kit/ops-values/reader.js';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { readJsonlTail } from '../kit/qa-ledger/ledger-live.js';
 import { runGitCommand } from '../git-fs/runner.js';
 import { landingPolicy, policies } from './rail-landing-policy.js';
 import { fastAncestors } from '../land-graph/train/main-status.js';
-import { webScreenBroken } from '../land-graph/train/main-web-build.js';
+import { desktopBuilt, webScreenBroken } from '../land-graph/train/main-web-build.js';
 import { railHeld, type Held } from './rail-held.js';
+import { lastRailEnd } from '../kit/stage-ledger/rail-last-end.js';
 import type { Facts } from './trigger-facts.js';
+
+/** Why this request starts whatever the load is: an urgent commit, or a seat of `ask_now` asked for an install by hand. The run of such an ask can
+ *  end without an install, and the decision then sends a request of its own; that one does not wait either. */
+export function noLoadWait(root: string, fields: Record<string, unknown> | undefined, now: number): string | undefined {
+  if (fields?.urgent_sha) return 'urgent';
+  if (landingPolicy(root).ask_now.actors.includes(String(fields?.actor))) return `asked by ${String(fields?.actor)}`;
+  const asked = askedNow(root, '', now);
+  return asked ? `asked by ${asked.actor}` : undefined;
+}
+
+export function railLoadWait(db: Database, root: string, key: string, now: Date, urgent: string | undefined, readLoad: () => number = () => loadavg()[1]!): boolean {
+  const line = opsNumber('rail-on-landing.yaml#load5_max', root);
+  const limit = opsNumber('rail-on-landing.yaml#load_wait_max_min', root);
+  let load: number | null = null;
+  try { const n = readLoad(); if (Number.isFinite(n) && n >= 0) load = n; } catch { /* unreadable load never holds */ }
+  db.run('CREATE TABLE IF NOT EXISTS rail_load_wait (request TEXT PRIMARY KEY, first_at INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0)');
+  db.run('CREATE TABLE IF NOT EXISTS rail_load_wait_ledger (request TEXT NOT NULL, at TEXT NOT NULL, reason TEXT NOT NULL, load5 REAL, load5_max REAL NOT NULL, waited_min REAL NOT NULL)');
+  return db.transaction(() => {
+    const existing = db.query('SELECT first_at, ended FROM rail_load_wait WHERE request = ?').get(key) as { first_at: number; ended: number } | null;
+    if (existing?.ended) return false;
+    const waited = existing ? Math.max(0, (+now - existing.first_at) / minute) : 0;
+    const hold = !urgent && load !== null && load > line && waited < limit;
+    const record = (reason: string) => db.query('INSERT INTO rail_load_wait_ledger VALUES (?, ?, ?, ?, ?, ?)').run(key, now.toISOString(), reason, load, line, waited);
+    if (hold && !existing) {
+      db.query('INSERT INTO rail_load_wait(request, first_at) VALUES (?, ?)').run(key, +now);
+      record('load above maximum');
+    } else if (!hold && existing) {
+      db.query('UPDATE rail_load_wait SET ended = 1 WHERE request = ?').run(key);
+      record(urgent ? urgent : load === null ? 'load not read' : waited >= limit ? 'waited maximum' : 'load below maximum');
+    } else if (urgent || load === null) record(urgent ?? 'load not read');
+    return hold;
+  }).immediate();
+}
 
 export const actor = 'graph:rail-on-landing/GUARDIAN';
 const minute = 60_000;
@@ -213,14 +250,28 @@ function leverage(root: string, l: Landing, history: Receipt[], p: ReturnType<ty
 }
 
 /** INSTALL-ANY-TIME: the newest `rail.now` with which a seat of `ask_now.actors` asked for an install of everything since the installed build
- *  was started. An ask that the installed build already answered, one that names hosts, and an old one do not count. `sha` = it names one commit. */
-export function askedNow(root: string, base: string, now = Date.now(), lastAt?: string | null): { at: number; actor: string; id: string; sha?: string } | null {
+ *  was started. An ask that the installed build already answered, one that names hosts, and an old one do not count. The tab update after an install (`update-all`)
+ *  names the installed build too and answers nothing: on 12-24 an approved ask was lost to it. `sha` = it names one commit. */
+export function askedNow(root: string, base: string, now = Date.now(), lastAt?: string | null, replaced?: { id: string; sha: string; by: string }[]): { at: number; actor: string; id: string; sha?: string } | null {
   const p = landingPolicy(root).ask_now;
   const { projectRail, readRailRows } = require('../kit/stage-ledger/rail.js') as typeof import('../kit/stage-ledger/rail.js');
-  const install = projectRail(readRailRows(root)).entries.filter(e => !!e.target?.startsWith(base) && !['refused', 'up-to-date'].includes(e.outcome ?? '')).at(-1);
+  const install = projectRail(readRailRows(root)).entries.filter(e => e.kind !== 'update-all' && !!e.target?.startsWith(base) && !['refused', 'up-to-date'].includes(e.outcome ?? '')).at(-1);
   const since = Date.parse(install?.requestedAt ?? lastAt ?? '');
-  const row = readJsonlTail<Record<string, unknown>>(join(root, 'loops/trigger-events.jsonl'), 2000).filter(e => e.topic === 'rail.now'
-    && p.actors.includes(String(e.actor)) && !e.hosts && !e.urgent_sha).at(-1);
+  const asks = readJsonlTail<Record<string, unknown>>(join(root, 'loops/trigger-events.jsonl'), 2000).filter(e => e.topic === 'rail.now'
+    && p.actors.includes(String(e.actor)) && !e.hosts && !e.urgent_sha);
+  let row = asks.at(-1);
+  if (row?.expected_sha && !row.replace) {
+    // OLDER-ASK-DOES-NOT-REPLACE (12-24 12:02): eleven seconds after an ask with an open card, another hand asked for a commit that the first one
+    // contains, and nobody answered the first any more. Among open asks the newest named commit wins; `replace` asks for the older one on purpose.
+    const passed = readJson<{ passed?: string[] }>(join(root, 'land-rail/installable-main.json'))?.passed ?? [];
+    const since0 = asks.map(e => !!e.replace).lastIndexOf(true); // what was asked before a replacement on purpose is over
+    const open = asks.slice(Math.max(0, since0)).filter(e => { const t = Date.parse(String(e.at)); return t <= now && now - t < p.valid_min * minute && !(t <= since); });
+    const place = (e: Record<string, unknown>) => passed.indexOf(String(e.expected_sha));
+    const newest = place(row) < 0 ? row : open.reduce((best, e) => place(e) > place(best) ? e : best, row);
+    if (newest !== row) for (const e of open.slice(open.indexOf(newest) + 1)) if (place(e) >= 0 && place(e) < place(newest))
+      replaced?.push({ id: String(e.id), sha: String(e.expected_sha), by: String(newest.expected_sha) });
+    row = newest;
+  }
   const at = Date.parse(String(row?.at ?? ''));
   return row && at <= now && now - at < p.valid_min * minute && !(at <= since) ? { at, actor: String(row.actor), id: String(row.id), ...(row.expected_sha ? { sha: String(row.expected_sha) } : {}) } : null;
 }
@@ -231,8 +282,13 @@ function nextDue(root: string, l: Landing, now: number, history: Receipt[], p: R
   const after = (min: number) => { const interval = min * minute; return last + interval >= l.oldest ? last + interval : l.oldest + interval; };
   const asked = askedNow(root, l.pair.split('..')[0]!, now, lastAt), high = leverage(root, l, history, p);
   const usual = Math.min(after(p.spacing_min), high ? Math.max(high.at, (last || 0) + p.leverage_spacing_min * minute) : Infinity);
-  return { asked, high, due: asked ? Math.min(asked.at, usual) : usual,
-    why: asked ? `asked by ${asked.actor} (${asked.id})` : high ? `high leverage ${high.sha.slice(0, 12)}, ${high.why}` : `hourly` };
+  const ended = asked && !asked.sha ? lastRailEnd(root) : null;
+  const askDue = asked && ended !== null && ended <= now ? Math.max(asked.at, ended + p.spacing_min * minute) : asked?.at;
+  const due = askDue === undefined ? usual : Math.min(askDue, usual);
+  const waiting = asked && !asked.sha && askDue !== undefined && due > now;
+  return { asked, high, due,
+    why: waiting ? `asked by ${asked.actor} (${asked.id}) waits for spacing until ${new Date(due).toISOString()}; an ask with expected_sha goes at once`
+      : asked ? `asked by ${asked.actor} (${asked.id})` : high ? `high leverage ${high.sha.slice(0, 12)}, ${high.why}` : `hourly` };
 }
 
 export const railWhy = (sha: string, retry: boolean) => 'leverage ' + (retry ? 'retry ' : '') + sha;
@@ -255,7 +311,10 @@ function recoveryFacts(root: string, urgent: { sha: string; at: number }, histor
 export function newHeld(root: string, l: Landing, now: number, history = rows(receipts(root)), lastAt?: string | null): Held | null {
   const base = l.pair.split('..')[0]!, green = verifiedGreenMain(root), p = landingPolicy(root);
   if (l.docs || !green || green === base || rolledBack(root, green)) return null;
-  const held = railHeld(root, base, now, { due: nextDue(root, l, now, history, p, lastAt).due, spacingMin: p.spacing_min, sayMin: p.held_say_min });
+  const next = nextDue(root, l, now, history, p, lastAt);
+  const waiting = next.asked && !next.asked.sha && next.due > now;
+  const held = railHeld(root, base, now, { due: next.due, spacingMin: p.spacing_min, sayMin: p.held_say_min,
+    ...(waiting ? { ask: { id: next.asked!.id, actor: next.asked!.actor, why: next.why } } : {}) });
   return held && !history.some(r => r.held === held.key) ? held : null;
 }
 
@@ -300,6 +359,7 @@ export function landingFacts(l: Landing, now: Date, root?: string, lastAt?: stri
   const edge = l.pair + '/' + (card ?? 'initial') + (undelivered ? '/deliver' : pending && late ? '/answered' : waiting ? '/canary' : '') + deadlineEdge + (held ? '/held' + held.key.slice(held.key.indexOf('/')) : '');
   const reported = history.some(r => (r.batch === l.batch && r.urgent) || (r.pair === q.pair && r.lag));
   return { ...facts, ...recovery, 'rail.dueWhy': why, 'rail.urgent': urgent?.sha, 'rail.edge': edge + (recovery['rail.recovery'] ?? ''),
+    'rail.askSpacing': !!asked && !asked.sha && due > +now,
     'rail.installPending': (pending || !!undelivered) && ahead && !waiting, 'rail.docsOnly': pending && l.docs, 'rail.heldDue': !!held,
     'rail.lagDue': ahead && !reported && lag >= p.lag_card_min && (+now > due || p.lag_card_min < p.spacing_min) };
 }
@@ -332,9 +392,17 @@ export function verifiedGreenMain(root: string, repo?: string): string | null {
   const passed = readJson<{ passed?: string[] }>(join(root, 'land-rail/installable-main.json'))?.passed ?? [];
   return passed.filter(sha => /^[a-f0-9]{40}$/.test(sha) && !screenBroken(root, repo, sha)).at(-1) ?? null;
 }
-const screenBroken = (root: string, repo: string, sha: string) => webScreenBroken(root, sha, (older, newer) => {
+const olderIn = (repo: string) => (older: string, newer: string) => {
   try { git(repo, 'merge-base', '--is-ancestor', older, newer); return true; } catch { return false; }
-});
+};
+const screenBroken = (root: string, repo: string, sha: string) => webScreenBroken(root, sha, olderIn(repo));
+/** CUT-TAKES-THE-MEASURED-COMMIT: the newest commit an install may use, whose desktop program was also built: a release ships both. */
+export function cuttableMain(root: string, repo: string): string | null {
+  const passed = readJson<{ passed?: string[] }>(join(root, 'land-rail/installable-main.json'))?.passed ?? [];
+  for (const sha of [newestGreenMain(root), ...passed.reverse()])
+    if (sha && /^[a-f0-9]{40}$/.test(sha) && !screenBroken(root, repo, sha) && desktopBuilt(root, sha, olderIn(repo))) return sha;
+  return null;
+}
 function newestGreenMain(root: string): string | null {
   // A merged repair writes green without a measurement and leaves checkedAt absent (closeRatchetIncident).
   const row = readJson<{ status?: string; head?: string; checkedAt?: string; failingChecks?: unknown[] }>(mainRedStatePath(root));

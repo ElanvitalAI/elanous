@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: UNDO-RECORDS-IN-THE-BACKUP, module: src/ux-sim/sim-world/supervisors/UNDO-RECORDS-IN-THE-BACKUP.ts }

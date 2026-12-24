@@ -5,6 +5,9 @@
 #                                    missing or weak, and never stops a goal
 #   work → check                     the body, then each condition line by line, then its scene: red without each line it names (self-check.ts);
 #                                    a condition that is itself wrong goes back to author, once
+#   rejudge  the lines one by one: what shows each, met or not, and whether the proof shows less than its line (another company's brain, twice at most)
+#   triage   not every line is met: one of six ways, by rule (src/worker/triage.ts) — again and criteria go to decide, partial goes back
+#            through the check with the lines that are proven, and prerequisite, split and done end in `aside`, where HQ goes on
 #   commit → push → pr               its delivery (checks, review and landing = goal-to-main.yaml)
 #   decide   reads why a step refused (graphs/policies/body-wrap.yaml reasons) and what was tried · repair = ARG appends one node
 #   again    back to the step that refused; a repair after the push goes through the push again
@@ -13,10 +16,10 @@
 graph_id: body-wrap
 version: 1
 entry_node: pick
-terminal_nodes: [done, up, failed]
-terminal_status: { done: done, up: failed, failed: failed }
+terminal_nodes: [done, aside, up, failed]
+terminal_status: { done: done, aside: done, up: failed, failed: failed }
 gates:
-  - { before: commit, must_pass: [check] }
+  - { before: commit, must_pass: [check, rejudge] }
   - { before: pr, must_pass: [push] }
 supervisors:
   - { ref: 'loop:subagent-capsule@1', role: primary, scope: run, authority: [repair, add-node, hitl], requires: [elanous.dev/arg] }
@@ -28,6 +31,8 @@ nodes:
   - { node_id: start, kind: gate, recipe: 'handler:wrap-start', max_visits: 12 }
   - { node_id: work, kind: agent, recipe: 'handler:wrap-work', max_visits: 12 }
   - { node_id: check, kind: gate, recipe: 'handler:wrap-check', max_visits: 12 }
+  - { node_id: rejudge, kind: gate, recipe: 'handler:wrap-rejudge', max_visits: 12 }
+  - { node_id: triage, kind: gate, recipe: 'handler:wrap-triage', max_visits: 12 }
   - { node_id: commit, kind: git, recipe: 'handler:wrap-commit', max_visits: 12 }
   - { node_id: push, kind: gate, recipe: 'handler:wrap-push', max_visits: 12 }
   - { node_id: pr, kind: git, recipe: 'handler:wrap-pr', max_visits: 12 }
@@ -35,6 +40,7 @@ nodes:
   - { node_id: resume, kind: gate, recipe: none, max_visits: 12, subscribes: [{ event: body.refused, action: wake }] }
   - { node_id: again, kind: gate, recipe: 'handler:wrap-again', max_visits: 24 }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: aside, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: up, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:
@@ -43,8 +49,10 @@ edges:
   - { from: prepare, on: outcome, map: { ok: author, refused: decide, fail: failed } }
   - { from: author, on: outcome, map: { ok: start, refused: decide, fail: failed } }
   - { from: start, on: outcome, map: { ok: work, refused: decide, fail: failed } }
-  - { from: work, on: outcome, map: { ok: check, refused: decide, fail: failed } }
-  - { from: check, on: outcome, map: { ok: commit, refused: decide, fail: failed } }
+  - { from: work, on: outcome, map: { ok: check, refused: triage, fail: failed } }
+  - { from: check, on: outcome, map: { ok: rejudge, refused: rejudge, fail: failed } }
+  - { from: rejudge, on: outcome, map: { ok: commit, open: triage, fail: failed } }
+  - { from: triage, on: outcome, map: { decide: decide, partial: check, aside: aside, fail: failed } }
   - { from: commit, on: outcome, map: { ok: push, refused: decide, fail: failed } }
   - { from: push, on: outcome, map: { ok: pr, refused: decide, fail: failed } }
   - { from: pr, on: outcome, map: { ok: done, refused: decide, fail: failed } }

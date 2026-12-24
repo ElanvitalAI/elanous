@@ -1,7 +1,7 @@
 // kit/stage-ledger/rail live ports — rail.yaml ⊕ the instance state root ⊕ this machine's host key (host registry alias → key) ⊕
 // the incident port (kit/incident · ladder starts at the rail owner). A rail.yaml that does not parse refuses the door
 // (fail-closed: an install with no ledger shape is the bug this stage removes).
-import { defaultHost, loadRailPolicy, projectRail, readRailRows, resolveActor, terminalOf, throughDoor,
+import { defaultHost, loadRailPolicy, projectRail, readRailRows, reconcileDeadRailRequests, resolveActor, terminalOf, throughDoor,
   type RailIo, type RailOutcome, type RailPolicy, type RailProjection, type RailRequestInput } from './rail.js';
 
 /** An env map (process.env or a literal one in sims). */
@@ -53,6 +53,7 @@ export async function liveRailDoor<T>(input: Omit<RailRequestInput, 'actor' | 'w
     why: input.why ?? env.ELANOUS_WHY ?? null, approval: env.ELANOUS_APPROVAL ?? null }, work);
 }
 
-export function liveRailProjection(filter: { host?: string | null } = {}, stateRoot: string = liveStateRoot()): RailProjection {
+export function liveRailProjection(filter: { host?: string | null; localHost?: string } = {}, stateRoot: string = liveStateRoot()): RailProjection {
+  reconcileDeadRailRequests(stateRoot, { localHost: filter.localHost ?? liveHost() });
   return projectRail(readRailRows(stateRoot), filter);
 }

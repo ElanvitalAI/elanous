@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PR-BIRTH-PREGATE-REST-FINISHER-DESK": {
+      "expect": "green",
+      "reason": "Live finisher decisions supply ten current-head pregates in one tick.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

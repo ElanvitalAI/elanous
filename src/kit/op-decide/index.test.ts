@@ -85,7 +85,7 @@ test('real CEO overload tick uses ledger deadline and preserves capped decisions
       hqCauses: () => [{ cause: 'worktrees', subject: 'OP', value: 164, costPerRun: 4.1, runsPerHour: 40 }, { cause: 'worktrees', subject: 'TC', value: 140, costPerRun: 3.5, runsPerHour: 40 }, { cause: 'tests-gates', value: 3, costPerRun: 0.3, runsPerHour: 10 }] };
     const first = await runCeoTick({ root, nowMs: now, version: '0.4.19', door, ports: facts, decide });
     expect(first.heal?.symptom).toBe('hq-overload');
-    expect(sent.some(a => a[0] === 'release' && a.includes('HQ-LOCAL-CHECKS-MOVE-OFF') && a.some(v => v.includes('기한 12분')))).toBe(true);
+    expect(sent.some(a => a[0] === 'msg' && a[1] === 'post' && a.includes('GATE-DESK') && a.includes('act:tests-gates-offload') && a.some(v => v.includes('기한 12분')))).toBe(true);
     expect((first.decide as { rows: { kind: string; subject: string }[] }).rows.some(r => r.kind === 'worktree-sweep' && r.subject === 'OP')).toBe(true);
     expect((first.decide as { deferred: number }).deferred).toBe(1);
     expect(swept).toEqual(['OP']);
@@ -118,7 +118,7 @@ test('real grouped overload causes consume the ledger tick budget before the inb
       hqCauses: (mandate: typeof m) => [{ cause: 'worktrees', subject: 'OP', value: 164, costPerRun: 4.1, runsPerHour: 40 }, ...groupLoadCauses(mandate.hq_overload, [{ pcpu: 300, cmd: 'bun test' }], []).map(c => ({ ...c, costPerRun: c.value, runsPerHour: 1 }))] };
     const first = await runCeoTick({ root, nowMs: now, version: '0.4.19', door, ports: facts, decide });
     expect(first.heal?.symptom).toBe('hq-overload');
-    expect(sent.some(a => a[0] === 'release' && a.includes('HQ-LOCAL-CHECKS-MOVE-OFF') && a.some(v => v.includes('기한 12분')))).toBe(true);
+    expect(sent.some(a => a[0] === 'msg' && a[1] === 'post' && a.includes('GATE-DESK') && a.includes('act:tests-gates-offload') && a.some(v => v.includes('기한 12분')))).toBe(true);
     expect((first.decide as { rows: { kind: string; subject: string }[] }).rows.map(r => [r.kind, r.subject])).toEqual([['worktree-sweep', 'OP']]);
     expect((first.decide as { deferred: number }).deferred).toBe(1);
     const second = await runCeoTick({ root, nowMs: now + 60_000, version: '0.4.19', door, ports: { ...facts, loadPerCpu: () => 0 }, decide });

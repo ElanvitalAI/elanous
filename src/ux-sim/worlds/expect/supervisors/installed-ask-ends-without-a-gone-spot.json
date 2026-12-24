@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INSTALLED-ASK-ENDS-WITHOUT-A-GONE-SPOT": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The waiting ask stops after a disposable spot disappears, while non-disposable and mixed failures still retry."
+    }
+  }
+}

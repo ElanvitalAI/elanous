@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CANARY-REPAIR-PR-READ-AGAIN
+    module: src/ux-sim/sim-world/supervisors/canary-repair-pr-read-again.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/MAIN-RECEIPT-ASKED-BY-THE-JUDGE": {
+      "expect": "green",
+      "greenSince": "MAIN-RECEIPT-ASKED-BY-THE-JUDGE",
+      "reason": "The judge asks the desk on one main commit and preserves exclusions and retry bounds."
+    }
+  }
+}

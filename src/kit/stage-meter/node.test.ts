@@ -15,8 +15,8 @@ test('the TC stage meter measures without the doctor follow-up and appends one r
   try {
     const seen: unknown[] = [];
     const observe = async (_root: string, now: number, _config: unknown, io: { followUps: false }) => { seen.push(io); return facts(now); };
-    const ctx = { input: { vars: { stateRoot: root } }, nodeInput: { operation: 'measure' } };
-    expect(await runStageMeterNode(ctx, { observe: observe as never })).toMatchObject({ outcome: 'ok', metrics: 3 });
+    const ctx = { input: { vars: { stateRoot: root } }, nodeInput: { operation: 'measure', refresh_min: 12 } };
+    expect(await runStageMeterNode(ctx, { observe: observe as never })).toMatchObject({ outcome: 'due', metrics: 3 });
     await runStageMeterNode(ctx, { observe: observe as never });
     expect(seen).toEqual([{ followUps: false }, { followUps: false }]);
     const rows = readFileSync(stageMeterLogPath(root), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { metrics: Record<string, number> });
@@ -44,6 +44,19 @@ test('an old or missing situation file is rewritten, a fresh one is left alone, 
   expect(await refreshSituation('/none', now, refreshMin, fresh.io)).toEqual({ outcome: 'ok', situation: 'fresh' });
   expect(fresh.s.writes).toBe(0);
   await expect(refreshSituation('/none', now, refreshMin, io(old, old).io)).rejects.toThrow('still old');
+});
+
+test('situation rechecks after measure and skips a file refreshed in between', async () => {
+  const now = Date.now();
+  const reads = [null, now];
+  let writes = 0;
+  const situation = { writtenAt: () => reads.shift() ?? null, write: async () => { writes++; } };
+  const ctx = { input: { vars: { stateRoot: mkdtempSync(join(tmpdir(), 'stage-meter-recheck-')) } }, nodeInput: { operation: 'measure', refresh_min: 12 } };
+  try {
+    expect((await runStageMeterNode(ctx, { observe: (async (_root: string, at: number) => facts(at)) as never, situation })).outcome).toBe('due');
+    expect(await runStageMeterNode({ ...ctx, nodeInput: { operation: 'situation', refresh_min: 12 } }, { situation })).toEqual({ outcome: 'ok', situation: 'fresh' });
+    expect(writes).toBe(0);
+  } finally { rmSync(ctx.input.vars.stateRoot, { recursive: true, force: true }); }
 });
 
 const repo = join(import.meta.dir, '../../..');
@@ -77,7 +90,7 @@ test('the shipped graph measures, then rewrites a situation file that is there b
   expect([old.path, old.status, old.calls]).toEqual([['measure', 'situation', 'done'], 'done', ['measure', 'write']]);
   expect(old.writtenAt).toBeGreaterThanOrEqual(old.startedAt);
   const fresh = await runMeter(GRAPH, aged(1));
-  expect([fresh.path, fresh.calls]).toEqual([['measure', 'situation', 'done'], ['measure']]);
+  expect([fresh.path, fresh.calls]).toEqual([['measure', 'done'], ['measure']]);
   const stuck = await runMeter(GRAPH, aged(60), () => {});
   expect([stuck.path, stuck.status]).toEqual([['measure', 'situation', 'failed'], 'failed']);
 });

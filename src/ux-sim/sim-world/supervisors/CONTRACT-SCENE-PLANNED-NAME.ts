@@ -5,13 +5,14 @@ import { runTick, type ButlerPorts } from '../../../judge-butler/body.js';
 import type { CellIn, PrFacts } from '../../../judge-butler/done-when.js';
 import { fileMemory } from '../../../judge-butler/memory.js';
 import { parseGoalContract } from '../../../kit/goal-contract/index.js';
-import { loadSimEvidencePolicy, type SimSummaryIn } from '../../../kit/requirement-judge/sim-evidence.js';
+import { bindPlannedScenes } from '../../../kit/requirement-judge/contract-evidence.js';
+import { loadSimEvidencePolicy, simWorldScenes, type SimSummaryIn } from '../../../kit/requirement-judge/sim-evidence.js';
 import type { SimWorldScenario } from '../types.js';
 
 // A scene that is really registered: the contract below plans it in another world and under another name.
 const WORLD = 'ops' as const, SCENE = 'SPOT-USERNS-JOB-MIRROR-ACCESS-FAIL', PLANNED = `supervisors/GOAL-${SCENE}-PROOF`;
 const EXERCISED = 'src/cli/release-checklist-read-cli.ts';
-type Case = { status?: 'new' | 'exists'; passed?: boolean; files?: string[]; ref?: string };
+type Case = { status?: 'new' | 'exists'; passed?: boolean; files?: string[]; ref?: string; registry?: 'two' | 'none' };
 
 /** 출처: 12-22 — 333 landed cells were refused «계약 장면 미등록» while the scene their PR shipped was on main: the drafter had planned
  *  `supervisors/<cell>`, the PR had written `GOAL-<cell>-PROOF` or put it in its own world. */
@@ -34,20 +35,44 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const summary: SimSummaryIn = { runId: policy.runIdBinding.replace('{pr}', String(pr)).replace('{head12}', head.slice(0, 12)),
         summary: { scenarios: Array.from({ length: policy.minSeeds }, (_, i) => policy.engines.map(engine => ({ world: WORLD, scenario: SCENE, engine: engine as 'legacy' | 'graph', seed: i + 1,
           expected: 'green' as const, actual: c.passed === false ? 'fail' as const : 'pass' as const, verdict: c.passed === false ? 'regression' as const : 'pass' as const, diffFirstLine: null, observedReason: null, dir: '', wallMs: 0 }))).flat() } };
+      const sceneWorlds = (world: string) => {
+        const scenes = simWorldScenes(world);
+        if (c.registry === 'two' && world === WORLD) return new Set([...(scenes ?? []), `GOAL-${SCENE}`]);
+        if (c.registry === 'none' && world === WORLD) return new Set([...(scenes ?? [])].filter(scene => scene !== SCENE));
+        return scenes;
+      };
+      const before = structuredClone(parsed.value); // its own copy: a change in place must show
+      const bound = bindPlannedScenes(parsed.value, id, sceneWorlds);
+      const keptByBinding = isDeepStrictEqual(parsed.value, before);
       let cell: CellIn = { id, title: id, status: 'yellow', owner: 'SIM-H', contract: parsed.value, evidence: `pull/${pr} merged` };
-      const ports: ButlerPorts = { memory: fileMemory(join(ctx.universeRoot, name)), merged: new Set([pr]), readCell: () => cell, freshFacts: () => facts, simSummaries: () => [summary],
+      const ports: ButlerPorts = { sceneWorlds, memory: fileMemory(join(ctx.universeRoot, name)), merged: new Set([pr]), readCell: () => cell, freshFacts: () => facts, simSummaries: () => [summary],
         simSourceAt: (_head, path) => readFileSync(join(root, path), 'utf8'),
         sign: (_id, evidence) => { cell = { ...cell, status: 'green', evidence, updatedBy: 'JUDGE-BUTLER' } as CellIn; },
         expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null };
       const tick = await runTick({ now: new Date(), version: null, cells: [cell], prFacts: facts, holds: [], blocks: [], hands: [] }, ports);
       const why = [...tick.signRefused, ...tick.notSigned].map(r => r.why).join(' | ');
-      ctx.recorder.event('planned-scene', { name, status: cell.status, why });
-      return { signed: cell.status === 'green', kept: isDeepStrictEqual(cell.contract, parsed.value), why };
+      ctx.recorder.event('planned-scene', { name, status: cell.status, why, boundScene: bound.core[0]!.proof.ref });
+      return { signed: cell.status === 'green', kept: keptByBinding && isDeepStrictEqual(cell.contract, before), why, coreRef: bound.core[0]!.proof.ref, edgeRef: bound.edges[0]!.proof.ref, universeRef: bound.universe![0]!.proof.ref };
     };
-    const shipped = await judge('shipped', {}), red = await judge('red', { passed: false }), written = await judge('written', { status: 'exists' });
-    const elsewhere = await judge('elsewhere', { files: ['src/unrelated.ts'] }), other = await judge('other', { ref: 'supervisors/GOAL-NOT-SHIPPED-ANYWHERE-PROOF' });
-    const observed = { shipped: shipped.signed, contractKept: shipped.kept, red: red.signed, written: written.signed, elsewhere: elsewhere.signed, other: other.signed, otherNamed: other.why.includes('GOAL-NOT-SHIPPED-ANYWHERE-PROOF') };
-    const expected = { shipped: true, contractKept: true, red: false, written: false, elsewhere: false, other: false, otherNamed: true };
-    return JSON.stringify(observed) === JSON.stringify(expected) ? { ok: true } : { ok: false, reason: 'planned scene name', diff: `${JSON.stringify(observed)} · ${shipped.why}` };
+    const cases: Array<{ name: string; input: Case; signed: boolean; ref: string }> = [
+      { name: 'one registered scene', input: {}, signed: true, ref: `${WORLD}/${SCENE}` },
+      { name: 'red receipt', input: { passed: false }, signed: false, ref: `${WORLD}/${SCENE}` },
+      { name: 'another cell PR', input: { files: ['src/unrelated.ts'] }, signed: false, ref: `${WORLD}/${SCENE}` },
+      { name: 'two registered scenes', input: { registry: 'two' }, signed: false, ref: PLANNED },
+      { name: 'no registered scene', input: { registry: 'none' }, signed: false, ref: PLANNED },
+      { name: 'existing planned name', input: { status: 'exists' }, signed: false, ref: PLANNED },
+      { name: 'different stem', input: { ref: 'supervisors/GOAL-NOT-SHIPPED-ANYWHERE-PROOF' }, signed: false, ref: 'supervisors/GOAL-NOT-SHIPPED-ANYWHERE-PROOF' },
+    ];
+    for (const test of cases) {
+      const seen = await judge(test.name, test.input);
+      if (seen.signed !== test.signed) return { ok: false, reason: 'planned scene tick', diff: `${test.name}: expected tick signed=${test.signed}, observed signed=${seen.signed}.\n${seen.why}` };
+      if (seen.coreRef !== test.ref || seen.edgeRef !== test.ref) return { ok: false, reason: 'planned scene binding', diff: `${test.name}: expected C1 and E1 scene ${test.ref}, observed C1 ${seen.coreRef} and E1 ${seen.edgeRef}.` };
+      const expectedUniverse = `eln sim run ${test.ref} --cell ${id}`;
+      if (seen.universeRef !== expectedUniverse) return { ok: false, reason: 'planned universe', diff: `${test.name}: expected U1 command ${expectedUniverse}, observed ${seen.universeRef}.` };
+      if (!seen.kept) return { ok: false, reason: 'stored contract', diff: `${test.name}: expected stored contract unchanged, observed it changed.` };
+      if (!seen.signed && !seen.why) return { ok: false, reason: 'refusal reason', diff: `${test.name}: expected a refusal explanation, observed none.` };
+      if (test.name === 'different stem' && !seen.why.includes('GOAL-NOT-SHIPPED-ANYWHERE-PROOF')) return { ok: false, reason: 'refusal names the scene', diff: `${test.name}: expected the refusal to name GOAL-NOT-SHIPPED-ANYWHERE-PROOF, observed: ${seen.why}` };
+    }
+    return { ok: true };
   },
 }];

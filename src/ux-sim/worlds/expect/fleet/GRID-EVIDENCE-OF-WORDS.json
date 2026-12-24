@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-EVIDENCE-OF-WORDS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Every words evidence place is checked at the named commit."
+    }
+  }
+}

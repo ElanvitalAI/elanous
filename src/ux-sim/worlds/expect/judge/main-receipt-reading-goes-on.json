@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/MAIN-RECEIPT-READING-GOES-ON": {
+      "expect": "green",
+      "reason": "A main receipt proof continues across rounds and keeps the same result.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

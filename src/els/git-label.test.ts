@@ -90,7 +90,7 @@ describe('SIDE-GIT-LABEL-STORM', () => {
       const head = sh(work, 'rev-parse HEAD');
       const calls: string[] = [];
       const labels = createGitLabels(async (root) => { calls.push(root); return gitLabelRunner(root); }, undefined, undefined, undefined, 0);
-      const look = async () => { await tick(400); calls.length = 0; labels.refresh([work, linked]); await tick(200); return [...calls].sort(); };
+      const look = async () => { await tick(400); labels.refresh([work, linked]); await tick(200); return calls.splice(0).sort(); };
       await look(); await look(); await look();   // the watch of a new folder may still report how it was made
       expect(await look()).toEqual([]);
       writeFileSync(join(other, 'seed.txt'), 'other'); sh(other, 'add .'); sh(work, `update-ref refs/op-audit/x ${head}`);

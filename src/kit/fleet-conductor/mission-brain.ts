@@ -70,7 +70,7 @@ export function missionBrainFor(door: Door, bodies: MissionBodies, ask: MissionA
     const pinned = !c.probed && c.accounts[0] ? bodies.account?.(ask.host, c.provider, c.accounts[0]) ?? null : null;
     if (pinned) return pinned;
     const ready = ask.capsule ? bodies.ready?.(ask.host, c) : undefined;
-    if (ready) return ready;
+    if (ready !== undefined) return ready;
     if (!c.probed) return null;
     return bodies.probe(ask.host, agentOf(c.provider)!);
   } });

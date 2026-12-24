@@ -7,7 +7,7 @@
 //    Appends are the only writes (every writer appends under the lock), so the prefix cannot change underneath.
 // 세 얼굴: 관측 = {stateRoot}/resource-ledger/compact.json · 판단 근거 = the policy file · 수복과 인계 = the archive segment holds every
 //          moved row byte for byte · any failure leaves the live file as it was (the temp file is removed).
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { parse } from 'yaml';
@@ -20,9 +20,14 @@ import { SEED_ID } from './world-seed.js';
 import { parseResourceLedgerEvents, resourceLedgerPath, withResourceLedgerLock } from './resource-ledger.js';
 
 const HOUR = 3_600_000;
+const READINESS_WRITER = 'loop:heal/readiness'; // the one writer whose `capability` the world fold takes (world-registry.ts)
 export interface CompactPolicy {
   readonly retainHours: Record<string, number>;
   readonly retireKinds: string[];
+  /** Writers whose host / vm rows only repeat a measurement. */
+  readonly measureWriters: string[];
+  /** How long such a row stays in the live ledger. */
+  readonly measureHours: number;
   readonly brainFailureSuffix: number;
   readonly retainClosedAllocHours: number;
   readonly minBytes: number;
@@ -41,12 +46,26 @@ export function parseCompactPolicy(text: string): CompactPolicy {
     throw new Error('resource-ledger-compact: invalid retention table');
   const brainFailureSuffix = n('brain_failure_suffix');
   if (!Number.isSafeInteger(brainFailureSuffix) || !brainFailureSuffix) throw new Error('invalid brain_failure_suffix');
-  return { retainHours: hours as Record<string, number>, retireKinds: d.retire_kinds, brainFailureSuffix,
+  if (!Array.isArray(d.measure_writers) || !d.measure_writers.every(k => typeof k === 'string')) throw new Error('resource-ledger-compact: invalid measure_writers');
+  return { retainHours: hours as Record<string, number>, retireKinds: d.retire_kinds, measureWriters: d.measure_writers, measureHours: n('measure_hours'), brainFailureSuffix,
     retainClosedAllocHours: n('retain_closed_alloc_hours'), minBytes: n('min_bytes'), archiveKeepDays: n('archive_keep_days') };
 }
 
 const ALLOC_ROWS = new Set(['alloc.reserve', 'alloc.grant', 'alloc.queue', 'alloc.release', 'alloc.reclaim']);
 const CLOSES = new Set(['alloc.release', 'alloc.reclaim']);
+
+/** The fields one declaration sets, or null when the row is not a plain repeated measurement: it moves health, state or registration, names a
+ *  field the fold treats specially, or comes from another writer. */
+function measuredKeys(e: WorldActorEvent, before: Readonly<{ registered: boolean; meta: Record<string, unknown> }> | undefined, writers: readonly string[]): string[] | null {
+  const { id: _id, kind: _kind, mode, registered, meta, ...fields } = e.actor;
+  if (!before || !writers.includes(e.by) || mode !== 'owner' || e.checkpointCreatedAt || e.actor.declaredState !== undefined
+    || (registered !== undefined && registered !== before.registered) || !meta) return null;
+  const keys = Object.keys(meta);
+  if (keys.some(k => k.startsWith('registry') || k === 'shadowRetired') || ('health' in meta && meta.health !== before.meta.health)
+    || ('capability' in meta && e.by !== READINESS_WRITER)
+    || keys.some(k => !Object.hasOwn(before.meta, k))) return null; // the row that names a field first stays, so the folded state keeps its key order
+  return [...Object.keys(fields), ...keys.map(k => `meta.${k}`)];
+}
 
 /** Unknown, malformed and unlisted rows stay. Keep only indexes and fold state while scanning the prefix. */
 export function planCompaction(lines: readonly (string | Buffer)[], cutMs: number, policy?: CompactPolicy, keep?: ReadonlySet<string>) {
@@ -58,6 +77,7 @@ export function planCompaction(lines: readonly (string | Buffer)[], cutMs: numbe
   const world = emptyWorldFold();
   const actors = new Map<string, number[]>();
   const protectedIds = new Set<string>();
+  const hostRows = new Map<string, { index: number; sets: string[]; loose: boolean }[]>();
   const lastTouch = new Map<string, number>();
   const latest = new Map<string, { index: number; time: number }>();
   const failures = new Map<string, number[]>();
@@ -87,6 +107,14 @@ export function planCompaction(lines: readonly (string | Buffer)[], cutMs: numbe
     if (event === 'world-actor' || event === 'world-sweep') {
       if (!validWorldLedgerEvent(row)) continue;
       const e = row as unknown as WorldActorEvent | WorldSweepEvent;
+      if (e.event === 'world-actor' && (e.actor.kind === 'host' || e.actor.kind === 'vm')) {
+        const keys = measuredKeys(e, world.m.get(e.actor.id), policy.measureWriters);
+        const { id, kind: _k, mode: _m, meta, ...fields } = e.actor;
+        // What a kept row sets counts as said again; `capability` only from the writer the fold believes.
+        const sets = keys ?? [...Object.keys(fields), ...Object.keys(meta ?? {}).filter(k => k !== 'capability' || e.by === READINESS_WRITER).map(k => `meta.${k}`)];
+        const rows = hostRows.get(id) ?? [];
+        rows.push({ index: i, sets, loose: keys !== null && time < now - policy.measureHours * HOUR }); hostRows.set(id, rows);
+      }
       foldWorldInto(world, [e]);
       if (e.event === 'world-actor') {
         const { id, kind } = e.actor;
@@ -167,6 +195,15 @@ export function planCompaction(lines: readonly (string | Buffer)[], cutMs: numbe
     const last = JSON.parse(lines[group.at(-1)!]!.toString()) as WorldActorEvent;
     replacements.set(group[0]!, Buffer.from(JSON.stringify(actorCheckpoint(actor, last.by)) + '\n'));
   }
+  // A host or vm is measured every minute for as long as it lives, and those rows were never moved: 188,249 of them were 151 of 187 MB (12-24).
+  // Newest first: an old measurement goes when a row that stays, later than it, sets everything it set.
+  for (const rows of hostRows.values()) {
+    const said = new Set<string>();
+    for (const { index, sets, loose } of rows.reverse()) {
+      if (loose && sets.every(k => said.has(k))) { moved[index] = true; continue; }
+      for (const k of sets) said.add(k);
+    }
+  }
   return { moved, ids, replacements, retired };
 }
 
@@ -208,6 +245,21 @@ function lineSlices(buf: Buffer): { lines: Buffer[]; end: number } {
   const lines: Buffer[] = []; let start = 0;
   for (let i = buf.indexOf(0x0a); i !== -1; i = buf.indexOf(0x0a, start)) { lines.push(buf.subarray(start, i + 1)); start = i + 1; }
   return { lines, end: start };
+}
+
+/** Every row that names `word` in the live ledger and in what left it since `sinceMs`, by time. A row can only leave after it was written, so earlier
+ *  passes hold none of the window. The live file is read first: a pass that ends in between shows a row twice, never not at all. Throws when a
+ *  segment cannot be read: a part is not the history. */
+export function rowsWithMoved(path: string, sinceMs: number, word: string): Record<string, unknown>[] {
+  const dir = join(dirname(path), 'archive'), time = (r: Record<string, unknown>) => Date.parse(String(r.at));
+  const rows = (file: string) => readFileSync(file, 'utf8').split('\n').flatMap(l => {
+    if (!l.includes(word)) return [];
+    try { const r = JSON.parse(l) as Record<string, unknown>; return time(r) >= sinceMs ? [r] : []; } catch { return []; } // a line still being written
+  });
+  const live = rows(path);
+  const at = (f: string): number => { const m = /^events-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)-.*\.jsonl$/.exec(f); return m ? Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!, +m[6]!) : NaN; };
+  const moved = existsSync(dir) ? readdirSync(dir).filter(f => at(f) >= sinceMs - 1000).sort().flatMap(f => rows(join(dir, f))) : [];   // the name has whole seconds
+  return [...moved, ...live].sort((a, b) => time(a) - time(b));
 }
 
 /** `seam.beforeLock` = sims only: a writer (or another compactor) acting between the unlocked read and the lock. */

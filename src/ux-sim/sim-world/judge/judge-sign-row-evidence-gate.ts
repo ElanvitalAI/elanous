@@ -86,7 +86,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const expected = {
       queued: [['LAND-REPAIR-42823-1', 'signable']],
       scaleQueue: 0,
-      capsuleEvidence: { candidates: 1, withCommand: 0, blocked: 1 },
+      capsuleEvidence: { candidates: 1, withCommand: 0, blocked: 1, landed: 0 },
       items: 0,
       mail: [['evidence-command-missing:0.4.16:LAND-REPAIR-42823-1:BRD', 'BRD', 'request']],
       otherOwner: ['BRD', 'UX'],

@@ -15,7 +15,7 @@ const CUTS: readonly (readonly [Cut, RegExp])[] = [
   ['turn or time limit', /\bmax turns\b|continue cap \d+ spent|wallclock-cap|goal timeout|\bover \d+ min\b/i],
   // the walk around a body asked twice for the same missing line (WRAP-AUTHOR), or
   // the judge of a blocked end found nothing that blocks, or the body ended without its delivery and says it is still at work
-  ['gave up', /\bgave up with work left\b|\bbody-wrap: limit reached: [^·\n]* for line-open\b|\bCODE validation failed: Error: (?:ENOENT\b[^\n]*\bcode-deliverable\.json\b|Invalid CODE range\b|no new commit\b)/i],
+  ['gave up', /\bgave up with work left\b|\bbody-wrap: limit reached: [^·\n]* for (?:line-open|self-check)\b|\bCODE validation failed: Error: (?:ENOENT\b[^\n]*\bcode-deliverable\.json\b|Invalid CODE range\b|no new commit\b)/i],
 ];
 /** Ends that are nobody else's to retry: a checked blocker, and an action that was refused. */
 const NOT_OURS = /\bblocked on (?:access|decision|other-pr|server)\b|security files changed|changed files could not be judged|repair-diff-refused|permission denied|not permitted|EACCES|EPERM/i;

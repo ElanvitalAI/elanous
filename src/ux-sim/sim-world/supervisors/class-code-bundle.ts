@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { applyClassLlm, codexClassStatePath, codexConfigPath, codexEnvPath, type ClassLlmSetup } from '../../../kit/compute-grant/codex-setup.js';
 import { join } from 'node:path';
 import { ClassBundles, classCreditSpecs } from '../../../kit/compute-grant/class-bundle.js';
 import { createClassCode, endClassSession, grantDbPath } from '../../../kit/compute-grant/cli.js';
@@ -75,10 +76,14 @@ export async function exerciseClassBundle(root: string, edge?: 'full' | 'expired
     const preview = await previewCode(code, { relay: base, fetch: fetchRelay, seatsPath: path });
     const hidden = await previewCode(meshy.code, { relay: base, fetch: fetchRelay });
     const setups: string[] = [];
+    let setup: ClassLlmSetup | undefined;
+    const home = join(root, 'student-home');
+    const codex = { home, platform: process.platform, env: edge === 'setup' ? { CODEX_HOME: join(root, 'missing-codex-home') } : {} };
     const redeem = () => redeemCode(code, { relay: base, install: 'student-device', name: 'Student', seatsPath: path, fetch: fetchRelay,
-      onLlm: async (llm) => {
+      onLlm: async (llm, ctx) => {
         setups.push(llm.provider);
-        return edge === 'setup' ? { ok: false, detail: 'synthetic setup failure' } : { ok: true };
+        setup = llm;
+        return applyClassLlm(llm, codex, ctx.grant);
       } });
     const ids = bundles.grantIds(code);
     const counts = () => ids.map((id) => store.seats(id).length);
@@ -104,6 +109,15 @@ export async function exerciseClassBundle(root: string, edge?: 'full' | 'expired
     }
     const first = await redeem();
     if (!first.ok) throw new Error(first.message);
+    const statePath = codexClassStatePath(home, codex.env);
+    const configPath = codexConfigPath(home, codex.env);
+    const envPath = codexEnvPath(home, codex.env);
+    const config = existsSync(configPath) ? Bun.TOML.parse(readFileSync(configPath, 'utf8')) as any : null;
+    const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : null;
+    const llmSetupComplete = !!setup && !!config && state?.owner === first.seats[0]?.grant &&
+      config.model_providers?.[setup.providerId]?.env_key === setup.envKey &&
+      config.model_provider === setup.providerId && config.model === setup.model &&
+      existsSync(envPath) && readFileSync(envPath, 'utf8').split('\n').includes(`${setup.envKey}=${setup.key}`);
     const seatsBefore = readSeats(path).map((seat) => seat.seat);
     const concurrentCounts = counts();
     const retryCounts = edge === 'recovery' ? await failWrite('UPDATE') : undefined;
@@ -137,6 +151,11 @@ export async function exerciseClassBundle(root: string, edge?: 'full' | 'expired
       residual, competitor, concurrentCounts, retryCounts, preserved, restarted,
       preview: preview.ok ? preview.offers?.map((offer) => offer.provider) : [],
       hidden: !hidden.ok, firstSeats: first.seats.length, providers,
+      answerKinds: first.seats.map((seat) => seat.benefit?.kind),
+      answerGrants: first.seats.map((seat) => seat.grant),
+      secondAnswerSeats: second.seats.map((seat) => `${seat.grant}:${seat.seat}`),
+      firstAnswerSeats: first.seats.map((seat) => `${seat.grant}:${seat.seat}`),
+      memberGrants: ids, llmApplied: first.llm?.applied, llmSetupComplete,
       missing: first.missing.map(({ provider, code }) => ({ provider, code })), setups,
       sameSeats: JSON.stringify(seatsBefore) === JSON.stringify(held.map((seat) => seat.seat)),
       ended: stopped.exitCode === 0 && stopped.codes === 3,
@@ -153,8 +172,34 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run({ universeRoot, recorder }) {
     const full = await exerciseClassBundle(join(universeRoot, 'bundle'), 'recovery');
     const partial = await exerciseClassBundle(join(universeRoot, 'partial'), 'full', true);
+    const expired = await exerciseClassBundle(join(universeRoot, 'expired'), 'expired');
+    const cli = await exerciseClassBundle(join(universeRoot, 'cli'), 'cli', true);
     recorder.event('bundle-redeemed-and-ended', full);
     recorder.event('full-member-reported', partial);
+    recorder.event('expired-member-reported', expired);
+    recorder.event('cli-relay-roundtrip', cli);
+    const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    // C1: the actual CLI mints a single code whose one redeem answer names each grant and benefit.
+    if (cli.firstSeats !== 3 || !equal(cli.answerKinds, ['provider-credential', 'credits', 'credits']) ||
+        !equal(cli.answerGrants, cli.memberGrants) || new Set(cli.answerGrants).size !== 3 || cli.missing.length)
+      return { ok: false, reason: 'C1: CLI bundle redeem answer', diff: JSON.stringify(cli) };
+    // E2: compare the answer's grant/seat pairs, not merely the locally cached seat count.
+    if (!equal(cli.firstAnswerSeats, cli.secondAnswerSeats) || cli.firstAnswerSeats.length !== 3)
+      return { ok: false, reason: 'E2: repeated device redeem', diff: JSON.stringify(cli) };
+    // C2: exercise both code and grant targets, then try every held seat.
+    if (!full.ended || !full.runsRefused || !full.badgesWithdrawn || !cli.ended || !cli.runsRefused || !cli.badgesWithdrawn)
+      return { ok: false, reason: 'C2: bundle withdrawal', diff: JSON.stringify({ full, cli }) };
+    // U1: CLI issuance, real relay redeem and /me, then end by grant in the isolated universe.
+    if (cli.firstSeats !== 3 || !equal(cli.providers, [loadGrantPolicy().classDefaultProvider, 'meshy', 'runpod']) ||
+        !cli.ended || !cli.badgesWithdrawn || !cli.runsRefused)
+      return { ok: false, reason: 'U1: CLI to relay roundtrip', diff: JSON.stringify(cli) };
+    // E1: independently test full and expired pools and the real completed device setup.
+    for (const [label, result, code] of [['full', partial, 'seats-full'], ['expired', expired, 'grant-expired']] as const) {
+      if (result.firstSeats !== 2 || !equal(result.providers, ['openrouter', 'runpod']) ||
+          !equal(result.missing, [{ provider: 'meshy', code }]) || !result.llmApplied || !result.llmSetupComplete ||
+          !equal(result.answerKinds, ['provider-credential', 'credits']))
+        return { ok: false, reason: `E1: ${label} member`, diff: JSON.stringify(result) };
+    }
     if (full.residual?.join() !== '0,0,0' || full.competitor !== 'seats-full' ||
         full.concurrentCounts.join() !== '1,1,1' || full.retryCounts?.join() !== '1,1,1' ||
         full.preserved?.join() !== 'openrouter,meshy,runpod' || !full.restarted.every(Boolean) ||

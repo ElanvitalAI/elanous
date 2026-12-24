@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-C947683FDB33344D4E27-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-C947683FDB33344D4E27",
+      "reason": "The readiness test passes with an origin and fails at the original assertion without it."
+    }
+  }
+}

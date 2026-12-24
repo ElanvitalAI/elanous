@@ -150,7 +150,7 @@ export async function repairConductorGoals(asks: readonly { pr: number; head: st
   const open = listed?.ok ? parseOpenPrPages(listed.stdout.toString('utf8')) : null;
   const deps = open ? { ...d, ports: { ...d.ports, prView: (pr: number) => {
     const o = open.get(pr);
-    return o ? { state: 'OPEN', isDraft: o.isDraft, head: o.head } : { state: 'NOT OPEN', isDraft: false, head: '' };
+    return o ? { state: 'OPEN', isDraft: o.isDraft, head: o.head } : d.ports.prView(pr);
   } } } : d;
   return repairAgainManyDoor(deps, asks, seatState, 45_000); // not-policy: under the caller's 60 s door bound
 }

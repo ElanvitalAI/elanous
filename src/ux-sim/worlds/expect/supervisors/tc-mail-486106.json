@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-486106": {
+      "expect": "green",
+      "reason": "Synthetic mail intake preserves both confirmation requests once; the historical author, priority and batch paths are unmeasured.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

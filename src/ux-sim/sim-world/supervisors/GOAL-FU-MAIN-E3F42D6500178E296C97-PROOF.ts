@@ -8,6 +8,7 @@ import {
 import { simCellContract } from '../fleet/cell-contract.js';
 import { simWorldScenarios as opsScenarios } from '../ops/fu-main-e3f42d6500178e296c97.js';
 import type { SimWorldScenario } from '../types.js';
+import { testFirst } from './fu-main-e3f42d65-test-first.js';
 
 const id = 'FU-MAIN-E3F42D6500178E296C97';
 const incident = '25C223A3A5167CB7DF24-103';
@@ -88,6 +89,8 @@ export async function testFailureRecovery(root: string) {
   const d = { dir, now, policy: loadFleetConductorPolicy(), ports, runId: 'sim' };
   nodeHarvest(d);
   nodeAutopsy(d);
+  const firstOutcome = readLedger(d).batches.first?.outcomes?.find(o => o.goal === id);
+  assert.equal(firstOutcome?.failureClass, 'aborted', `E1 expected first capsule failure class aborted, observed ${firstOutcome?.failureClass ?? 'none'}`);
   assert.equal(readLedger(d).goals[id]?.status, 'verified');
   assert.equal(readLedger(d).goals[id]?.cls, 'aborted');
   assert.equal(readLedger(d).goals[id]?.attempts, 1);
@@ -95,6 +98,7 @@ export async function testFailureRecovery(root: string) {
   nodeVerify(d);
   assert.equal(nodePlace(d).outcome, 'placed');
   assert.equal(readLedger(d).goals[id]?.host, 'second');
+  assert.deepEqual(sent.map(g => g.id), [id], `E1 retry launched wrong goals: expected ${JSON.stringify([id])}, observed ${JSON.stringify(sent.map(g => g.id))}`);
   assert.deepEqual(sent.map(g => g.files), [['src/skills/tools/ops-ledger.test.ts']]);
   assert.deepEqual(nodeHarvest(d).queued, [pr]);
   assert.equal(readLedger(d).goals[id]?.pr, pr);
@@ -107,6 +111,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-FU-MAIN-E3F42D6500178E296C97-PROOF',
   title: 'Reproduces no-act-door mail refusal and info-intent round-trip, and re-places and harvests FU-MAIN-E3F42D6500178E296C97 with PR #49528 open',
   async run(ctx) {
+    ctx.recorder.event('recovery.test-first', await testFirst(ctx.universeRoot));
     const opsOutcome = await opsScenarios[0]!.run(ctx);
     if (!opsOutcome.ok) return opsOutcome;
     ctx.recorder.event('recovery.test-failure', await testFailureRecovery(ctx.universeRoot));

@@ -20,7 +20,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const cards: string[] = [];
     const ssh = ((_cmd: string, args: string[]) => {
       probes.push(args[4]!);
-      return { status: 0, stdout: Buffer.from('8\n1.2\n8388608\n41943040\n') };
+      return { status: 0, stdout: Buffer.from('8\n1.2\n8388608\n104857600\n') };
     }) as unknown as typeof spawnSync;
     function tick(at: string, factsAt?: string) {
       const stale: Record<string, unknown>[] = [];

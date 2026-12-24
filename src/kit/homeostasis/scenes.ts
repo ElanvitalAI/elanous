@@ -8,6 +8,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import type { DailyRegressionScenario } from '../../ux-sim/sim-world/daily-regression/scenarios.js';
 import { loadAgentHomeostasis, parseHomeostasis, parseKitPolicy, readKitPolicyRaw, type HomeostasisSpec, type KitPolicy } from './spec.js';
 import { readFact, readJson, readQueue, appendJsonl, heartbeatPath, queueIndexPath, selfHealedRatio, writeJsonAtomic, type Heartbeat } from './ledger.js';
@@ -15,6 +16,7 @@ import { innerSample, type InnerPorts, type InnerState } from './inner.js';
 import { judgeDuty, ladderStep, type LadderState, type FactRead } from './judge.js';
 import { outerPass, type FindingRow, type OuterPorts } from './outer.js';
 import { acquireLease, leaseDir, leaseHolder, releaseLease, renewLease } from './lease.js';
+import { loadRoomPolicy } from '../../guardian/host-room.js';
 import { runPlaybook, repoText, type KitPorts, type KitState } from './playbook.js';
 import { probePushWith } from './probe-live.js';
 import { buildPulse } from './probe.js';
@@ -76,7 +78,8 @@ function fakeKit(hosts: string[], o: { now: () => Date; knowhow?: string | null 
     now: o.now,
     hosts: () => hosts.map(h => ({ host: h, hq: h === hosts[0], health: k.health[h]!, note: null })),
     reachable: () => true,
-    diskPct: h => k.disk[h] ?? null,
+    diskSpace: h => k.disk[h] == null ? null : ({ freeGb: (100 - k.disk[h]!) * 10, totalGb: 1000 }),
+    roomPolicy: () => ({ ...loadRoomPolicy(), homeostasis_hq_apply: true }),
     runDoor(h, argv) { k.doors.push(`${h}: ${argv.join(' ')}`); if (argv.includes('--worktrees') && k.relief[h] !== undefined) k.disk[h] = k.relief[h]!; return { ok: true, line: 'ok' }; },
     setHealth(h, health) { k.health[h] = health; return true; },
     creds: () => [],
@@ -346,7 +349,7 @@ function leaseProc(dir: string, call: string): Promise<Record<string, unknown>> 
 const MF1: DailyRegressionScenario['run'] = async ctx => {
   const x = new Expect(ctx);
   const { nextNode } = await import('../../graph-runner/runner-routing.js');
-  const g = parse(readFileSync(join(REPO, 'graphs', 'triggers', 'guardian-survival.yaml'), 'utf8')) as { entry_node: string; terminal_nodes: string[]; nodes: Array<{ node_id: string; recipe?: string }>; edges: Parameters<typeof nextNode>[0] };
+  const g = readGraphFile(join(REPO, 'graphs', 'triggers', 'guardian-survival.yaml')) as { entry_node: string; terminal_nodes: string[]; nodes: Array<{ node_id: string; recipe?: string }>; edges: Parameters<typeof nextNode>[0] };
   const recipeOf = (id: string) => g.nodes.find(n => n.node_id === id)?.recipe ?? id;
   const walk = (outcomes: string[]): string[] => {
     const path: string[] = []; let cur: string | undefined = g.entry_node; let i = 0;

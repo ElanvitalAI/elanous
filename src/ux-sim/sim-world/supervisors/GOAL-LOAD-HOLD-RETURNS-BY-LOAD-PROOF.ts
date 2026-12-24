@@ -22,7 +22,7 @@ function world(root: string) {
   const ledgerPath = resourceLedgerPath(root), start = Date.now(), load: Record<string, number> = {}, disk: Record<string, number> = {};
   let minute = 0; const now = () => new Date(start + minute * MIN);
   const ports: KitPorts = { ...kitPorts(root), now, reachable: () => true, runDoor: () => ({ ok: true, line: 'ok' }), knowhow: () => null, brief: () => {},
-    loadRatio: h => load[h] ?? null, diskPct: h => disk[h] ?? 50, // not-policy: half full
+    loadRatio: h => load[h] ?? null, diskSpace: h => ({ totalGb: 1000, freeGb: disk[h] ?? 500 }), // not-policy: half full
     card: (key, line) => { sendCard(root, key, line, 240, now(), 'COS'); } }; // not-policy: the shipped repeat, minutes
   const run = (file: string, duty: string, onlyHost?: string) => runPlaybook(DIR + file, null, ports, { by: 'GUARDIAN', degraded: false, forbidArgv: [], owner: 'guardian', duty, ...(onlyHost ? { onlyHost } : {}) });
   const lines = (name: string) => { const f = join(root, 'homeostasis', name); return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').map(l => JSON.parse(l).line as string) : []; };
@@ -55,7 +55,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const open = [w.open('busy'), w.open('by-use'), w.told().length];
       // C2 servers an older version closed for load: open on the next pass, still busy, one ledger line; with a full disk it stays closed
       for (const h of ['old-hold', 'both']) w.oldHold(h);
-      w.disk.both = 99; w.disk.full = 99;
+      w.disk.both = 10; w.disk.full = 10;
       const before = [w.open('old-hold'), w.open('both')]; w.sweep();
       const after = [w.open('old-hold'), w.open('both'), w.open('full')];
       ctx.recorder.event('hold.load', { open, before, after, ledger: w.ledger() });
@@ -65,11 +65,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // C3 a full disk closes, a low load does not open it; one message for a hold of any length, then one ledger line when it returns
       const long: number[] = []; for (let m = 10; m <= 330; m += 10) { w.at(m); w.sweep(); if ([20, 30, 330].includes(m)) long.push(w.told().length); } // not-policy: minutes, past the 240-minute repeat
       w.shed('full'); const shut = [w.open('full'), w.open('both')];
-      w.disk.full = 60; w.disk.both = 60; w.at(340); w.sweep();
+      w.disk.full = 400; w.disk.both = 400; w.at(340); w.sweep();
       const back = ['full', 'both'].map(h => [w.open(h), w.ledger().filter(l => l.includes(`${h} 복귀`)).length]);
       ctx.recorder.event('hold.disk', { long, shut, back, line: w.told()[0] });
       assert.deepEqual([long, shut, back], [[0, 2, 2], [false, false], [[true, 1], [true, 1]]]);
-      assert.match(w.told()[0]!, /^\[사고\] .*30분째.*99%/);
+      assert.match(w.told()[0]!, /^\[사고\] .*30분째.*10 GB free/);
 
       // E3 six pulses in a minute: the last CPU answer stays readable until the next full reading
       const policy = loadCapacityPolicy()!, t = Date.now(), ticks = (sec: number, total: number, idle: number) => ({ at: new Date(t + sec * 1000).toISOString(), total, idle }); // not-policy: s to ms

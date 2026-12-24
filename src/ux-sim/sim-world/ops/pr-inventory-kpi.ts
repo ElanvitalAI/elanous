@@ -81,7 +81,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (JSON.stringify(inventoryMeasures(JSON.parse(readFileSync(file, 'utf8')).inventory, null, NOW)) !== JSON.stringify(NO_INVENTORY)) return simWorldFailure('an unreadable policy still measured');
 
       // U3 — the real triage run node (triageRunOnce → triageFleetStep) with the GitHub close door succeeding: PRs 16 · 17 (head 240h ·
-      // not absorbed · no cell) close as stale · 37 · 38 (head 60h) stay — the run's inventory drops the closed two (= triageKpi's minus)
+      // not absorbed · green cells) close as stale · 37 · 38 (head 60h) stay — the run's inventory drops the closed two (= triageKpi's minus)
       const runRoot = join(ctx.universeRoot, 'run'); const runHome = join(runRoot, 'land-graph');
       mkdirSync(runHome, { recursive: true });
       const queue = join(runHome, 'hq-lane.queue');
@@ -98,7 +98,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         () => ({ ready: () => ({ ok: true }), alive: () => false, incidents: rows => ({ opened: [], open: rows.length }), notifySuperseded: () => ({ ok: true }),
           close(n) { closed.push(n); return { ok: true }; } }),
         { queue, facts, board: [], decide: () => ({ choice: 'keep', rationale: 'fixture', confidence: 1 }) },
-        { seatRoot: runRoot, cellOf: () => null, reviewMust: () => null, reviewFail: () => false });
+        { seatRoot: runRoot, cellOf: p => p.number === 16 || p.number === 17 ? { id: `CELL-${p.number}`, status: 'green' } : null, reviewMust: () => null, reviewFail: () => false });
       const written = JSON.parse(readFileSync(join(runHome, 'pr-triage.json'), 'utf8')) as { phase: string; kpi: { open_prs: number }; inventory: { open_pr_inventory: number; draft_stale_24h: number } };
       ctx.recorder.event('pr-inventory:run', { closed, open: written.inventory.open_pr_inventory, kpiOpen: written.kpi.open_prs });
       if (closed.join() !== '16,17' || written.phase !== 'run') return simWorldFailure(`run closed ${closed.join()} (${written.phase})`);
@@ -121,27 +121,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const stages = map.kpiTree.stages.filter((s) => s.stage.startsWith('PR 재고'));
       const rows = stages.map((s) => [s.stage, s.owner, s.kpi, s.measure, s.want]);
       const wantRows = [
-        ['PR 재고', 'RUN-DOCTOR', 'open_pr_inventory', 'openPrInventory', { at_most: 150 }],
-        ['PR 재고-나이', 'RUN-DOCTOR', 'pr_age_p90_h', 'prAgeP90H', { at_most: 24 }],
-        ['PR 재고-묵은 draft', 'RUN-DOCTOR', 'draft_stale_24h', 'draftStale24h', { at_most: 0 }],
-        ['PR 재고-RED 방치', 'RUN-DOCTOR', 'red_fail_untouched_4h', 'redFailUntouched4h', { at_most: 0 }],
+        ['PR 재고', 'TC', 'open_pr_inventory', 'openPrInventory', { at_most: 150 }],
+        ['PR 재고-나이', 'TC', 'pr_age_p90_h', 'prAgeP90H', { at_most: 24 }],
+        ['PR 재고-묵은 draft', 'TC', 'draft_stale_24h', 'draftStale24h', { at_most: 0 }],
+        ['PR 재고-RED 방치', 'TC', 'red_fail_untouched_4h', 'redFailUntouched4h', { at_most: 0 }],
         ['PR 재고-통과 대기', 'RUN-DOCTOR', 'passed_waiting_1h', 'passedWaiting1h', { at_most: 0 }],
       ];
       if (JSON.stringify(rows) !== JSON.stringify(wantRows)) return simWorldFailure(`kpi tree stages ${JSON.stringify(rows)}`);
       for (const s of stages) {
         const d = map.rnr.domains.get(s.stage);
-        if (!d || JSON.stringify([d.A, d.R]) !== JSON.stringify([['RUN-DOCTOR'], ['DSP', 'BRD']])) return simWorldFailure(`rnr ${s.stage} ${JSON.stringify(d && [d.A, d.R])}`);
+        if (!d || JSON.stringify([d.A, d.R]) !== JSON.stringify([[s.kpi === 'passed_waiting_1h' ? 'RUN-DOCTOR' : 'TC'], ['DSP', 'BRD']])) return simWorldFailure(`rnr ${s.stage} ${JSON.stringify(d && [d.A, d.R])}`);
       }
 
       // breach → the existing KPI-drop door: the weakest stage's owner (RUN-DOCTOR) is the one asked
       const situation = { at: new Date(NOW).toISOString(), targets: { lands_per_hour: 50, greens_per_hour: 10 }, ...m } as unknown as Situation;
       const addr = whyAddressee(map, situation, 'OP');
-      if (addr.to !== 'RUN-DOCTOR' || !addr.stage?.startsWith('PR 재고')) return simWorldFailure(`breach addressee ${JSON.stringify(addr)}`);
+      if (addr.to !== 'TC' || !addr.stage?.startsWith('PR 재고')) return simWorldFailure(`breach addressee ${JSON.stringify(addr)}`);
 
       // repair off (the triage stops writing the inventory) → every PR 재고 stage reads unmeasured → one Rx each to RUN-DOCTOR
       const nodes = stages.map((s) => ({ stage: s.stage, owner: s.owner, kpi: s.kpi, measure: s.measure }));
       const off = unmeasuredRx(nodes, (k) => (NO_INVENTORY as unknown as Record<string, unknown>)[k], new Date(NOW), loadElanLedgerPolicy());
-      if (off.length !== 5 || off.some((r) => r.actor !== 'RUN-DOCTOR' || !r.symptom.startsWith('unmeasured: PR 재고'))) return simWorldFailure(`unmeasured Rx ${JSON.stringify(off.map((r) => [r.actor, r.kpi]))}`);
+      if (off.length !== 5 || off.some((r) => r.actor !== (r.kpi === 'passed_waiting_1h' ? 'RUN-DOCTOR' : 'TC') || !r.symptom.startsWith('unmeasured: PR 재고'))) return simWorldFailure(`unmeasured Rx ${JSON.stringify(off.map((r) => [r.actor, r.kpi]))}`);
       const on = unmeasuredRx(nodes, (k) => (m as unknown as Record<string, unknown>)[k], new Date(NOW), loadElanLedgerPolicy());
       if (on.length !== 0) return simWorldFailure(`measured stages still opened ${on.length} unmeasured Rx`);
       return { ok: true };

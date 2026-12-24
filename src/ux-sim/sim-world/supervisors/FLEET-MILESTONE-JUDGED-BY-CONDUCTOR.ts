@@ -150,6 +150,20 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   if (rows12.length !== 3 || !j12 || j12.summary.notMet === 0) {
     return fail('expected-not-met', rows12);
   }
+  // C1: each independently supplied below-target measurement must be recorded as not met.
+  for (const [id, measured] of [
+    ['goals_to_pr_ratio', 0],
+    ['fleet_goals_done_per_hour', 1],
+    ['fleet_fail_ratio', 0.8],
+    ['lands_per_hour', 5],
+  ] as const) {
+    const matches = j12.milestones.filter((m) => m.id === id);
+    const item = matches[0];
+    if (matches.length !== 1 || item?.measured !== measured || item.status !== 'not met' || !item.nextAction) {
+      const reason = `C1 ${id} expected one measurement ${measured} with status not met and a next action, observed ${JSON.stringify(matches)}.`;
+      return { ok: false, reason, diff: reason };
+    }
+  }
   if (j12.milestones.some((m) => m.status === 'not met' && !m.nextAction)) {
     return fail('not-met-missing-next-action', j12.milestones);
   }
@@ -173,6 +187,14 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   }
   if (j13.milestones.some((m) => m.status !== 'not measured' || m.measured !== null || !m.nextAction)) {
     return fail('unreadable-became-number-or-met', j13.milestones);
+  }
+  // E1: an omitted unreadable measurement is not a recorded "not measured" verdict.
+  for (const id of ['goals_to_pr_ratio', 'fleet_goals_done_per_hour', 'fleet_fail_ratio', 'lands_per_hour']) {
+    const matches = j13.milestones.filter((m) => m.id === id);
+    if (matches.length !== 1 || matches[0]?.measured !== null || matches[0]?.status !== 'not measured' || !matches[0]?.nextAction) {
+      const reason = `E1 ${id} expected one unreadable measurement recorded as not measured with a next action, observed ${JSON.stringify(matches)}.`;
+      return { ok: false, reason, diff: reason };
+    }
   }
 
   // 6. Valid harvest events cannot make an unreadable ledger's PR count zero.

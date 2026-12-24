@@ -284,3 +284,19 @@ test('LAND-GATE-REQUIRE-CONTRACT-SCENE: a receipt names the contract-scene verdi
   }));
   expect(readPregateReceipt(dir, { red: true, expectedPr: 32 })?.contractScenes).toBe('red');
 });
+
+
+test('one-main receipts require complete identities and two distinct servers; legacy receipts keep their contract', () => {
+  const dir = makeTempDir('receipt-one-main-');
+  const good = { pr: 1526, head: 'a'.repeat(40), measuredOn: 'b'.repeat(40), servers: ['server-a', 'server-b'], tests: ['src/a.test.ts'], scenes: ['judge/a'] };
+  expect(readPregateReceipt(dir, {}, JSON.stringify(good))).toMatchObject(good);
+  for (const bad of [
+    { pr: undefined }, { pr: '1526' }, { pr: 0 }, { pr: 1.5 },
+    { head: 'a'.repeat(12) }, { measuredOn: 'b'.repeat(12) }, { measuredOn: null },
+    { servers: undefined }, { servers: [] }, { servers: ['server-a'] },
+    { servers: ['server-a', 'server-a'] }, { servers: ['server-a', 'SERVER-A'] },
+    { tests: [3] }, { tests: 'src/a.test.ts' }, { scenes: [null] }, { scenes: 'judge/a' },
+    { servers: ['server-a', '  '] }, { servers: ['  ', 'server-b'] }, { servers: ['server-a', 2] }, { servers: ['a', 'b', 'c'] },
+  ]) expect(readPregateReceipt(dir, {}, JSON.stringify({ ...good, ...bad }))).toBeNull();
+  expect(readPregateReceipt(dir, {}, JSON.stringify({ head: 'old-short-head' }))?.head).toBe('old-short-head');
+});

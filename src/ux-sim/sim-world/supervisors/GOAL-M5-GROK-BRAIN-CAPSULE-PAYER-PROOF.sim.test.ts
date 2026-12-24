@@ -7,5 +7,5 @@ test('M5: Grok capsule runs and the live payer excludes 70%+, recovering after r
   const events: unknown[] = [];
   const ctx = { universeRoot: tmpdir(), recorder: { event(_kind: string, data: unknown) { events.push(data); } } };
   expect(await simWorldScenarios[0]!.run(ctx as unknown as SimWorldScenarioContext)).toEqual({ ok: true });
-  expect(events).toEqual([{ events: ['ping:grok', 'boot:test-fake-llm', 'boot:grok', 'agent:grok', 'verdict:PASS', 'agent:openai', 'verdict:FAIL'] }]);
+  expect(events).toEqual([{ events: ['ping:grok', 'boot:refused', 'boot:grok', 'agent:grok', 'verdict:PASS', 'agent:openai', 'verdict:FAIL'] }]);
 }, 90_000);

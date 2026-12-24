@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRAPH-RUNS-LISTED-FAST": {
+      "expect": "green",
+      "greenSince": "2026-12-24 GRAPH-RUNS-LISTED-FAST",
+      "reason": "Unchanged ended runs need no reread; changed identities and broken hints preserve the unindexed answer."
+    }
+  }
+}

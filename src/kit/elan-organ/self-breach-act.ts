@@ -108,6 +108,8 @@ export interface SelfLever {
   /** SELF-BREACH-SILENCE-AND-RETRY: the lever's own inputs as a short key (e.g. the order-pin limit in force) — a refusal this hour
    *  holds only while the inputs are the same; changed inputs (with the flow target in force) = pulled again. Absent = the target alone. */
   inputKey?(now: Date): string;
+  /** An explicit no-candidates refusal remains in force until this lever's measured inputs change. */
+  holdEmptyWhileUnchanged?: boolean;
 }
 
 export type SelfRowResult = 'intent' | 'pulled' | 'failed' | 'skipped' | 'verified' | 'unverified' | 'escalated' | 'held' | 'unfit';
@@ -171,7 +173,7 @@ export function selfBreachTick(o: {
     return out;
   }
   const flow = o.flow && o.flow.kpi === rule.kpi ? o.flow : null;
-  // Only a measured TRAIN-MANAGER breach with land as the front can select the repair lane.
+  // A land-stage deficit gets the repair lane first; it is not proof that main itself is red.
   const mainRed = actor === 'TRAIN-MANAGER' && flow?.kpi === 'train_throughput' && flow.front === 'land' && breached(flow) === true;
   if (!flow || flow.value === null) { // unmeasured (or another KPI) → never act blind · but say so (QW-3 held row)
     const every = pol.heldEveryMin ?? null;
@@ -203,11 +205,14 @@ export function selfBreachTick(o: {
   const auth = o.authority ?? loadSelfAuthority;
   const hour = rows.filter(r => nowMs - Date.parse(r.at) < HOUR_MS && Date.parse(r.at) <= nowMs);
   const skip = (lever: string, why: string) => { out.skipped.push({ lever, why }); };
-  if (mainRed) for (const l of rule.levers) {
-    if (l.lever !== 'land-repair-lane') skip(l.lever, 'main is the front red — suppressed (the repair lane is the only lever that moves main)');
-  }
-  for (const l of rule.levers) {
-    if (mainRed && l.lever !== 'land-repair-lane') continue;
+  // A land-stage deficit is not itself proof that main is broken. Try the repair lane first;
+  // only its explicit no-candidates answer permits the other authorized, self-checking levers.
+  const ordered = mainRed ? [...rule.levers].sort((a, b) => Number(b.lever === 'land-repair-lane') - Number(a.lever === 'land-repair-lane')) : rule.levers;
+  let repairEmpty = false;
+  for (const l of ordered) {
+    if (mainRed && l.lever !== 'land-repair-lane' && !repairEmpty) {
+      skip(l.lever, 'land is the front red — repair lane has not established that it has no candidates'); continue;
+    }
     const a = auth(AUTHORITY_ORGAN, l.authority);
     if (!a || organId(a.owner) !== organId(actor)) { skip(l.lever, `no authority (coordinator-authority ${AUTHORITY_ORGAN}.${l.authority} owner ${a?.owner ?? 'undeclared'})`); continue; }
     const fn = o.levers[l.lever];
@@ -221,9 +226,16 @@ export function selfBreachTick(o: {
     // SELF-BREACH-SILENCE-AND-RETRY: a refusal holds for the hour only while the inputs are the same (flow target in force ⊕ the
     // lever's own inputKey) — 12-18 the order pin stayed «refused this hour» after the phase moved its limit 4 → 6
     let input: string;
-    try { input = `${flow.target}|${fn.inputKey?.(o.now) ?? ''}`; } catch { input = `${flow.target}|?`; }
-    const refused = hour.filter(r => r.lever === l.lever && r.result === 'failed').at(-1);
-    if (refused && (refused.input === undefined || refused.input === input)) { skip(l.lever, `refused this hour (${refused.at.slice(11, 16)}Z: ${(refused.why ?? '').slice(0, 140)})`); continue; }
+    try { input = `${flow.target}|${fn.inputKey?.(o.now) ?? ''}`; } catch (e) {
+      skip(l.lever, `input read failed — not pulled: ${(e instanceof Error ? e.message : String(e)).slice(0, 140)}`); continue;
+    }
+    const lastOutcome = mine.filter(r => r.result === 'failed' || r.result === 'pulled').at(-1);
+    const refused = lastOutcome?.result === 'failed' ? lastOutcome : undefined;
+    const holdEmpty = fn.holdEmptyWhileUnchanged && refused?.why?.startsWith('nothing for the repair lane — churn heads in the hour:') && refused.input === input;
+    if (refused && (holdEmpty || (hour.includes(refused) && (refused.input === undefined || refused.input === input)))) {
+      if (mainRed && l.lever === 'land-repair-lane' && refused.why?.startsWith('nothing for the repair lane — churn heads in the hour:')) repairEmpty = true;
+      skip(l.lever, `${holdEmpty ? 'refused while inputs unchanged' : 'refused this hour'} (${refused.at.slice(11, 16)}Z: ${(refused.why ?? '').slice(0, 140)})`); continue;
+    }
     const pulls = hour.filter(r => r.lever === l.lever && r.result === 'pulled').length + other.count;
     const budget = a.guards && (demand ??= judgeDemand(o.stateRoot))(l.authority, a.guards, pulls);
     const cap = budget?.cap ?? a.perHourMax;
@@ -248,8 +260,15 @@ export function selfBreachTick(o: {
     try { res = fn.pull({ now: o.now, flow, actor }); } catch (e) { res = { ok: false, why: `lever threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
     const row: SelfRow = { at, actor, kpi: flow.kpi, budget, result: res.ok ? 'pulled' : 'failed', lever: l.lever, value: flow.value, target: flow.target, why: res.why, undo, input };
     append(p, row); rows.push(row); hour.push(row);
-    if (res.ok) { out.pulled.push({ lever: l.lever, why: res.why, undo }); break; }
+    if (res.ok) {
+      out.pulled.push({ lever: l.lever, why: res.why, undo });
+      if (mainRed && l.lever === 'land-repair-lane') for (const held of ordered) {
+        if (held.lever !== l.lever) skip(held.lever, 'land is the front red — repair lane pulled first');
+      }
+      break;
+    }
     out.failed.push({ lever: l.lever, why: res.why });
+    if (mainRed && l.lever === 'land-repair-lane' && res.why.startsWith('nothing for the repair lane — churn heads in the hour:')) repairEmpty = true;
     // SELF-BREACH-SILENCE-AND-RETRY: the same reason N× in a row (since the lever last succeeded) → one hypothesis row per reason
     const n = pol.unfitAfterFailures ?? null;
     if (n !== null) {

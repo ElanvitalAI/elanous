@@ -48,6 +48,11 @@ land-lane-host-dropped:   # RNR-REFRESH-1203 (12-03 착지 슬롯 4→2→1 주�
   match: '^land-lane-host-dropped:'   # src/kit/stage-slots/live.ts laneIncidentKey · 슬롯 크기 = 수호자(stage-slots 배분자) · 착지 줄 = 기차 매니저(I)
   domain: 파이프라인 공급               # A = GUARDIAN · 구독 = 그 영역 C·I(COS·TRAIN-MANAGER·…) 파생
   also: [OP]                          # 착지 슬롯 1 이하 = 착지 20/h 뿌리를 직접 깎는다
+hq-or-spend-unread:   # PAID-CAP-SEES-KEY-SPEND — 오늘 쓴 유료 돈을 못 잰다(잔액·열쇠 사용 둘 다) · 하루 상한이 눈을 감은 상태
+  match: '^hq-or-spend-unread(:|$)'
+  domain: ~                   # 운영 메타(연료관) — owner GUARDIAN · subscribers OP
+  owner: GUARDIAN
+  subscribers: [OP]
 hq-or-balance-low:    # OR-BALANCE-ALERT (0.4.3 P1) — OpenRouter 잔액 경보 (graphs/policies/llm/uses.yaml alerts.openrouter_balance)
   match: '^hq-or-balance-low(:|$)'
   domain: ~                   # 운영 메타(연료관 잔액 경보) — owner GUARDIAN · subscribers OP

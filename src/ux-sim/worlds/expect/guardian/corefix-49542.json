@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/COREFIX-49542": {
+      "expect": "green",
+      "reason": "Guardian verify retains pool write failure and borrowing counts donor membership.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

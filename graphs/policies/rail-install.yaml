@@ -7,7 +7,14 @@
 #    heal = the step's processes are ended on the server; the rail keeps that server on the old build and comes back for it.
 version: 1
 leave_out: none             # Server names, spaces between. HQ is never left out.
+held_disk_free_gb: 20       # A server reserved for its disk alone still takes the install with this much free. One build is 1.8 GB (12-24, fixed AWS server).
+send_source_seconds: 60     # HQ sends one server the missing commit within this time, else that server alone keeps its build (12-24 22:24: a busy server took longer).
 source_wait_seconds: 120    # A server whose copy of the source does not have the commit yet asks again for this long. The others do not wait.
+short_disk_min_free_gb: 5   # The server itself looks once more before it builds: under this it deletes old versions first, and still under it, it steps back.
 box:
   max_processes: 160        # The web screen build starts one worker per core; the largest server has 32. The runaway had 481 + 367.
   memory_percent: 50        # Of the server's memory. Checks and hands share the server with the install.
+old_versions:               # What a server deletes after an install (OLD-INSTALLS-GO). HQ itself is not cleaned here.
+  keep_hours: 12            # A version this young stays, whoever uses it.
+  per_install: 10           # At most this many go after one install, oldest first: 1.4 GB each.
+  max_seconds: 120          # The clean-up runs beside the server's work, not inside the install. After this long it stops; the next one goes on.

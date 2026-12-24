@@ -18,6 +18,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const head = '1db77e25ac2d1a62eb7c430b85617d1d4bb018ec';
       const calls: string[][] = [];
       let count = 13;
+      const wakes: string[] = [];
+      const repairs: string[] = [];
 
       const stamp = (path: string, data: object, offsetMin: number) => {
         const at = new Date(now + offsetMin * minute);
@@ -40,6 +42,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           stamp(p, {}, offsetMin);
         }
         return catchTick(root, at, {
+          surgery: {
+            wake: graph => { wakes.push(graph); return true; },
+            value: () => true,
+            repair: cell => { repairs.push(cell.id); return cell.id; },
+          },
           decisions: [],
           snapshot: { at, count: 0 },
           hosts: () => ['host-a', 'host-b'],
@@ -68,6 +75,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return simWorldFailure(JSON.stringify(r0.result.active), 'Expected Landing rate below target:main active');
       }
 
+      if (!wakes.includes('land-graph') || !repairs.some(id => id.startsWith('HEAL-FIX-LANDING-RATE-BELOW-TARGET-'))) {
+        return simWorldFailure(JSON.stringify({ wakes, repairs }), 'Expected land-graph wake and landing-rate repair cell');
+      }
+
+      // T+5m: the wake did not restore the signal, so the owner-repair rung runs.
+      tick(5);
       const store = openMsgStore(join(root, 'msg/messages.db'));
       let ownerMsgs = 0;
       try {
@@ -79,8 +92,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return simWorldFailure(`ownerMsgs=${ownerMsgs}`, 'Expected 1 owner-repair message to TRAIN-MANAGER');
       }
 
-      // T+5m: still 13/30m -> escalates without calling fail submit
-      tick(5);
       // T+10m: recovers to 25/30m (50/h) -> closes watch episode and incident
       count = 25;
       tick(10);

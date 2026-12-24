@@ -7,7 +7,7 @@
 //                                isolated temp folder removed after run; pre-existing kit/check.json untouched.
 import { parse, stringify } from 'yaml';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
@@ -76,7 +76,21 @@ const LIVE_RECEIPT_EXPECTED_ROWS = [
 ] as const;
 
 function safeTmpBase(): string {
-  return isInsideOpsRoot(tmpdir()) ? join(sep, 'tmp') : tmpdir();
+  return isInsideOpsRoot(tmpdir()) || tmpdir().split(sep).includes('.elanous') ? join(sep, 'tmp') : tmpdir();
+}
+
+// The simulator can redirect HOME while leaving TMPDIR under a symlinked operational
+// tree. Give the real sweep a safe OS temp base and let it own and remove its folder.
+async function sweepWithSafeTemp(deps: ProbeDeps) {
+  const previous = process.env.TMPDIR;
+  const base = safeTmpBase();
+  if (base !== tmpdir()) process.env.TMPDIR = base;
+  try {
+    return await runProbeSweep(deps);
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
 }
 
 function createUserDpapi(tag: number): Dpapi {
@@ -189,6 +203,48 @@ function verifyPowerShellWrapperContract(): void {
   assert.doesNotMatch(ps1, /\bschtasks\b/i, 'ps1 must never invoke schtasks');
 }
 
+// On Linux, an explicitly supplied PowerShell measures the shipped wrapper, not
+// Windows capabilities. Windows DPAPI and the HQ machine remain live-only.
+function verifyLinuxWrapper(): void {
+  const pwsh = process.env.WIN_NATIVE_SWEEP_PWSH;
+  if (process.platform !== 'linux' || !pwsh) return;
+  const root = mkdtempSync(join(safeTmpBase(), 'win-wrapper-'));
+  const bin = join(root, 'bin');
+  const temp = join(root, 'temp');
+  const home = join(root, 'home');
+  const secret = 'SCENE_WRAPPER_SECRET_CANARY_84526';
+  const username = 'SCENE_WRAPPER_USER_CANARY_84526';
+  try {
+    mkdirSync(bin); mkdirSync(temp); mkdirSync(home);
+    symlinkSync(process.execPath, join(bin, 'bun.exe'));
+    const wrapper = fileURLToPath(new URL('../../../../scripts/win/native-live-probe.ps1', import.meta.url));
+    const child = Bun.spawnSync([pwsh, '-NoProfile', '-File', wrapper], {
+      cwd: root,
+      env: { PATH: `${bin}:${process.env.PATH ?? ''}`, HOME: home, XDG_CACHE_HOME: join(home, 'cache'),
+        XDG_CONFIG_HOME: join(home, 'config'), TEMP: temp, TMP: temp, TMPDIR: temp,
+        USERNAME: username, SCENE_TOKEN: secret },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    const output = child.stdout.toString().trim().split(/\r?\n/);
+    const expected = [
+      'SKIP caps (non-win32)', 'SKIP vault-dpapi (non-win32)', 'SKIP path-bridge (non-win32)',
+      'SKIP self-update (non-win32)', 'SKIP mingit (non-win32)',
+      'PASS plugin (installed=1 menu=1 removed=1 remaining=0)', 'SKIP logon (non-win32)',
+      'SUMMARY pass=1 fail=0 skip=6',
+    ];
+    assert.equal(child.exitCode, 0, `Wrapper exit is wrong: expected 0, observed ${child.exitCode}.`);
+    assert.deepEqual(output, expected, `Wrapper receipt is wrong: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(output)}.`);
+    const allOutput = child.stdout.toString() + child.stderr.toString();
+    for (const value of [secret, username]) {
+      assert.equal(allOutput.includes(value), false, `Wrapper leaked a canary: expected absent, observed present=${allOutput.includes(value)}.`);
+    }
+    const remaining = readdirSync(temp);
+    assert.deepEqual(remaining, [], `Wrapper temp cleanup is wrong: expected empty, observed ${JSON.stringify(remaining)}.`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function verifyDirectRun(root: string): void {
   const cwd = mkdtempSync(join(root, 'checkout-'));
   const temp = mkdtempSync(join(root, 'temp-'));
@@ -198,7 +254,7 @@ function verifyDirectRun(root: string): void {
     env: {
       NODE_ENV: 'test', PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
       HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
-      ELANOUS_CONFIG_DIR: root, ELANOUS_STATE_DIR: root, TMPDIR: temp, TMP: temp, TEMP: temp,
+      ELANOUS_CONFIG_DIR: root, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 'explicit', TMPDIR: temp, TMP: temp, TEMP: temp,
     },
     stdout: 'pipe', stderr: 'pipe',
   });
@@ -244,13 +300,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'Seven Windows native capability probes emit literal verdicts and SUMMARY receipt on win32 seams',
     async run(ctx) {
       verifyPowerShellWrapperContract();
+      verifyLinuxWrapper();
       const schtasksCalls: string[][] = [];
-      const sweep = await runProbeSweep(win32Fixture({
+      const sweep = await sweepWithSafeTemp(win32Fixture({
         hasPwsh: true,
         hasPs51: true,
         hasSystemGit: true,
         onSchtasksAttempt: (argv) => schtasksCalls.push([...argv]),
       }));
+      assert.equal(JSON.stringify(sweep.lines), JSON.stringify([...LIVE_RECEIPT_EXPECTED_ROWS]),
+        `Probe receipt differs: expected ${JSON.stringify(LIVE_RECEIPT_EXPECTED_ROWS)}, observed ${JSON.stringify(sweep.lines)}.`);
       assert.deepEqual(sweep.lines, [...LIVE_RECEIPT_EXPECTED_ROWS]);
       assert.equal(sweep.pass, 7);
       assert.equal(sweep.fail, 0);
@@ -262,6 +321,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       // Literal receipt replay check.
       const replayed = parseReceiptLines(sweep.lines);
+      const reversedReceipt = [sweep.lines[1]!, sweep.lines[0]!, ...sweep.lines.slice(2)];
+      let orderError = '';
+      try { parseReceiptLines(reversedReceipt); } catch (error) { orderError = String(error); }
+      assert.match(orderError, /unexpected receipt row order/,
+        `Receipt order is wrong: expected rejection of vault-dpapi before caps, observed ${JSON.stringify(orderError || 'acceptance')}.`);
       assert.equal(replayed.rows.length, 7);
       assert.deepEqual(replayed.summary, { pass: 7, fail: 0, skip: 0 });
       assert.deepEqual(replayed.rows.map((r) => r.row), [...PROBE_ROWS]);
@@ -293,7 +357,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         await verifyLogonBoundary();
         verifyDirectRun(guardRoot);
         // Edge 1: missing pwsh 7 + missing powershell + missing Git → SKIP with reason, other rows continue.
-        const missingTools = await runProbeSweep(win32Fixture({
+        const missingTools = await sweepWithSafeTemp(win32Fixture({
           hasPwsh: false,
           hasPs51: false,
           hasSystemGit: false,
@@ -312,7 +376,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.equal(existsSync(missingTools.tempDir), false);
 
         // Edge 2: bundled MinGit resolves when system Git is absent, and PS 5.1 fallback works when pwsh 7 is absent.
-        const bundledAndPs51 = await runProbeSweep(win32Fixture({
+        const bundledAndPs51 = await sweepWithSafeTemp(win32Fixture({
           hasPwsh: false,
           hasPs51: true,
           hasSystemGit: false,
@@ -346,7 +410,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             throw new Error('unexpected unprotect');
           },
         };
-        const partialFail = await runProbeSweep(win32Fixture({
+        const partialFail = await sweepWithSafeTemp(win32Fixture({
           hasPwsh: true,
           hasPs51: true,
           hasSystemGit: true,

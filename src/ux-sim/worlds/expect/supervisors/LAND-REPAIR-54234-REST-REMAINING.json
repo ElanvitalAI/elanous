@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-54234-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LAND-REPAIR-54234-REST-REMAINING",
+      "reason": "The earlier repair proof still runs and synthetic capsule pregate outcomes distinguish failure, missing status and pass; this is not a live pregate receipt."
+    }
+  }
+}

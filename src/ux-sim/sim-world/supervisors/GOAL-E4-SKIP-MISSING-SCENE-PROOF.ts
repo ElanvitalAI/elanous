@@ -11,14 +11,14 @@ import { openMsgStore } from '../../../msg/msg-store.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import type { SimWorldScenario } from '../types.js';
 
-export async function exercise(root: string, seed: number) {
+export async function exercise(root: string, seed: number, target?: { cell: string; head: string; path: string }) {
   const graphs = resolve(import.meta.dir, '../../../../graphs');
   const agent = lintAgentDir(join(graphs, 'loop-agents/judge-butler'), { triggersDir: join(graphs, 'triggers') }).compiled!;
   const window = loadPipelineContract()!.capsule.successWindow;
   const min = agent.policies.capsule_success_ratio_min!;
   const ledgerPath = join(root, 'receipts.jsonl');
-  const path = 'src/ux-sim/sim-world/supervisors/absent.test.ts';
-  const cell = `SYNTH-E4-${seed}`;
+  const path = target?.path ?? 'src/ux-sim/sim-world/supervisors/absent.test.ts';
+  const cell = target?.cell ?? `SYNTH-E4-${seed}`;
   let now = Date.parse('2026-12-19T00:00:00Z');
   const since = new Date(now).toISOString();
   const step = (agent.scale!.parkMin! + 1) * 60_000;
@@ -56,8 +56,12 @@ export async function exercise(root: string, seed: number) {
     } finally { registry.close(); }
   }
   try {
-    const firstHead = 'a'.repeat(40);
+    const firstHead = target?.head ?? 'a'.repeat(40);
     for (let i = 0; i < 5; i++) await tick(firstHead, `Test filter "./${path}" had no matches in --cwd="."\nother line\nlast line`);
+    if (target) {
+      const expected = `[scene-missing] ${target.cell}@${target.head} — supply and register ${target.path} as a hand cell. E4 resumes when the scene appears or the head changes.`;
+      if (mail.list('TC')[0]?.body !== expected) throw new Error('Incorrect scene supply request');
+    }
     const rows = readCapsuleReceipts(ledgerPath).slice(window);
     const first = { runs, breakerOpen: probe() !== null, supply: mail.list('TC').length, receipts: rows.length,
       verdict: rows[0]?.doorOutcome.verdict, counted: capsuleHealth(rows, window).window, signs };

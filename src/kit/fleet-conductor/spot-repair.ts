@@ -2,18 +2,20 @@ import { gitText, type JobInput } from '../compute-grant/spot-hq.js';
 import type { BatchGoalRow, ConductorDeps } from './graph-nodes.js';
 import { workLimitsStep } from '../../worker/work-limits.js';
 import { hqLaneHead, repairPushRight } from './foreign-pr.js';
+import { idleHours } from './idle-branch.js';
 import type { FleetConductorPolicy } from './index.js';
 
 export type GatewayRepair = { pr: number; branch: string; head: string;
   /** It conflicts with main: the body starts from `start`, HQ's merge of main into the head, with the conflicts marked in the files */ merge?: true; start?: string;
-  /** The fleet took the branch over when its owner left it at this head (`orphan-archived`) */ adopted?: true };
+  /** The fleet took the branch over when its owner left it at this head (`orphan-archived`) */ adopted?: true;
+  /** It is a seat's branch that nobody has moved for a while (idle-branch.ts) */ idle?: true };
 
 export function stillAuthorized(d: ConductorDeps, target: GatewayRepair) {
   const v = d.ports.prView(target.pr);
   const lane = d.ports.hqLaneText?.();
   if (!v || v.isCrossRepository !== false || v.branch !== target.branch || v.head !== target.head ||
       v.title === undefined || lane == null || v.branch === d.policy.ship.base) return false;
-  return repairPushRight(target.pr, { ...v, branch: v.branch, title: v.title, labels: v.labels ?? [] },
+  return repairPushRight(target.pr, { ...v, branch: v.branch, title: v.title, labels: v.labels ?? [], idleHours: () => idleHours(d, { pr: target.pr, branch: v.branch!, head: v.head, title: v.title!, labels: v.labels ?? [] }, true) },
     hqLaneHead(lane, target.pr), d.policy.foreignPr, target.adopted && !v.isDraft ? target.head : undefined).right === 'push';
 }
 
@@ -26,13 +28,13 @@ export const localRepairText = (goal: string, files: string, why?: string | null
   () => `${conflicts?.length ? `HQ already merged main into this folder, and these files conflict: ${conflicts.join(', ')}. Where both sides changed the same lines they hold conflict markers. Resolve every one so that what the pull request does and what main does both still work. Take no test and no assertion of either side away. Run the tests of those files. Do not merge again and leave no marker.\n` : ''}Fix the reported failure within ${files}. Verify and commit locally.\n${why ? `\nWhat was refused, as the board has it (HQ pushes, so skip its steps that push or ask GitHub):\n${why}\n\n` : ''}`);
 
 export function gatewayInput(repo: string, policy: FleetConductorPolicy, id: string, host: string, target: string,
-  goal: BatchGoalRow, model: string | undefined): { input: JobInput; main: string } {
+  goal: BatchGoalRow, model: string | undefined, capsuleKind: 'subagent' | 'child-harness' = 'child-harness'): { input: JobInput; main: string } {
   const git = (...args: string[]) => gitText(repo, args);
   const { remote, base } = policy.ship;
   const mainRef = 'refs/remotes/' + remote + '/' + base;
   const main = git('rev-parse', mainRef);
   const common = { id, host, target, budget: policy.yield.missionDeadlineMin * 60_000 };
-  if (!goal.pr) return { main, input: { ...common, head: main, ref: mainRef, kind: 'fleet-goal', steps: [{ ...goal, model, ...workLimitsStep() }] } };
+  if (!goal.pr) return { main, input: { ...common, ...(capsuleKind === 'subagent' ? { capsule: 'subagent' as const } : {}), head: main, ref: mainRef, kind: 'fleet-goal', steps: [{ ...goal, model, ...workLimitsStep() }] } };
   const repair = goal.gatewayRepair;
   if (!repair || repair.pr !== goal.pr || repair.branch === base) throw Error('Missing gateway repair target');
   const ref = 'refs/heads/' + repair.branch;

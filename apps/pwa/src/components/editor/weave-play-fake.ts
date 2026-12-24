@@ -122,6 +122,7 @@ export function fakePlayDoor(seed: number): FakePlayDoor {
   };
 
   const client: Required<WeavePlayClient> = {
+    compareWeavePlayAb: async () => ({ ok: false, error: 'A/B comparison is unavailable' }),
     playWeave: async (_id, body) => { requests.push(body); return play(body); },
     getWeavePlay: async (_id, playId) => { const p = plays.get(playId); return p ? { ok: true, play: p } : { ok: false, error: 'not-found' }; },
     getWeavePlayAssumptions: async () => FAKE_ASSUMPTIONS,

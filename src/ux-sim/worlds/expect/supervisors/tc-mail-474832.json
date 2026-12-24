@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-474832": {
+      "expect": "green",
+      "greenSince": "0.4.27 TC-MAIL-474832",
+      "reason": "Synthetic COS intake preserves the delegation recovery investigation boundaries."
+    }
+  }
+}

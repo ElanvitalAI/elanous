@@ -122,6 +122,32 @@ test('concurrent Codex and provider pushes reclaim one stale lock and preserve a
   expect(readFileSync(guard, 'utf8')).toBe('flock-v2');
 });
 
+test('interrupted Codex store replacement can be retried without losing another provider', () => {
+  const remoteHome = mkdtempSync(join(tmpdir(), 'oauth-mirror-interrupted-')); roots.push(remoteHome);
+  const dir = join(remoteHome, '.elanous', 'remote-parent-credentials', 'cli-mirror');
+  mkdirSync(dir, { recursive: true });
+  const storePath = join(dir, 'auth.json');
+  writeFileSync(storePath, JSON.stringify({ version: 1, providers: { sentinel: { source: 'fixture' } } }));
+  let script = '', stdin = '';
+  installRemoteCodexCliMirror({ host: 'fixture', cwd: '/tmp' }, [{ account: 'team',
+    elanousAuth: JSON.stringify({ version: 1, providers: { 'openai-codex': { authMode: 'chatgpt', tokens: { accessToken: 'fixture-access', refreshToken: '', refresh_token: '', expiresAt: Date.now() + 4 * 60 * 60_000 } } } }),
+    codexAuth: JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'fixture-access', refresh_token: '', refreshToken: '' } }),
+  }], (_host, command, _timeout, input) => { script = command; stdin = input ?? ''; return { status: 0, stdout: '', stderr: '' }; });
+  const marker = 'fs.renameSync(tmp,p)';
+  expect(script.split(marker)).toHaveLength(2);
+  const cut = script.replace(marker, 'if(p===file)process.kill(process.pid,"SIGKILL");fs.renameSync(tmp,p)');
+  const env = { HOME: remoteHome, PATH: process.env.PATH };
+  const killed = spawnSync('/bin/sh', ['-c', cut], { env, input: stdin, encoding: 'utf8', timeout: 20_000 });
+  expect(killed.status).not.toBe(0);
+  expect(JSON.parse(readFileSync(storePath, 'utf8')).providers).toEqual({ sentinel: { source: 'fixture' } });
+  const retry = spawnSync('/bin/sh', ['-c', script], { env, input: stdin, encoding: 'utf8', timeout: 20_000 });
+  expect(retry.status, retry.stderr).toBe(0);
+  const store = JSON.parse(readFileSync(storePath, 'utf8'));
+  expect(store.providers.sentinel).toEqual({ source: 'fixture' });
+  expect(store.providers['openai-codex:team'].tokens.accessToken).toBe('fixture-access');
+  expect(store.providers['openai-codex:team'].tokens.refreshToken).toBe('');
+}, 30_000);
+
 test('new push waits on the previous version flock without replacing its inode', async () => {
   const remoteHome = mkdtempSync(join(tmpdir(), 'oauth-mirror-mixed-')); roots.push(remoteHome);
   const dir = join(remoteHome, '.elanous', 'remote-parent-credentials', 'cli-mirror');

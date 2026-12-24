@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CRED-RECIPES
+    module: src/ux-sim/sim-world/ops/cred-recipes.ts

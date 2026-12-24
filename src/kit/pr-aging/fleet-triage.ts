@@ -208,6 +208,8 @@ export interface FleetPr {
   readonly landRepairOpen?: boolean;
   readonly leasedBy?: string;
   readonly crossRepo?: boolean;
+  /** Existing person-only policy matched title, label or money path. */
+  readonly personOnly?: boolean;
   /** a review of this head is on file */
   readonly reviewed?: boolean;
 }
@@ -227,6 +229,7 @@ export const factInMain = (f: FleetFacts): boolean => f.inMain || f.patchIdInMai
 /** Hard protections hold every class; soft ones hold judgement classes (a fact class is not a judgement). */
 export function fleetProtections(p: FleetPr, pol: FleetTriagePolicy, closeCellStatuses: readonly string[]): { hard: string[]; soft: string[] } {
   const hard: string[] = [];
+  if (p.personOnly) hard.push('Person review required');
   if (p.leasedBy) hard.push('Active writer lease');
   if (p.queued) hard.push('hq-lane queue');
   if (p.ridingTrain) hard.push('riding the land train');

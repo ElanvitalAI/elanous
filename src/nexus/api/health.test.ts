@@ -131,6 +131,7 @@ describe('/v1/health daemon SHA', () => {
       daemonSha: '31df044b6',
       uptimeMs: expect.any(Number),
       tabs: { total: 0, byStatus: {} },
+      browserApprovalPublicKey: expect.stringMatching(/^-----BEGIN PUBLIC KEY-----/),
       universeRoot: expect.any(String),
       testUniverse: expect.anything(),
       bindHost: 'unknown',

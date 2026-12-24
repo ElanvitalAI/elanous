@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-48405": {
+      "expect": "green",
+      "greenSince": "SC-1798",
+      "reason": "The shipped CLI preserves doctor help and doctor help remedy."
+    }
+  }
+}

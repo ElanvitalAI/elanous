@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/COREFIX-50004": {
+      "expect": "green",
+      "greenSince": "COREFIX-50004",
+      "reason": "Class relay handoff succeeds and stalled acceptance does not block local completion."
+    }
+  }
+}

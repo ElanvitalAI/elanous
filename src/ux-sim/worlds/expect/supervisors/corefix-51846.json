@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51846": {
+      "expect": "green",
+      "reason": "Security and a non-green canary both notify OP once after the deadline; a green canary does not send that notice.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

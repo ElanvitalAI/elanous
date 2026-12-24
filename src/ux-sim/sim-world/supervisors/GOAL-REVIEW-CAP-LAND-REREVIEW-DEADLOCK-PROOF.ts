@@ -2,6 +2,8 @@ import { landRereviewHead } from '../../../agent-substrate/self-review-cli.js';
 import { decideReviewCapPolicy, REVIEW_CAP_R5_LIMIT } from '../../../agent-substrate/review-cap-policy.js';
 import { FAIL_HISTORY_REREVIEW_CODE, loadReviewHoldPolicy, reviewAdmission, type ReviewHoldFacts, type ReviewRecord } from '../../../land-graph/review-hold.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+import { failHistoryCase } from './REVIEW-FAIL-HISTORY-CORE-REREVIEW-PROOF.js';
+import { measureReviewDoors } from './review-cap-land-door-proof.js';
 
 export function deadlockScene(mutation = false) {
   const policy = loadReviewHoldPolicy();
@@ -24,7 +26,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-REVIEW-CAP-LAND-REREVIEW-DEADLOCK-PROOF', title: 'Land-required head gets one review past the closed-r1 cap',
   async run(ctx) {
     const live = deadlockScene(), mutated = deadlockScene(true);
-    ctx.recorder.event('review.cap-land-rereview', { live, mutated });
+    const blockedTicks = Array.from({ length: 5 }, () => deadlockScene(true));
+    ctx.recorder.event('review.cap-land-rereview', { live, mutated, blockedTicks });
+    if (!blockedTicks.every(tick => tick.before && !tick.allowed && !tick.after)) return simWorldFailure(
+      `E1: five ticks without the cap exception must remain review-required and blocked; expected five blocked ticks, observed ${JSON.stringify(blockedTicks)}.`,
+    );
+    // Unlike an unreadable file list, this core path does not have an independent gate-code hold.
+    // The paired no-FAIL case distinguishes the fail-history requirement from other holds.
+    const history = failHistoryCase().observed;
+    if (history.c1 !== 'review-required' || !history.c1Code) return simWorldFailure(
+      `A core PR with an earlier FAIL needs a fail-history review; expected review-required with its code, observed ${history.c1} with code ${history.c1Code}.`,
+    );
+    if (history.e2 !== 'admit:not-required') return simWorldFailure(
+      `The same core PR without a FAIL must not need review; expected admit:not-required, observed ${history.e2}.`,
+    );
+    if (history.e1 !== 'admit:not-required') return simWorldFailure(
+      `An edge-only PR with an earlier FAIL must not need a core rereview; expected admit:not-required, observed ${history.e1}.`,
+    );
+    try { await measureReviewDoors(); } catch (error) {
+      return simWorldFailure(error instanceof Error ? error.message : String(error));
+    }
     const ok = live.before && live.allowed && live.after && mutated.before && !mutated.allowed && !mutated.after;
     return ok ? { ok: true } : simWorldFailure(
       `Expected only the live review to clear the cap and land hold. Observed ${JSON.stringify({ live, mutated })}`,

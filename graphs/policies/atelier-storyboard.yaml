@@ -5,10 +5,17 @@ step: 0.5
 fps: 24
 regen_max: 2
 confirm_over_usd: 1
+empty_lock_stale_ms: 60000
+# Proposal only; spending requires the matching owner decision in the decision ledger.
+scheduled_budget_usd: null
+# Separately confirmed owner decision; this proposal is not spending authority.
+scheduled_daily_budget_usd: null
 concurrency: 1
 long_edge: 1280
 preview_bytes: 67108864
 window: { width: 1380, height: 900 }
+# A single directory selected by the person; null means no folder is watched.
+product_photo_folder: null
 output_folder: storyboards
 files: { board: shotlist.yaml, photo: product.png, edl: storyboard.edl, latest: latest }
 shot_sources: [own-key, subscription]

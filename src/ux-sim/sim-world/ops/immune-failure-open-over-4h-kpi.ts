@@ -1,6 +1,7 @@
 // IMMUNE-FAILURE-OPEN-OVER-4H-KPI — failure_open_over_4h KPI row and single incident-convening on breach
 import { deepStrictEqual, equal, match } from 'node:assert/strict';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { loadLiaisonMap } from '../../../kit/liaison/index.js';
 import { join } from 'node:path';
 import { loadElanLedgerPolicy, readRx, rxPath } from '../../../kit/elan-ledger/index.js';
 import { failures, recordFailure } from '../../../kit/failure-inbox/index.js';
@@ -35,6 +36,79 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         .filter(r => r.kpi === 'failure_open_over_4h');
 
       try {
+        // Each sealed promise is exercised independently through the shipped council node.
+        const cases = [
+          { part: 'C1.1', event: 'designation', expect: 'at_most' },
+          { part: 'C1.2', event: 'overdue', expect: 'row' },
+          { part: 'C1.3', event: 'overdue', expect: 'summons' },
+          { part: 'E1.1', event: 'boundary', expect: 'zero' },
+          { part: 'E1.2', event: 'overdue', expect: 'row' },
+          { part: 'E1.3', event: 'overdue', expect: 'summons' },
+          { part: 'U1.1', event: 'overdue', expect: 'row' },
+          { part: 'U1.2', event: 'overdue', expect: 'summons' },
+        ] as const;
+        const caseErrors: string[] = [];
+        for (const c of cases) {
+          try {
+          const caseRoot = join(root, 'sealed', c.part);
+          mkdirSync(caseRoot, { recursive: true });
+          let caseNow = start;
+          const caseIo: CouncilIo = { ...io, now: () => caseNow };
+          const caseTick = (operation: string, outputs = {}) => runCapacityCouncil(
+            { nodeInput: { operation }, input: { vars: { stateRoot: caseRoot } }, outputs }, caseIo,
+          );
+          const check = (description: string, observed: unknown, expected: unknown) => {
+            if (JSON.stringify(observed) !== JSON.stringify(expected)) {
+              throw new Error(`${c.part} ${description}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+            }
+          };
+          if (c.event === 'designation') {
+            const kpis = loadLiaisonMap()?.actors.get('RUN-DOCTOR')?.kpis;
+            check('RUN-DOCTOR KPI designation is wrong', kpis?.failure_open_over_4h ?? null, c.expect);
+            continue;
+          }
+          recordFailure(`Sealed ${c.part}`, { kind: 'loop' }, caseRoot, start);
+          caseNow = start + 4 * 60 * 60_000;
+          await caseTick('gather');
+          const baselineAct = await caseTick('act');
+          await caseTick('minutes', { act: baselineAct });
+          if (c.event === 'overdue') caseNow++;
+          const gathered = await caseTick('gather');
+          const checked = JSON.parse(readFileSync(join(councilHomeOf(caseRoot), 'checked.json'), 'utf8'));
+          const subject = failures(caseRoot)[0]!.id;
+          if (c.expect === 'zero') {
+            check('exactly four hours was counted overdue', checked.failureKpi.value, 0);
+            check('exactly four hours was counted by the KPI query', failureNumbers(caseRoot, caseNow).failure_open_over_4h, 0);
+            check('exactly four hours caused a summons', checked.failureSummons, false);
+          } else if (c.expect === 'row') {
+            check('overdue KPI value is wrong', checked.failureKpi.value, 1);
+            check('overdue KPI row is wrong', checked.failureKpi, {
+              kpi: 'failure_open_over_4h', value: 1, target: 0, breached: true, subjects: [subject],
+            });
+          } else {
+            check('overdue failure did not convene the council', gathered.due, 1);
+            check('overdue failure did not trigger a summons', checked.failureSummons, true);
+            const act = await caseTick('act');
+            await caseTick('minutes', { act });
+            const rows = readRx(rxPath(caseRoot, 'organ', { organ: 'tc' }, loadElanLedgerPolicy()))
+              .filter(r => r.kpi === 'failure_open_over_4h');
+            check('summons count is wrong', rows.length, 1);
+            check('summons owner is wrong', rows[0]?.actor ?? null, 'RUN-DOCTOR');
+          }
+          } catch (error) {
+            caseErrors.push(error instanceof Error ? error.message : String(error));
+          }
+        }
+        if (caseErrors.length) {
+          // Equal failures share one product behavior; report every affected part on the first line.
+          const groups = new Map<string, string[]>();
+          for (const error of caseErrors) {
+            const space = error.indexOf(' ');
+            const detail = error.slice(space + 1);
+            groups.set(detail, [...(groups.get(detail) ?? []), error.slice(0, space)]);
+          }
+          throw new Error([...groups].map(([detail, parts]) => `${parts.join(', ')} ${detail}`).join('; ') + '.');
+        }
         // 1. At exactly 4h, failure is not overdue (> 4h): KPI is 0 and no summons.
         recordFailure('Synthetic stalled repair', { kind: 'loop' }, root, start);
         now = start + 4 * 60 * 60_000;
@@ -103,7 +177,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         });
         return { ok: true };
       } catch (error) {
-        return simWorldFailure(String(error), 'immune-failure-open-over-4h-kpi failed');
+        return simWorldFailure(error instanceof Error ? error.message : String(error), 'immune-failure-open-over-4h-kpi failed');
       }
     },
   },

@@ -30,7 +30,10 @@ import {
   type FeedbackEnvelope,
 } from '../../feedback/envelope.js';
 
-import { isBinary, resolveSafe } from './path-guard.js';
+import { resolve as resolvePath } from 'node:path';
+import { conversationAttachment } from '../../browser-shared/browser-file-authority.js';
+import { attachedFilePath } from '../attachment-store.js';
+import { isBinary, refuseSensitive, resolveSafe } from './path-guard.js';
 import { ToolSafetyError, type DaemonToolDispatchCtx } from './types.js';
 import { debug } from '../../debug/log.js';
 import { resolveReadPathArg, READ_PATH_SCHEMA_PROPS } from '../../agent/read-args.js';
@@ -69,7 +72,8 @@ export function buildReadTool(): LLMToolSpec {
     name: 'Read',
     description:
       'Read a single file from the daemon machine, returning its UTF-8 contents. ' +
-      'Path is resolved relative to the daemon\'s tool-cwd. Paths escaping that ' +
+      'Path is resolved relative to the daemon\'s tool-cwd. A file the person attached in ' +
+      'this conversation (the path in an «[attached]» line) is readable too. Other paths escaping that ' +
       'cwd, paths matching credential / key deny-list patterns (.ssh/, .env, *.pem, ' +
       'id_rsa, etc.), and binary files are refused. Files larger than 10 MB return ' +
       'the first 10 MB with `truncated: true`.',
@@ -92,7 +96,13 @@ export async function dispatchRead(
   if (!inputPath) {
     throw new ToolSafetyError('path-traversal', 'file_path (or legacy path) arg must be a non-empty string');
   }
-  const safe = resolveSafe(inputPath, ctx.cwd);
+  // CHAT-READS-ATTACHED-FILE: the chat names the file a person attached by its path in the attachment store, outside the cwd.
+  // The path alone opens nothing: the service itself noted which file a person attached in which conversation.
+  const attached = attachedFilePath(inputPath);
+  if (attached && !(ctx.sessionId && conversationAttachment(ctx.sessionId, resolvePath(inputPath)))) {
+    throw new ToolSafetyError('path-traversal', `${inputPath} escapes cwd: it was not attached in this conversation since Elanous last started. Ask the person to attach the file again.`);
+  }
+  const safe = attached ? refuseSensitive(inputPath, attached) : resolveSafe(inputPath, ctx.cwd);
   const stat = statSync(safe);
   if (!stat.isFile()) {
     throw new ToolSafetyError('path-traversal', `${inputPath} is not a regular file`);

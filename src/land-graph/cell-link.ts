@@ -64,8 +64,8 @@ export interface CellRefs {
 }
 
 /** Cells a PR names on its «칸» lines (strong) and in its title (whole token). Pure. */
-export function cellRefs(pr: Pick<PrInfo, 'title' | 'body'>, items: readonly Pick<ChecklistItem, 'id'>[]): CellRefs {
-  const ids = new Set(items.map(i => i.id));
+export function cellRefs(pr: Pick<PrInfo, 'title' | 'body'>, items: readonly Pick<ChecklistItem, 'id'>[], known?: ReadonlySet<string>): CellRefs {
+  const ids = known ?? new Set(items.map(i => i.id));
   const found: CellRefs['found'] = []; const unknown: string[] = [];
   const add = (id: string, basis: 'cell-ref' | 'title') => { if (!found.some(f => f.id === id)) found.push({ id, basis }); };
   for (const line of (pr.body ?? '').split(/\r?\n/u)) {
@@ -88,14 +88,18 @@ export function cellRefs(pr: Pick<PrInfo, 'title' | 'body'>, items: readonly Pic
  *  DSP-OBSERVE-HOT-PATH: the word-bounded regex can only match where the id is a substring — that test runs first, so a board of
  *  5k cells × every open PR (green-triage lanes · DSP's work-next door) builds a RegExp only for the few ids the branch holds. */
 export function branchCellIds(headRef: string | null | undefined, ids: Iterable<string>): string[] {
-  if (!headRef) return [];
-  const ref = headRef.toLowerCase();
-  return [...ids].filter(id => {
-    if (id.length < 6) return false;
-    const low = id.toLowerCase();
-    return ref.includes(low) && new RegExp(`(?<![a-z0-9])${esc(low)}(?![a-z0-9])`).test(ref);
-  });
+  return headRef ? branchIds(headRef, lowIds(ids)) : [];
 }
+type LowId = readonly [id: string, low: string];
+const lowIds = (ids: Iterable<string>): LowId[] => [...ids].filter(id => id.length >= 6).map(id => [id, id.toLowerCase()]);
+function branchIds(headRef: string, ids: readonly LowId[]): string[] {
+  const ref = headRef.toLowerCase();
+  return ids.filter(([, low]) => ref.includes(low) && new RegExp(`(?<![a-z0-9])${esc(low)}(?![a-z0-9])`).test(ref)).map(([id]) => id);
+}
+
+/** BOARD-READ-ONCE: a board's ids as {@link prCellBinding} asks for them, worked out once for all the PRs asked against it. */
+export interface BoardIds { readonly ids: ReadonlySet<string>; readonly low: readonly LowId[] }
+export const boardIds = (items: readonly Pick<ChecklistItem, 'id'>[]): BoardIds => { const ids = new Set(items.map(i => i.id)); return { ids, low: lowIds(ids) }; };
 
 // ── JUDGE-GREEN-PR-BINDING (11-28 · eln OP caught 2 wrong greens · the day scan found 12 more) ─────────────────────────
 // A cell's evidence that merely mentions «#N» never binds the PR to the cell: «#40622 is unrelated, NOT proof», the
@@ -131,13 +135,13 @@ const LIST_LINE = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?(?:등록|하위|자식|포함
 
 /** What a PR says about itself, against the release's cell ids. Pure. */
 export function prCellBinding(pr: { readonly title: string; readonly body?: string | null; readonly headRef?: string | null }, items: readonly Pick<ChecklistItem, 'id'>[], pipeline: readonly string[] = [],
-  evidence: readonly string[] = []): PrCellBinding {
-  const ids = new Set(items.map(i => i.id));
+  evidence: readonly string[] = [], board: BoardIds = boardIds(items)): PrCellBinding {
+  const { ids } = board;
   const body = (pr.body ?? '').split(/\r?\n/u).map(l => { const m = LIST_LINE.exec(l); return m ? `칸: ${m[1]}` : l; }).join('\n');
-  const refs = cellRefs({ title: '', body }, items);
+  const refs = cellRefs({ title: '', body }, items, ids);
   const declared = refs.found.map(f => f.id);
   const title = [...new Set((pr.title.match(ID_TOKEN) ?? []).filter(t => ids.has(t)))];
-  return { declared, title, branch: branchCellIds(pr.headRef, ids), pipeline: [...new Set(pipeline)],
+  return { declared, title, branch: pr.headRef ? branchIds(pr.headRef, board.low) : [], pipeline: [...new Set(pipeline)],
     selfDeclared: declared.length > 0 || refs.unknown.length > 0, evidence: [...new Set(evidence)] };
 }
 

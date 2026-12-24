@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OFFICE-DEMO-THREE-PANE-VIEW": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Three-pane desktop view renders 3 live PC streams with step labels, handles stream drop/reconnect and stopped badges, and produces one consolidated result sheet."
+    }
+  }
+}

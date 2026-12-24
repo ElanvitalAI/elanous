@@ -5,7 +5,9 @@ import { useRouter } from 'next/navigation';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { DESKTOP_MENU_TREE, useDesktopShell } from '@/lib/desktop-menu-tree';
 import { useFocusTrap } from '@/lib/use-focus-trap';
-import { commandItems, filterCommands, nextAttention, paletteKeyLabel, type CommandItem } from '@/lib/desktop-command-k';
+import { oneBox, browserSources, paletteSource, nextAttentionRow, paletteKeyLabel, composingEnter, type OneBoxRow } from '../../../../../src/one-box';
+import { loadOneBoxSources, runNativeOneBox, EMPTY_BROWSER_SOURCES, ONE_BOX_POLICY } from '@/lib/one-box-native';
+import { useWords } from '@/lib/screen-words';
 import type { HomeBody, RouteProject } from '@/lib/desktop-home';
 import { desktopEntryShown } from '../../../../../src/maturity/desktop-menu-tree';
 import { DESKTOP_UTILITIES } from '@/lib/desktop-utilities';
@@ -18,6 +20,8 @@ export const COMMAND_K_CHIP_CLASS = 'fixed bottom-14 left-1 z-20 w-12 truncate r
  *  the first tab or the composer. There the chip is not drawn; ⌘K still opens the palette. */
 export function DesktopCommandPalette({ compact = false }: { compact?: boolean } = {}) {
   const shell = useDesktopShell();
+  const words = useWords();
+  const [nativeSources, setNativeSources] = useState(EMPTY_BROWSER_SOURCES);
   const { client } = useDaemon();
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -30,10 +34,12 @@ export function DesktopCommandPalette({ compact = false }: { compact?: boolean }
   const menu = useMemo(() => DESKTOP_MENU_TREE.menu.filter(item => desktopEntryShown(item, shell)), [shell]);
   // DESKTOP-UTILITIES-MENU — every shown utility of the registry is a palette row (kind «utility»).
   const utilities = useMemo(() => utilityCommandItems(DESKTOP_UTILITIES, shell), [shell]);
-  const items = useMemo(() => [...commandItems(menu, projects, cards), ...utilities], [menu, projects, cards, utilities]);
-  const visible = filterCommands(items, query);
+  const sources = useMemo(() => [paletteSource(menu, projects, cards, utilities), ...browserSources(nativeSources)], [menu, projects, cards, utilities, nativeSources]);
+  const visible = oneBox(query, sources, ONE_BOX_POLICY.palette_max, words('Ask AI'));
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (refreshNative = true) => {
+    // Local browser rows do not wait for the daemon's project/decision replies.
+    if (refreshNative) void loadOneBoxSources().then(setNativeSources).catch(() => setNativeSources(EMPTY_BROWSER_SOURCES));
     const [p, h] = await Promise.allSettled([
       client.fetchJson<{ projects?: RouteProject[] }>('/v1/projects'),
       client.fetchJson<HomeBody>('/v1/desktop/home'),
@@ -43,40 +49,33 @@ export function DesktopCommandPalette({ compact = false }: { compact?: boolean }
     setProjects(nextProjects);
     setCards(nextCards);
     setError(p.status === 'rejected' || h.status === 'rejected' || (h.status === 'fulfilled' && !h.value.needsYou.ok) ? 'Some results could not be loaded.' : '');
-    return [...commandItems(menu, nextProjects, nextCards), ...utilities];
+    return oneBox('', [paletteSource(menu, nextProjects, nextCards, utilities)], ONE_BOX_POLICY.palette_max);
   }, [client, menu, utilities]);
-  useEffect(() => {
-    if (!shell.desktop) return;
-    const onFocus = () => { void load(); };
-    onFocus();
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [shell.desktop, load]);
-
-  const go = (item: CommandItem) => {
+  const go = (item: OneBoxRow) => {
     setOpen(false); setQuery('');
-    // A full arrival binds the project and makes the Home decision focus run after its data loads.
-    if (item.kind === 'project' || item.kind === 'decision') window.location.assign(`/app${item.href}`);
-    else router.push(item.href as never);
+    const action = item.action;
+    if (action.type !== 'route') { runNativeOneBox(action); return; }
+    if (action.arrival) window.location.assign(`/app${action.href}`);
+    else router.push(action.href as never);
   };
   useEffect(() => {
     if (!shell.desktop) return;
     const onKey = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
       if (event.key.toLowerCase() === 'k') {
-        event.preventDefault(); event.stopPropagation(); setQuery(''); setSelected(0); setOpen(value => !value); void load();
+        event.preventDefault(); event.stopPropagation(); setQuery(''); setSelected(0); setOpen(!open); if (!open) void load();
       } else if (event.key.toLowerCase() === 'j') {
         event.preventDefault(); event.stopPropagation();
         const current = window.location.pathname.replace(/^\/app/, '') + window.location.hash;
-        void load().then(fresh => {
-          const next = nextAttention(fresh, current);
+        void load(false).then(fresh => {
+          const next = nextAttentionRow(fresh, current);
           if (next) go(next); else { setQuery('decision'); setOpen(true); }
         });
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [shell.desktop, load, router]);
+  }, [shell.desktop, load, router, open]);
   useEffect(() => { setSelected(0); }, [query]);
   // 12-12 Windows onboarding run: «Search ⌘K» on a Windows PC — the chip names the key this computer has (set after mount: no SSR guess)
   const [paletteKey, setPaletteKey] = useState<string | null>(null); // unknown until mounted — no key shown rather than a wrong one
@@ -85,18 +84,19 @@ export function DesktopCommandPalette({ compact = false }: { compact?: boolean }
   return <>
     {/* BROWSER-PICK-MULTI-UX-1213 — the chip lives in the rail column (above its bottom row), never over the page: at
         left-12 it covered the usage bar, the palette's last row and the canvas's left edge. The key alone fits the icon rail. */}
-    {!compact && <button type="button" data-el="desktop.command-k.chip" onClick={() => { setQuery(''); setSelected(0); setOpen(true); void load(); }} className={COMMAND_K_CHIP_CLASS} aria-label="Search commands" title={paletteKey ? `Search ${paletteKey}` : 'Search'}>{paletteKey ?? 'Search'}</button>}
+    {!compact && <button type="button" data-el="desktop.command-k.chip" onClick={() => { setQuery(''); setSelected(0); setOpen(true); void load(); }} className={COMMAND_K_CHIP_CLASS} aria-label={words('Search commands')} title={paletteKey ? `Search ${paletteKey}` : 'Search'}>{paletteKey ?? 'Search'}</button>}
     {open && <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 p-4 pt-[10vh]" onMouseDown={e => { if (e.target === e.currentTarget) setOpen(false); }}>
-      <div ref={trap} role="dialog" aria-modal="true" aria-label="Search commands" className="w-full max-w-xl rounded-lg border border-border bg-background p-3 shadow-xl" onKeyDown={e => {
+      <div ref={trap} role="dialog" aria-modal="true" aria-label={words('Search commands')} className="w-full max-w-xl rounded-lg border border-border bg-background p-3 shadow-xl" onKeyDown={e => {
+        if (composingEnter({ key: e.key, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode })) { e.preventDefault(); return; }
         if (e.key === 'Escape') { e.preventDefault(); setOpen(false); }
         if (e.key === 'ArrowDown') { e.preventDefault(); setSelected(i => Math.min(i + 1, visible.length - 1)); }
         if (e.key === 'ArrowUp') { e.preventDefault(); setSelected(i => Math.max(i - 1, 0)); }
         if (e.key === 'Enter' && visible[selected]) { e.preventDefault(); go(visible[selected]!); }
       }}>
-        <input aria-label="Search commands, projects, and decisions" value={query} onChange={e => setQuery(e.target.value)} className="w-full rounded border border-border bg-background p-2" placeholder="Search commands, projects, utilities, and decisions" />
-        {error && <p role="status" className="p-2 text-sm text-muted-foreground">{error}</p>}
-        <ul className="max-h-[60vh] overflow-y-auto" aria-label="Results">
-          {visible.map((item, index) => <li key={`${item.kind}:${item.href}`}><button type="button" onMouseEnter={() => setSelected(index)} onClick={() => go(item)} className={`flex w-full justify-between rounded p-2 text-left ${selected === index ? 'bg-muted' : ''}`}><span>{item.label} <small className="text-muted-foreground">{item.kind}</small></span>{item.shortcut && <kbd>{item.shortcut}</kbd>}</button></li>)}
+        <input aria-label={words('Search commands, projects, and decisions')} value={query} onChange={e => setQuery(e.target.value)} className="w-full rounded border border-border bg-background p-2" placeholder={words('Search commands, projects, utilities, and decisions')} />
+        {error && <p role="status" className="p-2 text-sm text-muted-foreground">{words(error)}</p>}
+        <ul className="max-h-[60vh] overflow-y-auto" aria-label={words('Results')}>
+          {visible.map((item, index) => <li key={item.id}><button type="button" onMouseEnter={() => setSelected(index)} onClick={() => go(item)} className={`flex w-full justify-between rounded p-2 text-left ${selected === index ? 'bg-muted' : ''}`}><span className="flex min-w-0 items-center gap-2"><small className="shrink-0 rounded bg-background px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">{words(item.kind)}</small><span className="truncate">{words(item.title)}</span></span>{item.detail && <small>{words(item.detail)}</small>}</button></li>)}
         </ul>
         {!visible.length && <p className="p-2 text-sm text-muted-foreground">No matching results.</p>}
       </div>

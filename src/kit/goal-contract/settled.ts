@@ -3,9 +3,12 @@ import { parse } from 'yaml';
 import type { GoalContract, GoalProof } from './index.js';
 
 export interface SettlementEvidence {
+  readonly redTestPassed?: boolean;
   readonly passedCoreRows?: ReadonlySet<string>;
   readonly passedProofs: ReadonlySet<string>;
   readonly passedUniverseRows?: ReadonlySet<string>;
+  /** Scene receipts establish that a run passed, not that it measured a particular row. */
+  readonly passedSceneRows?: ReadonlySet<string>;
   /** The world the contract names as its sim device is on main. */
   readonly deviceRegistered?: boolean;
   readonly reviewCoreClear?: boolean;
@@ -15,11 +18,16 @@ export interface SettlementEvidence {
 
 export const proofKey = (proof: GoalProof): string => `${proof.kind}:${proof.ref}`;
 
+const rowPassed = (row: { id: string; proof: GoalProof }, evidence: SettlementEvidence): boolean =>
+  sceneRef(row.proof) ? evidence.passedProofs.has(proofKey(row.proof)) && evidence.passedSceneRows?.has(row.id) === true
+    : evidence.passedProofs.has(proofKey(row.proof));
+
 const checks = {
   core: (contract: GoalContract, evidence: SettlementEvidence) => contract.core.length > 0 && contract.core.every(row =>
-    evidence.passedCoreRows?.has(row.id) || evidence.passedProofs.has(proofKey(row.proof))),
+    evidence.passedCoreRows?.has(row.id) || rowPassed(row, evidence)),
   sim: (contract: GoalContract, evidence: SettlementEvidence) => {
     if (!contract.sim) return false;
+    if (contract.red_test) return evidence.redTestPassed === true && evidence.deviceRegistered === true;
     return contract.core.some(row => evidence.passedCoreRows?.has(row.id) && onDevice(contract, evidence, row.proof)) ||
       proofRows(contract).some(row => onDevice(contract, evidence, row.proof) && evidence.passedProofs.has(proofKey(row.proof)));
   },
@@ -27,7 +35,7 @@ const checks = {
   universe: (contract: GoalContract, evidence: SettlementEvidence) => !!contract.universe?.length && contract.universe.every(row =>
     row.proof.kind === 'synthetic' && !sceneRef(row.proof)
       ? evidence.passedUniverseRows?.has(row.id) === true
-      : evidence.passedProofs.has(proofKey(row.proof))),
+      : rowPassed(row, evidence)),
   review_core: (_: GoalContract, evidence: SettlementEvidence) => evidence.reviewCoreClear === true,
   security: (_: GoalContract, evidence: SettlementEvidence) => evidence.securityClear === true,
 };
@@ -50,8 +58,8 @@ function onDevice(contract: GoalContract, evidence: SettlementEvidence, proof: G
   return !!sceneRef(proof)?.startsWith(prefix) || (evidence.deviceRegistered === true && !!proof.planned?.startsWith(prefix));
 }
 
-function allPassed(rows: readonly { proof: GoalProof }[], evidence: SettlementEvidence): boolean {
-  return rows.length > 0 && rows.every(row => evidence.passedProofs.has(proofKey(row.proof)));
+function allPassed(rows: readonly { id: string; proof: GoalProof }[], evidence: SettlementEvidence): boolean {
+  return rows.length > 0 && rows.every(row => rowPassed(row, evidence));
 }
 
 export function proofRows(contract: GoalContract) {
@@ -59,7 +67,8 @@ export function proofRows(contract: GoalContract) {
 }
 
 export function sceneRef(proof: GoalProof): string | undefined {
-  if (proof.kind === 'sim') return proof.ref;
+  // The whole command of exactly one scene names that scene. Anything more in it (a second run, a flag that changes the result) stays unread, so nothing asked for is dropped.
+  if (proof.kind === 'sim') return /^(?:eln|elanous) sim run (['"]?)([\w-]+\/[A-Z][A-Z0-9-]*)\1(?:\s+--cell\s+[A-Z][A-Z0-9-]*)?\s*$/.exec(proof.ref)?.[2] ?? proof.ref;
   if (proof.kind === 'synthetic') return /^(?:eln|elanous) sim run ['"]?([\w-]+\/[A-Z][A-Z0-9-]*)\b/.exec(proof.ref)?.[1];
 }
 
@@ -69,7 +78,7 @@ export function sceneRef(proof: GoalProof): string | undefined {
 export function settlementGaps(contract: GoalContract, evidence: SettlementEvidence, slot: string): string[] {
   const clip = (s: string): string => (s.length > 80 ? `${s.slice(0, 79)}…` : s);
   const item = (row: { id: string; proof: GoalProof }): string => `${row.id} ${row.proof.kind} ${clip(sceneRef(row.proof) ?? row.proof.ref)}`;
-  const passed = (row: { proof: GoalProof }): boolean => evidence.passedProofs.has(proofKey(row.proof));
+  const passed = (row: { id: string; proof: GoalProof }): boolean => rowPassed(row, evidence);
   switch (slot) {
     case 'core':
       return contract.core.length ? contract.core.filter(row => !evidence.passedCoreRows?.has(row.id) && !passed(row)).map(item) : ['no core row'];
@@ -96,7 +105,7 @@ export function settlementGaps(contract: GoalContract, evidence: SettlementEvide
 export function settledFromContract(contract: GoalContract, evidence: SettlementEvidence) {
   if (!order) return { settled: false, missing: ['policy'], next: 'Repair the settled policy' };
   const docsScene = evidence.docsOnly && contract.edges_none_reason && contract.core.some(row =>
-    row.proof.kind === 'sim' && row.proof.status === 'exists' && row.proof.ref === policy?.docs_check_scene && evidence.passedProofs.has(proofKey(row.proof)));
+    row.proof.kind === 'sim' && row.proof.status === 'exists' && row.proof.ref === policy?.docs_check_scene && rowPassed(row, evidence));
   const missing = order.filter(slot => !(docsScene && (slot === 'sim' || slot === 'edges' || slot === 'universe')) && !checks[slot](contract, evidence));
   return { settled: !missing.length, missing, next: missing[0] === 'security' ? 'Complete security review' : missing.length ? `Complete ${missing[0]}` : null };
 }

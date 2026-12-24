@@ -1,5 +1,5 @@
 apiVersion: elanous.dev/graph/v2
-graph: { id: weave-play-demo, version: 1.0.0, layer: flow, purpose: Read a shared link, decide whether it is worth posting, post a short note to the team channel }
+graph: { id: weave-play-demo, version: 1.0.0, layer: flow, purpose: 'Read a shared link, decide whether it is worth posting, post a short note to the team channel' }
 loop:
   root: workflow
   stage: live

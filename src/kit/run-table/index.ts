@@ -57,7 +57,7 @@ interface LedgerGoal {
 }
 interface LedgerBatch {
   id: string; host: string; goals: string[]; at: string; state: string; resourceBody?: string; executionPath?: string; brain?: { model?: string } | null; brainRan?: string;
-  missionVerifiedAt?: string | null; lastReplyAt?: string; repairHeads?: Record<string, string>; shipping?: true; adopted?: { endedAt?: string }; finishedAt?: string; outcomes?: { goal: string; class: string; reason: string; wallMin: number | null; body: string; walk?: string; brainRan?: string }[]; produced?: Record<string, string>;
+  missionVerifiedAt?: string | null; lastReplyAt?: string; repairHeads?: Record<string, string>; shipping?: true; splitPending?: string; adopted?: { endedAt?: string }; finishedAt?: string; outcomes?: { goal: string; class: string; reason: string; wallMin: number | null; body: string; walk?: string; brainRan?: string }[]; produced?: Record<string, string>;
 }
 export interface RunLedger { readonly goals: Readonly<Record<string, LedgerGoal>>; readonly batches: Readonly<Record<string, LedgerBatch>> }
 export interface ConductorPart { readonly at: string; readonly runs: readonly RunRow[]; readonly waits: readonly RunWait[]; readonly ended: readonly RunEnd[]; readonly walks?: Omit<Walked, 'rates'> }
@@ -78,7 +78,7 @@ export function conductorPart(l: RunLedger, now: Date, p: Pick<RunTablePolicy, '
       if (g?.batch && g.batch !== b.id) continue;   // it runs in another batch now
       runs.push({
         goal: id, kind: g?.kind ?? 'unknown', body: bodyOf(b), host: b.host, brain: brainOf(b), batch: b.id,
-        step: b.shipping ? 'shipping' : b.adopted?.endedAt ? 'ended' : b.missionVerifiedAt === null ? 'starting' : 'working',
+        step: b.shipping ? 'shipping' : b.splitPending ? 'answered, HQ has not taken it' : b.adopted?.endedAt ? 'ended' : b.missionVerifiedAt === null ? 'starting' : 'working',
         pr: g ? prOf(g) : null, head: b.repairHeads?.[id] ?? g?.repairHead ?? null, startedAt: b.at, progressAt: later(b.at, b.missionVerifiedAt, b.lastReplyAt),
         files: g?.files ?? [], tries: g?.attempts ?? 0, lastFailure: line(g?.summary), lastRefusal: line(g?.rejected?.cause),
       });
@@ -145,8 +145,12 @@ export function readRunTable(stateRoot: string, now: Date, p: RunTablePolicy = r
     catch (e) { parts[name] = { at: null, late: true, why: String(e).slice(0, 160) }; return none; }
   };
   const fleet = part<ConductorPart | null>('fleet', null, () => { const f = json<ConductorPart>(join(dir, RUNS_FILE)); return { at: f.at, rows: f }; });
+  const savedFile = () => json<{ goals?: Record<string, { at?: string; head?: string }>; hosts?: Record<string, { stuck?: boolean; failed?: number; since?: string; why?: string }> }>(join(dir, 'checkpoints.json'));
   // work a body saved at HQ is a sign of progress that the ledger does not have
-  const saved = part<Record<string, { at?: string; head?: string }>>('saved', {}, () => ({ at: read, rows: json<{ goals?: Record<string, { at?: string; head?: string }> }>(join(dir, 'checkpoints.json')).goals ?? {} }));
+  const saved = part<Record<string, { at?: string; head?: string }>>('saved', {}, () => ({ at: read, rows: savedFile().goals ?? {} }));
+  // CHECKPOINT-PULL-STUCK-TOLD: a server whose saved work HQ cannot read is named here until a read works; the conductor counts, this only shows
+  const stuck = parts.saved!.why ? [] : Object.entries(savedFile().hosts ?? {}).filter(([, h]) => h.stuck);
+  if (stuck.length) parts.saved = { at: read, late: true, why: stuck.map(([host, h]) => `the work saved on ${host} was not read ${h.failed} times in a row since ${h.since}: ${line(h.why, 80)}`).join(' · ') };
   const missions = part<RunRow[]>('missions', [], () => ({ at: read, rows: missionRuns(stateRoot, now, p) }));
   const checks = part<RunCheck[]>('checks', [], () => ({ at: read, rows: deskChecks(stateRoot) }));
   const hosts = part<RunHost[]>('hosts', [], () => hostFacts(stateRoot)), brains = part<RunBrain[]>('brains', [], () => brainRoom(stateRoot));

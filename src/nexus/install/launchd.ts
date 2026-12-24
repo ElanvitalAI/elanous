@@ -33,6 +33,8 @@ import { stateDirSourceForChild } from '../../agent/identity-env.js';
 import { installedDesktopBundleIds } from './desktop-app.js';
 import { startupBun } from './own-bun.js';
 import { launchdTimeoutArguments } from '../../auth/launchd.js';
+import { holdService } from '../../process/service-hold.js';
+import { getElanousConfigDir } from '../../elanous-config-dir.js';
 
 export const LAUNCHD_LABEL = 'com.elanous.nexus';
 export const LAUNCHD_DEFAULT_THROTTLE_SECONDS = 10;
@@ -572,12 +574,17 @@ export async function installLaunchd(opts: LaunchdOpts = {}): Promise<InstallOut
   const cli = opts.runCli ?? defaultRunCli;
   // Idempotent bootstrap: if it's already loaded, bootout first, then bootstrap.
   // launchctl returns non-zero when the unit isn't loaded — silent recovery.
+  // The open desktop app must not load it again between the two commands.
+  const release = opts.runCli ? () => {} : holdService(getElanousConfigDir(), 'service install');
+  let result: Awaited<ReturnType<typeof cli>>;
+  try {
   await cli(['launchctl', 'bootout', env.serviceTarget]).catch(() => undefined);
   // bootout 은 서비스 종료를 비동기로 진행 — 곧바로 bootstrap 하면 아직 로드된
   // 상태와 충돌해 exit 5(Input/output error) 가 난다. 짧게 대기 후 진행(최초
   // install 은 bootout 이 no-op 이라 이 대기가 무해).
   await new Promise((resolve) => setTimeout(resolve, 800));
-  const result = await cli(['launchctl', 'bootstrap', env.bootstrapTarget, env.plistPath]);
+  result = await cli(['launchctl', 'bootstrap', env.bootstrapTarget, env.plistPath]);
+  } finally { release(); }
   if (result.exitCode !== 0) {
     return {
       outcome: 'error',

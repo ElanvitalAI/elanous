@@ -18,8 +18,8 @@
 //   - No metadata DB — directory listing is the source of truth. A
 //     stale 7-day cleanup is a follow-up.
 
-import { mkdirSync, writeFileSync, existsSync, statSync } from 'node:fs';
-import { join as joinPath, resolve as resolvePath, extname } from 'node:path';
+import { lstatSync, mkdirSync, realpathSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { basename, dirname, join as joinPath, resolve as resolvePath, extname } from 'node:path';
 
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -34,6 +34,15 @@ export interface AttachmentStoreEntry {
 
 export function defaultAttachmentBaseDir(): string {
   return joinPath('/tmp', 'elanous-attachments');
+}
+
+/** The file a person attached, or null when `input` is not one. Read opens it although it lies outside the chat's folder:
+ *  the person handed it over. Only a plain file lying directly in the store under a name the store itself gives
+ *  (`att-<time>-<random>-…`) counts, so a link, a folder below it or a walk with `..` stays refused. */
+export function attachedFilePath(input: string, baseDir = defaultAttachmentBaseDir()): string | null {
+  const lexical = resolvePath(input);
+  if (dirname(lexical) !== resolvePath(baseDir) || !/^att-[0-9a-z]+-[0-9a-z]{4}-/u.test(basename(lexical))) return null;
+  try { return lstatSync(lexical).isFile() ? realpathSync(lexical) : null; } catch { return null; }
 }
 
 /** Generate a stable, filesystem-safe id. Includes a short timestamp

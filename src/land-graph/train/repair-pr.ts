@@ -80,11 +80,10 @@ export function repairIo(cwd: string, title?: string, run = gitAt(cwd)) {
 }
 type Io = Omit<ReturnType<typeof repairIo>, 'openAhead'>;
 
-export function publishRepair(key: string, body: string, io: Io, cap: number) {
+export function publishRepair(key: string, body: string, io: Io) {
   if (!/^[a-f0-9]{24}$/.test(key)) throw Error('Invalid repair key');
   const open = io.open();
   const [prior, ...siblings] = open.filter(p => keyOf(p) === key).sort(order);
-  if (!prior && open.length >= cap) throw Error('Open main repair cap reached');
   const branch = prior?.branch ?? 'fleet/main-red-' + key;
   const head = io.push(branch, prior);
   if (!prior) return { pr: io.create(branch, `<!-- main-repair:${key} -->\n${body}`), head };
@@ -97,11 +96,12 @@ export function closeFixed(io: Io, key: string, landed: number) {
     io.close(p, 'Main failure fixed by #' + landed + '.');
 }
 
-// Reserve slots under the conductor lock, including missions which have not published yet.
+/** Reserve slots under the conductor lock. REPAIR-CAP-COUNTS-BODIES: a slot is a repair at work. An open PR has no body, the landing line has it: on 12-24
+ *  31 open PRs held the slots and 321 new repairs waited behind them, the oldest for 32 hours. A failure with an open PR is still continued in that PR. */
 export function admitRepairs(open: Repair[], active: string[], cap: number) {
   const existing = new Set(open.map(keyOf));
   const busy = new Set(active);
-  let slots = cap - open.length - [...busy].filter(k => !existing.has(k)).length;
+  let slots = cap - busy.size;
   return (key: string) => {
     if (busy.has(key) || (!existing.has(key) && slots <= 0)) return false;
     busy.add(key);
@@ -137,7 +137,7 @@ if (import.meta.main) {
   const [action, ...args] = argv;
   const io = repairIo(process.cwd());
   if (action === 'publish') {
-    console.log(publishRepair(args[0]!, readFileSync(args[1]!, 'utf8'), io, repairCap()));
+    console.log(publishRepair(args[0]!, readFileSync(args[1]!, 'utf8'), io));
   } else {
     const plan = cleanup(io.open(), argv.filter(a => !a.startsWith('--')));
     const token = '--apply=' + digest(JSON.stringify(plan));

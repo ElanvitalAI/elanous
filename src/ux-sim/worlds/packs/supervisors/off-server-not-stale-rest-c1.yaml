@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OFF-SERVER-NOT-STALE-REST-C1
+    module: src/ux-sim/sim-world/supervisors/off-server-not-stale-rest-c1.ts

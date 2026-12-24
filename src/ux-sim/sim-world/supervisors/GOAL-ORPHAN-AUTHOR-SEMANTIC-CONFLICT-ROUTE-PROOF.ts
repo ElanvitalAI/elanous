@@ -71,6 +71,64 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return simWorldFailure('routing refresh changed notes or left stale instructions', JSON.stringify(refreshed.items));
       await tickLand(deps);
       if (listChecklist(version).history.length !== refreshed.history.length) return simWorldFailure('duplicate write', cell.id);
+      const observed = (body: string | undefined) => !body ? 'no cell' :
+        body.includes('Rebuild on main and preserve both changes: src/a.ts') ? 'rebuild' :
+        body.includes('the author is the only repairer') ? 'author repair' : `other body ${JSON.stringify(body)}`;
+      // C1/U1: 24 independent semantic reworks enter together, before the inactivity boundary.
+      const prs: PrInfo[] = Array.from({ length: 24 }, (_, i) => ({ ...pr, number: 51000 + i,
+        head: (i + 1).toString(16).padStart(40, '0'), headRef: `orphan-${i}` }));
+      for (const p of prs) appendRepairRow(root, { at: '2026-12-04T23:00:00Z', pr: p.number, head: p.head,
+        result: 'rework', engineHash: loadRepairPolicy()!.engineHash!, why: 'own-file hunks left: src/a.ts' });
+      deps.listPrs = async () => prs;
+      deps.prNow = async n => prs.find(p => p.number === n) ?? null;
+      now = new Date('2026-12-04T23:59:59Z');
+      for (let i = 0; i < 24; i++) await tickLand(deps);
+      const before = listChecklist(version).items;
+      for (const p of prs) {
+        const item = before.find(x => x.id === `LAND-REPAIR-${p.number}`);
+        if (!item?.body?.includes('the author is the only repairer'))
+          return simWorldFailure(`E1 PR #${p.number} before N hours: expected author repair, observed ${observed(item?.body)}`, '');
+      }
+      // A valid author lease protects the first PR even when its last push is old.
+      const leasePath = join(root, 'nexus', 'cell-writer-leases.jsonl');
+      writeFileSync(leasePath, JSON.stringify({ version, cell: `LAND-REPAIR-${prs[0]!.number}`, seat: 'WR',
+        worktree: '/sim/writer', head: prs[0]!.head, startedAt: '2026-12-05T00:00:00Z',
+        endedAt: null, lastReceiptAt: null, lastReceipt: null }) + '\n');
+      now = new Date('2026-12-05T00:00:00Z');
+      // All these PRs share the author, so the active seat protects every one of them.
+      await tickLand(deps);
+      const leased = listChecklist(version).items.find(x => x.id === `LAND-REPAIR-${prs[0]!.number}`);
+      if (!leased?.body?.includes('the author is the only repairer'))
+        return simWorldFailure(`E1 active lease: expected author repair, observed ${observed(leased?.body)}`, '');
+      for (const p of prs) {
+        const item = listChecklist(version).items.find(x => x.id === `LAND-REPAIR-${p.number}`);
+        if (!item?.body?.includes('the author is the only repairer'))
+          return simWorldFailure(`C1 PR #${p.number} with active author lease: expected author repair, observed ${observed(item?.body)}`, '');
+      }
+      writeFileSync(leasePath, '');
+      for (let i = 0; i < 24; i++) await tickLand(deps);
+      const after = listChecklist(version).items;
+      for (const p of prs) {
+        const item = after.find(x => x.id === `LAND-REPAIR-${p.number}`);
+        if (!item?.body?.includes('Rebuild on main and preserve both changes: src/a.ts'))
+          return simWorldFailure(`C1 PR #${p.number} after N hours without push or lease: expected rebuild, observed ${observed(item?.body)}`, '');
+      }
+      // U1 independently drives another 24 PRs through the shipped tick and board port.
+      const universePrs = prs.map((p, i) => ({ ...p, number: 52000 + i, headRef: `universe-${i}` }));
+      for (const p of universePrs) appendRepairRow(root, { at: '2026-12-04T23:00:00Z', pr: p.number, head: p.head,
+        result: 'rework', engineHash: loadRepairPolicy()!.engineHash!, why: 'own-file hunks left: src/a.ts' });
+      deps.listPrs = async () => universePrs;
+      deps.prNow = async n => universePrs.find(p => p.number === n) ?? null;
+      now = new Date('2026-12-04T23:59:59Z');
+      for (let i = 0; i < 24; i++) await tickLand(deps);
+      now = new Date('2026-12-05T00:00:00Z');
+      for (let i = 0; i < 24; i++) await tickLand(deps);
+      const universeBoard = listChecklist(version).items;
+      for (const p of universePrs) {
+        const item = universeBoard.find(x => x.id === `LAND-REPAIR-${p.number}`);
+        if (!item?.body?.includes('Rebuild on main and preserve both changes: src/a.ts') || item.body.includes('the author is the only repairer'))
+          return simWorldFailure(`U1 live tick PR #${p.number}: expected rebuild instead of author repair, observed ${observed(item?.body)}`, '');
+      }
       ctx.recorder.event('repair-transition', { id: cell.id, outcomes: second.repairCells?.outcomes });
       return { ok: true };
     } finally {

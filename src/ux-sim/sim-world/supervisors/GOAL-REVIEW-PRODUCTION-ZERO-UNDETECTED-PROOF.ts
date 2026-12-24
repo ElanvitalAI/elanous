@@ -25,6 +25,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const live = liveReviewLoopDeps(env, { greenDir, resultsDir, slotRoot: join(stateRoot, 'slots') });
     const authorLookups: number[] = [];
     const body = createReviewLoopBody(env, { ...live, hostRoom: () => null, currentHeads: () => null,
+      // This proof observes local production receipts, not live post-land repair services.
+      repairLanded: undefined,
       // Synthetic heads have no checkout or GitHub metadata. Keep the waiting PR held.
       identityKey: () => null,
       authorFamilies(pr) { authorLookups.push(pr); return null; },

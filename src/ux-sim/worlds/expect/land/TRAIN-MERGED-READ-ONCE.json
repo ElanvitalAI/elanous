@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-MERGED-READ-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A landed PR is asked at GitHub once, also when the train starts again; a closed one and one without an answer are asked again."
+    }
+  }
+}
